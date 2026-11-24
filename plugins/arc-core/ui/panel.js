@@ -166,7 +166,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "empty.addons": "No add-ons installed.",
     "empty.addons.hint": "An add-on appears here after the installer copies it into the local plugins folder.",
     "settings.nav.memory": "Memory",
-    "settings.nav.connectors": "Connectors",
+    "settings.nav.connectors": "Connections",
     "settings.nav.keys": "Keys",
     "settings.nav.addons": "Add-ons",
     "settings.nav.updates": "Updates",
@@ -208,6 +208,21 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "mem.rule.recall.hint": "The settings file of the gateway sets this. The page shows the value and cannot change it.",
     "mem.rule.labels": "Labels on each note",
     "mem.cam.failed": "Could not read the memory servers.",
+    "conn.sub": "Model providers and tool servers this app can use.",
+    "conn.views": "Parts of the Connections page",
+    "conn.loading": "Reading the connections…",
+    "conn.tab.providers": "Providers",
+    "conn.tab.servers": "Tool servers",
+    "conn.ask": "Ask in a session",
+    "conn.gateway.hint": "The gateway is a small program on this computer. It passes requests to your providers.",
+    "conn.group.app": "In this app",
+    "conn.group.gateway": "Behind the gateway",
+    "conn.kind.memory": "Memory",
+    "conn.empty.providers": "The gateway lists no provider.",
+    "conn.empty.unreached": "The gateway does not answer, so its providers are not known.",
+    "conn.empty.servers": "No tool server is listed.",
+    "addons.sub": "Parts that add tools and screens to this app.",
+    "addons.loading": "Reading the add-ons…",
     "access.sub": "The grants each app holds, where keys are kept, and what was recorded.",
     "access.views": "Parts of the Access page",
     "access.tab.apps": "Apps",
@@ -2127,6 +2142,8 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   // The map draws only what the console state and the Cammut state report: this app, the gateway, the store on this
   // computer and the memory servers behind the gateway. What a memory server holds inside is not reported, so it is not drawn.
   const MAP_COL = 162, MAP_ROW = 61, MAP_H = 36, MAP_BUS = 12.5, MAP_SIDE = -4.5;
+  // the Cammut console reports a server in one of three ways: it answered, it was not tried yet, or a sentence of failure
+  const serverState = (status, t) => (status === "Reachable" ? [status, "on"] : status === "Not tried yet" ? [status, ""] : [t("mem.state.noanswer"), "warn"]);
   const hostOf = (url) => String(url || "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/, "");
   function memoryMap(state, cam, t) {
     const m = (state && state.memory) || {};
@@ -2144,7 +2161,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       : null;
     const far = servers.map((sv, k) => ({
       id: `server:${k}`, icon: "layers", name: oneLine(hostOf(sv.url) || sv.url, 60), about: t("mem.about.server"), server: true,
-      state: sv.status === "Reachable" ? [sv.status, "on"] : sv.status === "Not tried yet" ? [sv.status, ""] : [t("mem.state.noanswer"), "warn"],
+      state: serverState(sv.status, t),
       facts: [[t("mem.fact.address"), oneLine(sv.url, 60), true], [t("mem.fact.state"), oneLine(sv.status, 60)], [t("mem.fact.key"), keyWord(sv)]],
     }));
     const rows = [{ lane: t("mem.lane.apps"), parts: [arc] }, { lane: t("mem.lane.local"), parts: [gateway, store].filter(Boolean) }];
@@ -2214,6 +2231,84 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       h(Seg, { label: t("mem.views"), value: view, onChange: (id) => { setTab(id); if (id === "map" && view !== "map" && onRefresh) onRefresh(); }, options: views }),
       h("div", { role: "tabpanel", "aria-labelledby": `ak-tab-${view}` }, body));
   }
+  // ---- Settings, Connections (S065): the gateway, the providers it lists and the tool servers. The page reads only: the app
+  // has no way to add, switch or remove a connection today, so it offers a ready task for a session in place of a form.
+  const ASK_TASK = {
+    providers: "Add a model provider to the Arc gateway. First ask me for its name, its address and the name of its key. Never ask me for the key itself.",
+    servers: "Attach a tool server to Arc Harness. First ask me for its name and for its address or its command.",
+  };
+  function ConnectionsPage({ data, cam = null, camError = "", failed = false, actionError = "", tab: firstTab = "providers", onRefresh, t }) {
+    const [tab, setTab] = React.useState(firstTab);
+    const [fb, setFb] = React.useState("");
+    const frame = (...kids) => h("div", { "data-arc-settings": "connectors", "data-arc-kit": "true", "data-arc-plugin-pane": "true" }, h("style", null, KIT_CSS), ...kids);
+    const title = (acts = null) => h("div", { className: "ak-title" }, h("h1", null, t("settings.nav.connectors")), h("p", null, t("conn.sub")), h("div", { className: "acts" }, acts));
+    if (!data) {
+      return frame(title(), failed
+        ? h(React.Fragment, null, h("p", { role: "alert", className: "ak-alert" }, t("state.error")), h(KBtn, { look: "outline", small: true, label: t("action.retry"), onClick: onRefresh }))
+        : h("p", { role: "status", className: "ak-empty" }, t("conn.loading")));
+    }
+    const m = data.memory || {};
+    const view = tab === "servers" ? "servers" : "providers";
+    const empty = (key) => h("p", { className: "ak-empty" }, t(key));
+    let list = null;
+    if (view === "servers") {
+      // the gateway has its own row on top of the page, so the list does not repeat it
+      const own = (((data.connectorsDetail || {}).Servers) || []).filter((s) => s && s.id !== "srv-cammut");
+      const far = cam && Array.isArray(cam.servers) ? cam.servers : [];
+      const said = camError || (cam && cam.canManage === false ? cam.manageReason : "");
+      list = h(React.Fragment, null,
+        said ? h("p", { role: "alert", className: "ak-alert" }, oneLine(said)) : null,
+        h("div", { className: "ak-group" }, t("conn.group.app")),
+        h("div", { className: "ak-rows" }, own.length === 0 ? empty("conn.empty.servers") : own.map((s) => h(KRow, {
+          key: s.id, kind: "server", id: s.id, name: oneLine(s.label, 60), sub: oneLine(s.status, 90),
+          end: h("span", { className: "ak-status" }, h("span", { className: s.state === "ok" ? "ak-dot on" : "ak-dot", "aria-hidden": true }), h("span", { className: "mono" }, oneLine(s.endpoint, 48))),
+        }))),
+        far.length === 0 ? null : h(React.Fragment, null,
+          h("div", { className: "ak-group" }, t("conn.group.gateway")),
+          h("div", { className: "ak-rows" }, far.map((sv) => { const st = serverState(sv.status, t); return h(KRow, {
+            key: sv.url, kind: "server", id: sv.url, name: oneLine(hostOf(sv.url) || sv.url, 60), tail: h("span", { className: "ak-tag" }, t("conn.kind.memory")),
+            sub: h("span", { className: "mono" }, oneLine(sv.url, 60)), end: h(KStatus, { text: st[0], dot: st[1] }),
+          }); }))));
+    } else {
+      // a list that the gateway sent before it stopped answering is not its present list
+      const routes = (Array.isArray(m.routes) ? m.routes : []).filter((r) => typeof r === "string");
+      list = h("div", { className: "ak-rows" }, !m.reachable ? empty("conn.empty.unreached") : routes.length === 0 ? empty("conn.empty.providers")
+        : routes.map((r) => h(KRow, { key: r, kind: "provider", id: r, name: oneLine(r, 60), mono: true })));
+    }
+    return frame(
+      title(h(KBtn, { look: "outline", icon: "ask", label: t("conn.ask"), onClick: () => pushToChatComposer(ASK_TASK[view], setFb, t) })),
+      actionError ? h("p", { role: "alert", className: "ak-alert" }, oneLine(actionError)) : null,
+      fb ? h("p", { role: "status", className: "ak-empty" }, fb) : null,
+      h("div", { className: "ak-rows" }, h(KRow, {
+        kind: "gateway", id: "gateway", name: t("pane.status.gateway"), tail: h(InfoHint, { label: t("settings.about"), text: t("conn.gateway.hint"), glyph: h(Ic, { n: "info" }) }),
+        sub: h("span", { className: "mono" }, oneLine(m.gateway, 48)),
+        end: h(React.Fragment, null,
+          h(KStatus, { text: m.reachable ? t("pane.status.running") : t("pane.status.unreached"), dot: m.reachable ? "on" : "" }),
+          h(KBtn, { look: "outline", small: true, label: t("action.again"), onClick: onRefresh })),
+      })),
+      h(Seg, { label: t("conn.views"), value: view, onChange: (id) => { setFb(""); setTab(id); }, options: [["providers", t("conn.tab.providers")], ["servers", t("conn.tab.servers")]] }),
+      h("div", { role: "tabpanel", "aria-labelledby": `ak-tab-${view}` }, list));
+  }
+
+  // ---- Settings, Add-ons (S065): the installed add-ons, each with its own icon. The app cannot switch an add-on, so the
+  // page is a list without a control.
+  const ADDON_ICON = { "arc-core": "cube", "arc-hoh": "trace", "arc-theme": "theme", "arc-mermaid": "flow", "arc-mode": "sliders", "arc-molecullage": "figure", "arc-vertex": "chip", "arc-web-crawler": "globe", "arc-auto-review": "shield", "arc-better-sidebar": "sidebar", "arc-chat-import": "download", "arc-client-auto-continue": "forward", "arc-context": "layers", "arc-vision-router": "eye", "arc-harness-remote": "remote" };
+  function AddonsPage({ data, failed = false, onRefresh, t }) {
+    const frame = (...kids) => h("div", { "data-arc-settings": "add-ons", "data-arc-kit": "true", "data-arc-plugin-pane": "true" }, h("style", null, KIT_CSS), ...kids);
+    const title = h("div", { className: "ak-title" }, h("h1", null, t("settings.nav.addons")), h("p", null, t("addons.sub")), h("div", { className: "acts" }));
+    if (!data) {
+      return frame(title, failed
+        ? h(React.Fragment, null, h("p", { role: "alert", className: "ak-alert" }, t("state.error")), h(KBtn, { look: "outline", small: true, label: t("action.retry"), onClick: onRefresh }))
+        : h("p", { role: "status", className: "ak-empty" }, t("addons.loading")));
+    }
+    const items = (((data.addons || {}).items) || []).filter((a) => a && typeof a.id === "string");
+    return frame(title, items.length === 0 ? h("p", { className: "ak-empty" }, t("empty.addons"))
+      : h("div", { className: "ak-rows" }, items.map((a) => h(KRow, {
+          key: a.id, kind: "addon", id: a.id, name: h(React.Fragment, null, h(Ic, { n: Object.prototype.hasOwnProperty.call(ADDON_ICON, a.id) ? ADDON_ICON[a.id] : "blocks" }), oneLine(a.id, 60)),
+          tail: a.version ? h("span", { className: "ak-status mono" }, oneLine(a.version, 24)) : null, sub: a.description ? oneLine(a.description, 90) : "",
+        }))));
+  }
+
   // the servers behind the gateway, read through the Cammut route; the read changes nothing
   function useCammutState(on, t) {
     const [info, setInfo] = React.useState(null);
@@ -2266,22 +2361,23 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         return h(UpdatesPage, { info: u.info, error: u.error, pending: u.pending, onAction: u.act, onRefresh: u.load, t });
       };
     }
-    return function ArcSettingsSection() {
-      const { data, failed, actionError, pendingConsent, setPendingConsent, dispatch } = useConsole();
-      return h(SettingsSectionView, {
-        section, data, failed, actionError, pendingConsent, t,
-        onRefresh: () => dispatch({ kind: "refresh" }),
-        onOpenConsent: (req) => setPendingConsent(req),
-        onCloseConsent: () => setPendingConsent(null),
-        onConsent: async (req) => { await dispatch({ kind: "consent", ...req }); setPendingConsent(null); },
-      });
+    if (section === "connectors") {
+      return function ArcConnectionsSection() {
+        const { data, failed, actionError, dispatch } = useConsole();
+        const cam = useCammutState(CONNECTORS.includes("Cammut"), t);
+        return h(ConnectionsPage, { data, failed, actionError, cam: cam.info, camError: cam.error, t, onRefresh: () => { dispatch({ kind: "refresh" }); cam.load(); } });
+      };
+    }
+    return function ArcAddonsSection() {
+      const { data, failed, dispatch } = useConsole();
+      return h(AddonsPage, { data, failed, t, onRefresh: () => dispatch({ kind: "refresh" }) });
     };
   }
 
   // The Settings list of the app draws a gear for every page of an add-on: it picks the icon by the page id and knows
   // none of ours. This pass puts our own icon into such an entry. It finds the entry by its label and swaps the drawing
   // inside the icon that the app made; an entry of the app itself is never touched.
-  const SETTINGS_ICON = { memory: "layers", connectors: "plug", access: "shield", "add-ons": "blocks", updates: "update" };
+  const SETTINGS_ICON = { memory: "layers", connectors: "link", access: "shield", "add-ons": "blocks", updates: "update" };
   function paintSettingsIcons(root, t) {
     let done = 0;
     try {
@@ -2351,7 +2447,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     name: "arc-core",
     inject: ["slots", "locale"],
     apply,
-    kit: { ICONS, CSS: KIT_CSS, Ic, Btn: KBtn, Seg, Status: KStatus, Row: KRow, Pick, Menu, Confirm, AccessPage, UpdatesPage, ConsolePanel, MemoryPage },
+    kit: { ICONS, CSS: KIT_CSS, Ic, Btn: KBtn, Seg, Status: KStatus, Row: KRow, Pick, Menu, Confirm, AccessPage, UpdatesPage, ConsolePanel, MemoryPage, ConnectionsPage, AddonsPage },
     View,
     ConsentDialog,
     ConnectorView,

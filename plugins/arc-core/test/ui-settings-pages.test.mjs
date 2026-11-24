@@ -347,3 +347,190 @@ test('the map styles live in the kit: one grid for all lanes, parts that cover t
   assert.match(css, /\[data-arc-kit\] \.ak-node\{[^}]*height:36px[^}]*background:var\(--ak-layer\)/);
   assert.match(css, /\[data-arc-kit\] \.ak-wires\{[^}]*width:475px[^}]*pointer-events:none/);
 });
+
+// ---- Connections and Add-ons (S065, parts 2 and 3)
+const conn = (props) => mount((m) => m.kit.ConnectionsPage, props);
+const withRoutes = (data, routes, reachable = true) => { assert.ok('routes' in data.memory && 'reachable' in data.memory, 'the store still sends these fields'); return { ...data, memory: { ...data.memory, reachable, routes } }; };
+const groups = (tree) => all(tree, (n) => has(n, 'ak-group')).map(text);
+const section = (id, store, gw) => {
+  const posts = [];
+  const inst = cammut(gw, { embedded: builtin });
+  const host = { get: async () => inst, list: () => [], has: () => false };
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body); posts.push([String(url), body]);
+    const out = await serveConsoleRoute(String(url), body, store, { cammut: (req) => serveCammutRoute(req, host) });
+    return { ok: Boolean(out) && out.ok !== false, json: async () => JSON.parse(JSON.stringify(out)) };
+  };
+  let found = null;
+  const p = mount((m) => {
+    if (!found) {
+      const sections = [];
+      const slots = { inject: (name, fn) => { fn(); return () => {}; }, register: (opts, comp) => { if (opts.name === 'settings.section') sections.push({ ...opts, comp }); return () => {}; } };
+      m.apply({ effect: () => {}, locale: { register: () => {}, bind: () => t }, slots, inject: () => {} });
+      found = sections.find((s) => s.id === id);
+    }
+    return found.comp;
+  }, {}, { globals: { fetch } });
+  const settle = async () => { for (let k = 0; k < 8; k++) await tick(); };
+  return { p, posts, settle, label: () => found.label() };
+};
+
+test('Connections: one kit page with the gateway on top and the views Providers and Tool servers', (t0) => {
+  const data = tmpStore(t0).snapshot();
+  const tree = conn({ data }).render();
+  assert.equal(tree.props['data-arc-settings'], 'connectors');
+  assert.equal(tree.props['data-arc-kit'], 'true');
+  assert.equal(text(all(tree, (n) => n.type === 'h1')[0]), 'Connections');
+  assert.equal(text(all(tree, (n) => n.type === 'p')[0]), 'Model providers and tool servers this app can use.');
+  assert.deepEqual(tabs(tree).map(text), ['Providers', 'Tool servers']);
+  const gw = rowsOf(tree, 'gateway')[0];
+  assert.equal(nameOf(gw), 'Local gateway');
+  assert.equal(subOf(gw), '127.0.0.1:7424');
+  assert.equal(text(all(gw, (n) => has(n, 'ak-status'))[0]), 'Not reached');
+  assert.equal(text(all(rowsOf(conn({ data: withRoutes(data, []) }).render(), 'gateway')[0], (n) => has(n, 'ak-status'))[0]), 'Running');
+  // the app has no way to add, switch or remove a connection, so the page offers none
+  assert.equal(all(tree, (n) => n.props?.role === 'switch' || n.type === 'input' || n.props?.['aria-haspopup'] === 'menu').length, 0);
+  assert.deepEqual(all(tree, (n) => n.type === 'button' && !n.props.role && !n.props['data-hint']).map(text), ['Ask in a session', 'Check again']);
+});
+
+test('Connections, Providers: one row for each provider the gateway lists; an empty or silent gateway says so', (t0) => {
+  const data = tmpStore(t0).snapshot();
+  const tree = conn({ data: withRoutes(data, ['/anthropic', '/vertex/v1']) }).render();
+  assert.deepEqual(rowsOf(tree, 'provider').map(nameOf), ['/anthropic', '/vertex/v1']);
+  assert.ok(rowsOf(tree, 'provider').every((r) => has(all(r, (n) => has(n, 'name'))[0], 'mono')));
+  const none = conn({ data: withRoutes(data, []) }).render();
+  assert.deepEqual(all(none, (n) => has(n, 'ak-empty')).map(text), ['The gateway lists no provider.']);
+  const silent = conn({ data: withRoutes(data, ['/kept-from-before'], false) }).render();
+  assert.equal(rowsOf(silent, 'provider').length, 0, 'a list from an earlier answer is not shown as the present one');
+  assert.deepEqual(all(silent, (n) => has(n, 'ak-empty')).map(text), ['The gateway does not answer, so its providers are not known.']);
+});
+
+test('Connections, Tool servers: the servers of this app and the memory servers behind the gateway, each with its state', async (t0) => {
+  const data = tmpStore(t0).snapshot();
+  const cam = await camState({ seen: { 'https://memory.example.org': '', 'http://127.0.0.1:7421': 'dial tcp: connection refused' } });
+  const tree = conn({ data, cam, tab: 'servers' }).render();
+  assert.deepEqual(groups(tree), ['In this app', 'Behind the gateway']);
+  const rows = rowsOf(tree, 'server');
+  // the gateway has its own row on top, so the list of servers does not repeat it
+  assert.deepEqual(rows.map(nameOf), [...data.connectorsDetail.Servers.filter((s) => s.id !== 'srv-cammut').map((s) => s.label), 'memory.example.org Memory', '127.0.0.1:7421 Memory']);
+  assert.equal(subOf(rows[0]), data.connectorsDetail.Servers[1].status);
+  assert.equal(endOf(rows[0]), data.connectorsDetail.Servers[1].endpoint);
+  assert.deepEqual(rows.slice(-2).map(subOf), ['https://memory.example.org', 'http://127.0.0.1:7421']);
+  assert.deepEqual(rows.slice(-2).map(endOf), ['Reachable', 'No answer']);
+  assert.deepEqual(rows.slice(-2).map((r) => all(r, (n) => has(n, 'ak-dot'))[0].props.className), ['ak-dot on', 'ak-dot warn']);
+  // without an answer about the memory servers the second group is gone and one line says why
+  const bare = conn({ data, cam: null, camError: 'The gateway is not running.', tab: 'servers' }).render();
+  assert.deepEqual(groups(bare), ['In this app']);
+  assert.deepEqual(alerts(bare), ['The gateway is not running.']);
+  assert.deepEqual(alerts(conn({ data, cam: null, camError: 'The gateway is not running.' }).render()), [], 'the line belongs to the view of the servers');
+});
+
+test('Connections: Ask in a session writes the task of the open view into the chat box and says so; it never asks for a key', (t0) => {
+  const box = { tagName: 'TEXTAREA', value: '', disabled: false, readOnly: false, offsetParent: {}, closest: () => null, dispatchEvent() {}, focus() {} };
+  const p = mount((m) => m.kit.ConnectionsPage, { data: tmpStore(t0).snapshot() }, { globals: { document: { querySelectorAll: () => [box] } } });
+  click(button(p.render(), 'Ask in a session'));
+  assert.match(box.value, /^Add a model provider to the Arc gateway\./);
+  assert.match(box.value, /Never ask me for the key itself\.$/);
+  assert.deepEqual(all(p.render(), (n) => n.props?.role === 'status').map(text), [mod.en['chat.ready']]);
+  click(tabs(p.render()).find((n) => text(n) === 'Tool servers'));
+  assert.deepEqual(all(p.render(), (n) => n.props?.role === 'status').map(text), [], 'the line leaves with the view');
+  box.value = '';
+  click(button(p.render(), 'Ask in a session'));
+  assert.match(box.value, /^Attach a tool server to Arc Harness\./);
+});
+
+test('Connections: Check again reads again; before the state the page says so; a failed read offers one retry; same hooks', async (t0) => {
+  let again = 0;
+  const p = conn({ data: null, onRefresh: () => { again++; } });
+  assert.equal(text(all(p.render(), (n) => n.props?.role === 'status')[0]), 'Reading the connections…');
+  const before = p.hooks();
+  p.set({ data: tmpStore(t0).snapshot(), cam: await camState(), actionError: 'The console could not be read.' });
+  const tree = p.render();
+  // the page has two states of its own in every render; the hint of the gateway row is a part with one state of its own
+  assert.deepEqual(before, [2, 0, 0]);
+  assert.deepEqual(p.hooks(), [3, 0, 0]);
+  assert.deepEqual(alerts(tree), ['The console could not be read.']);
+  click(button(tree, 'Check again'));
+  assert.equal(again, 1);
+  const failed = conn({ data: null, failed: true, onRefresh: () => { again++; } }).render();
+  assert.deepEqual(alerts(failed), [t('state.error')]);
+  click(button(failed, 'Try again'));
+  assert.equal(again, 2);
+});
+
+test('Settings draws the new page for its Connections entry on the real routes, under the icon of the approved look', async (t0) => {
+  const gw = gateway();
+  const r = section('connectors', tmpStore(t0), gw);
+  r.p.render(); await r.settle();
+  assert.equal(r.label(), 'Connections');
+  assert.equal(mod.SETTINGS_ICON.connectors, 'link');
+  let tree = r.p.render(); await r.settle();
+  assert.equal(tree.props['data-arc-settings'], 'connectors');
+  assert.equal(tree.props['data-arc-kit'], 'true');
+  click(tabs(tree).find((n) => text(n) === 'Tool servers'));
+  tree = r.p.render();
+  assert.deepEqual(rowsOf(tree, 'server').slice(-2).map(subOf), ['https://memory.example.org', 'http://127.0.0.1:7421']);
+  assert.ok(gw.calls.every(([method]) => method === 'GET'), 'reading the page changes nothing on the gateway');
+  const seen = r.posts.length;
+  click(button(tree, 'Check again'));
+  await r.settle();
+  assert.ok(r.posts.slice(seen).some(([url, body]) => url === 'api/arc-core/console/action' && body.kind === 'refresh'));
+  assert.ok(r.posts.slice(seen).some(([url]) => url === 'api/arc-core/cammut/state'));
+});
+
+const addonHome = (t0, list) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-pages-'));
+  t0.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  for (const [name, pkg] of list) {
+    fs.mkdirSync(path.join(tmp, 'local-plugins', name), { recursive: true });
+    if (pkg) fs.writeFileSync(path.join(tmp, 'local-plugins', name, 'package.json'), JSON.stringify({ name, ...pkg }));
+  }
+  return createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, 'no-library'), live: false });
+};
+const LONG_LINE = 'Shared console for research sessions, with memory, figures and text checks, and a very long tail that goes on and on.';
+
+test('Add-ons: one row for each installed add-on with its own icon, its version and one line; nothing to switch', (t0) => {
+  const data = addonHome(t0, [['arc-core', { version: '0.6.2', description: LONG_LINE }], ['arc-theme', null], ['some-other', { version: '1.0.0', description: 'A part from elsewhere.' }]]).snapshot();
+  const tree = mount((m) => m.kit.AddonsPage, { data }).render();
+  assert.equal(tree.props['data-arc-settings'], 'add-ons');
+  assert.equal(tree.props['data-arc-kit'], 'true');
+  assert.equal(text(all(tree, (n) => n.type === 'h1')[0]), 'Add-ons');
+  assert.equal(text(all(tree, (n) => n.type === 'p')[0]), 'Parts that add tools and screens to this app.');
+  const rows = rowsOf(tree, 'addon');
+  assert.deepEqual(rows.map((r) => r.props['data-id']), ['arc-core', 'arc-theme', 'some-other']);
+  assert.deepEqual(rows.map(nameOf), ['arc-core 0.6.2', 'arc-theme', 'some-other 1.0.0']);
+  assert.deepEqual(rows.map((r) => all(r, (n) => n.props?.['data-ic'])[0].props['data-ic']), ['cube', 'theme', 'blocks']);
+  assert.ok(subOf(rows[0]).length <= 90 && subOf(rows[0]).startsWith('Shared console for research sessions'));
+  assert.equal(all(rows[1], (n) => has(n, 'sub')).length, 0, 'an add-on without a line shows none');
+  assert.equal(all(tree, (n) => n.type === 'button' || n.type === 'input' || n.props?.role === 'switch').length, 0, 'the app cannot switch an add-on, so the page has no control');
+  const none = mount((m) => m.kit.AddonsPage, { data: tmpStore(t0).snapshot() }).render();
+  assert.deepEqual(all(none, (n) => has(n, 'ak-empty')).map(text), [t('empty.addons')]);
+});
+
+test('Add-ons: before the state the page says so, a failed read offers one retry, and Settings draws the new page', async (t0) => {
+  assert.equal(text(all(mount((m) => m.kit.AddonsPage, { data: null }).render(), (n) => n.props?.role === 'status')[0]), 'Reading the add-ons…');
+  let again = 0;
+  const failed = mount((m) => m.kit.AddonsPage, { data: null, failed: true, onRefresh: () => { again++; } }).render();
+  assert.deepEqual(alerts(failed), [t('state.error')]);
+  click(button(failed, 'Try again'));
+  assert.equal(again, 1);
+  const r = section('add-ons', addonHome(t0, [['arc-core', { version: '0.6.2', description: 'Shared console.' }]]), gateway());
+  r.p.render(); await r.settle();
+  const tree = r.p.render();
+  assert.equal(r.label(), 'Add-ons');
+  assert.equal(tree.props['data-arc-kit'], 'true');
+  assert.deepEqual(rowsOf(tree, 'addon').map(nameOf), ['arc-core 0.6.2']);
+  assert.ok(!r.posts.some(([url]) => url.includes('cammut')), 'the page of the add-ons reads no server list');
+});
+
+test('every page of Settings is a page of the rewrite now, and their texts follow the writing rules', () => {
+  assert.doesNotMatch(source, /h\(SettingsSectionView,/, 'the older section view is no longer mounted');
+  const keys = Object.keys(mod.en).filter((k) => k.startsWith('conn.') || k.startsWith('addons.'));
+  assert.ok(keys.length >= 10);
+  for (const k of keys) {
+    const s = mod.en[k];
+    assert.ok(!s.includes('·') && !/!!!/.test(s), k);
+    assert.ok(s.length <= 90, `${k} has ${s.length} characters`);
+    assert.match(s, /^[A-Z]/, k);
+  }
+});

@@ -766,17 +766,17 @@ const navCell = (label) => { const attrs = {}; const svg = { innerHTML: '<path d
 const navRoot = (cells) => ({ querySelectorAll: (sel) => (sel.includes('navCell') ? cells : []) });
 
 test('Settings icons: each page of the add-on gets its own icon in the list of the app, and the entries of the app stay as they are', () => {
-  const cells = ['General', 'Models', 'Memory', 'Connectors', 'Access', 'Add-ons', 'Updates'].map(navCell);
+  const cells = ['General', 'Models', 'Memory', 'Connections', 'Access', 'Add-ons', 'Updates'].map(navCell);
   assert.equal(mod.paintSettingsIcons(navRoot(cells), t), 5);
   for (const own of cells.slice(0, 2)) { assert.equal(own.svg.innerHTML, '<path d="gear"/>'); assert.deepEqual(own.svg.attrs, {}); }
   const drawn = cells.slice(2).map((c) => c.svg.attrs['data-arc-icon']);
-  assert.deepEqual(drawn, ['layers', 'plug', 'shield', 'blocks', 'update']);
+  assert.deepEqual(drawn, ['layers', 'link', 'shield', 'blocks', 'update']);
   for (const c of cells.slice(2)) {
     assert.equal(c.svg.innerHTML, mod.kit.ICONS[c.svg.attrs['data-arc-icon']]);
     assert.equal(c.svg.attrs.stroke, 'currentColor', 'the icon takes the colour of its entry, so it follows the theme');
   }
   assert.equal(mod.paintSettingsIcons(navRoot(cells), t), 0, 'a second pass changes nothing');
-  cells[3] = navCell('Connectors'); // the app drew this entry again
+  cells[3] = navCell('Connections'); // the app drew this entry again
   assert.equal(mod.paintSettingsIcons(navRoot(cells), t), 1);
   assert.equal(mod.paintSettingsIcons({ querySelectorAll: () => { throw new Error('gone'); } }, t), 0, 'a page that changed under the pass stops nothing');
   assert.equal(mod.paintSettingsIcons(null, t), 0);
