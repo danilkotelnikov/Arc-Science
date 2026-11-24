@@ -214,6 +214,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "conn.tab.providers": "Providers",
     "conn.tab.servers": "Tool servers",
     "conn.ask": "Ask in a session",
+    "conn.ask.ready": "The task is in the chat box. Close Settings to read and send it.",
     "conn.gateway.hint": "The gateway is a small program on this computer. It passes requests to your providers.",
     "conn.group.app": "In this app",
     "conn.group.gateway": "Behind the gateway",
@@ -2144,7 +2145,10 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   const MAP_COL = 162, MAP_ROW = 61, MAP_H = 36, MAP_BUS = 12.5, MAP_SIDE = -4.5;
   // the Cammut console reports a server in one of three ways: it answered, it was not tried yet, or a sentence of failure
   const serverState = (status, t) => (status === "Reachable" ? [status, "on"] : status === "Not tried yet" ? [status, ""] : [t("mem.state.noanswer"), "warn"]);
-  const hostOf = (url) => String(url || "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/, "");
+  // An address may carry a user name and a password before its host. The Cammut console removes them from the forms it
+  // reads; the pages remove them once more, also from an address without a scheme, so none reaches the screen.
+  const plainAddr = (url) => String(url || "").replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/?#]*@/i, "$1");
+  const hostOf = (url) => plainAddr(url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/, "");
   function memoryMap(state, cam, t) {
     const m = (state && state.memory) || {};
     const servers = cam && Array.isArray(cam.servers) ? cam.servers : [];
@@ -2160,9 +2164,9 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       ? { id: "store", icon: "data", name: t("mem.part.store"), state: null, about: t("mem.about.store"), facts: [[t("mem.fact.tools"), String((cam.builtin.tools || []).length)]] }
       : null;
     const far = servers.map((sv, k) => ({
-      id: `server:${k}`, icon: "layers", name: oneLine(hostOf(sv.url) || sv.url, 60), about: t("mem.about.server"), server: true,
+      id: `server:${k}`, icon: "layers", name: oneLine(hostOf(sv.url) || plainAddr(sv.url), 60), about: t("mem.about.server"), server: true,
       state: serverState(sv.status, t),
-      facts: [[t("mem.fact.address"), oneLine(sv.url, 60), true], [t("mem.fact.state"), oneLine(sv.status, 60)], [t("mem.fact.key"), keyWord(sv)]],
+      facts: [[t("mem.fact.address"), oneLine(plainAddr(sv.url), 60), true], [t("mem.fact.state"), oneLine(sv.status, 60)], [t("mem.fact.key"), keyWord(sv)]],
     }));
     const rows = [{ lane: t("mem.lane.apps"), parts: [arc] }, { lane: t("mem.lane.local"), parts: [gateway, store].filter(Boolean) }];
     for (let k = 0; k < far.length; k += 3) rows.push({ lane: k === 0 ? t("mem.lane.server") : "", parts: far.slice(k, k + 3) });
@@ -2235,7 +2239,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   // has no way to add, switch or remove a connection today, so it offers a ready task for a session in place of a form.
   const ASK_TASK = {
     providers: "Add a model provider to the Arc gateway. First ask me for its name, its address and the name of its key. Never ask me for the key itself.",
-    servers: "Attach a tool server to Arc Harness. First ask me for its name and for its address or its command.",
+    servers: "Attach a tool server to Arc Harness. First ask me for its name and for its address or its command. If it needs a key, ask me only for the name of the key, never for the key itself.",
   };
   function ConnectionsPage({ data, cam = null, camError = "", failed = false, actionError = "", tab: firstTab = "providers", onRefresh, t }) {
     const [tab, setTab] = React.useState(firstTab);
@@ -2266,8 +2270,8 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         far.length === 0 ? null : h(React.Fragment, null,
           h("div", { className: "ak-group" }, t("conn.group.gateway")),
           h("div", { className: "ak-rows" }, far.map((sv) => { const st = serverState(sv.status, t); return h(KRow, {
-            key: sv.url, kind: "server", id: sv.url, name: oneLine(hostOf(sv.url) || sv.url, 60), tail: h("span", { className: "ak-tag" }, t("conn.kind.memory")),
-            sub: h("span", { className: "mono" }, oneLine(sv.url, 60)), end: h(KStatus, { text: st[0], dot: st[1] }),
+            key: plainAddr(sv.url), kind: "server", id: plainAddr(sv.url), name: oneLine(hostOf(sv.url) || plainAddr(sv.url), 60), tail: h("span", { className: "ak-tag" }, t("conn.kind.memory")),
+            sub: h("span", { className: "mono" }, oneLine(plainAddr(sv.url), 60)), end: h(KStatus, { text: st[0], dot: st[1] }),
           }); }))));
     } else {
       // a list that the gateway sent before it stopped answering is not its present list
@@ -2276,7 +2280,9 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         : routes.map((r) => h(KRow, { key: r, kind: "provider", id: r, name: oneLine(r, 60), mono: true })));
     }
     return frame(
-      title(h(KBtn, { look: "outline", icon: "ask", label: t("conn.ask"), onClick: () => pushToChatComposer(ASK_TASK[view], setFb, t) })),
+      // The chat box lies under the Settings window, and an add-on has no call that closes Settings. The line therefore
+      // says where the task is and what to do next.
+      title(h(KBtn, { look: "outline", icon: "ask", label: t("conn.ask"), onClick: () => pushToChatComposer(ASK_TASK[view], (said) => setFb(said === t("chat.ready") ? t("conn.ask.ready") : said), t) })),
       actionError ? h("p", { role: "alert", className: "ak-alert" }, oneLine(actionError)) : null,
       fb ? h("p", { role: "status", className: "ak-empty" }, fb) : null,
       h("div", { className: "ak-rows" }, h(KRow, {
@@ -2310,18 +2316,25 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   }
 
   // the servers behind the gateway, read through the Cammut route; the read changes nothing
-  function useCammutState(on, t) {
+  // `stamp` is the console state of the page. The page draws the gateway from that state and the servers from this
+  // read, so the servers are read again with every new console state: one screen never mixes two ages. Only the newest
+  // request may change the view, and a read that fails drops the earlier list, as the list of providers does.
+  function useCammutState(on, t, stamp) {
     const [info, setInfo] = React.useState(null);
     const [error, setError] = React.useState("");
+    const [latest] = React.useState({ n: 0 });
     const load = async () => {
       if (!on) return;
+      const mine = ++latest.n;
+      const lost = (said) => { if (mine !== latest.n) return; setInfo(null); setError(said || t("mem.cam.failed")); };
       try {
         const r = await fetch("api/arc-core/cammut/state", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
         const j = await r.json().catch(() => null);
-        if (j && j.ok) { setInfo(j); setError(""); } else setError((j && typeof j.error === "string" && j.error) || t("mem.cam.failed"));
-      } catch { setError(t("mem.cam.failed")); }
+        if (mine !== latest.n) return;
+        if (j && j.ok) { setInfo(j); setError(""); } else lost(j && typeof j.error === "string" ? j.error : "");
+      } catch { lost(""); }
     };
-    React.useEffect(() => { load(); }, []);
+    React.useEffect(() => { load(); }, [stamp]);
     return { info, error, load };
   }
 
@@ -2348,10 +2361,11 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       return function ArcMemorySection() {
         const { data, failed, actionError, dispatch } = useConsole();
         const hasCam = CONNECTORS.includes("Cammut");
-        const cam = useCammutState(hasCam, t);
+        const cam = useCammutState(hasCam, t, data);
+        // the refresh brings a new console state, and the servers follow it; a refresh that fails still reads them
         return h(MemoryPage, {
           data, failed, actionError, cam: cam.info, camError: cam.error, Cammut: hasCam ? CammutPane : null, t,
-          onRefresh: () => { dispatch({ kind: "refresh" }); cam.load(); },
+          onRefresh: async () => { const r = await dispatch({ kind: "refresh" }); if (!r || r.ok === false) cam.load(); },
         });
       };
     }
@@ -2364,8 +2378,8 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     if (section === "connectors") {
       return function ArcConnectionsSection() {
         const { data, failed, actionError, dispatch } = useConsole();
-        const cam = useCammutState(CONNECTORS.includes("Cammut"), t);
-        return h(ConnectionsPage, { data, failed, actionError, cam: cam.info, camError: cam.error, t, onRefresh: () => { dispatch({ kind: "refresh" }); cam.load(); } });
+        const cam = useCammutState(CONNECTORS.includes("Cammut"), t, data);
+        return h(ConnectionsPage, { data, failed, actionError, cam: cam.info, camError: cam.error, t, onRefresh: async () => { const r = await dispatch({ kind: "refresh" }); if (!r || r.ok === false) cam.load(); } });
       };
     }
     return function ArcAddonsSection() {

@@ -19,7 +19,8 @@ const createElement = (type, props, ...children) => ({ type, props: props ?? {},
 
 function loadPanel(React, globals = {}) {
   let loaded;
-  vm.runInNewContext(source, { window: { __ModuleLoader__: { load: (m) => { loaded = m; } } }, ...globals });
+  const { window: win = {}, ...rest } = globals;
+  vm.runInNewContext(source, { window: { __ModuleLoader__: { load: (m) => { loaded = m; } }, ...win }, ...rest });
   return loaded.factory((name) => (name === 'react' ? React : {}));
 }
 const still = { createElement, Fragment: 'fragment', useState: (v) => [v, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) };
@@ -33,15 +34,15 @@ function expand(node) {
 }
 // a page that keeps its state between renders, so a test can click and look again; `hooks` counts the hooks of one render
 function mount(pick, props, { globals = {} } = {}) {
-  const states = {}, refs = {}; let i = 0, j = 0, effects = [];
+  const states = {}, refs = {}, seenDeps = {}; let i = 0, j = 0, e = 0, effects = [];
   const React = { createElement, Fragment: 'fragment',
     useState: (v) => { const k = i++; if (!(k in states)) states[k] = v; return [states[k], (n) => { states[k] = typeof n === 'function' ? n(states[k]) : n; }]; },
     useRef: (v) => { const k = j++; if (!(k in refs)) refs[k] = { current: v }; return refs[k]; },
-    useEffect: (fn) => { effects.push(fn); } };
+    useEffect: (fn, deps) => { const k = e++, was = seenDeps[k]; seenDeps[k] = deps; if (!deps || !was || deps.length !== was.length || deps.some((d, n) => d !== was[n])) effects.push(fn); } };
   const m = loadPanel(React, globals);
   const live = { t, ...props };
-  const render = () => { i = 0; j = 0; effects = []; const tree = expand({ type: pick(m), props: { ...live }, children: [] }); for (const f of effects) f(); return tree; };
-  return { render, set: (more) => Object.assign(live, more), hooks: () => [i, j, effects.length] };
+  const render = () => { i = 0; j = 0; e = 0; effects = []; const tree = expand({ type: pick(m), props: { ...live }, children: [] }); for (const f of effects) f(); return tree; };
+  return { render, set: (more) => Object.assign(live, more), hooks: () => [i, j, e] };
 }
 const tick = () => new Promise((r) => setImmediate(r));
 const all = (node, pred, out = []) => { if (node && typeof node === 'object') { if (pred(node)) out.push(node); for (const c of node.children || []) all(c, pred, out); } return out; };
@@ -315,6 +316,7 @@ test('Settings draws the new page for its Memory entry: it reads the console sta
   const seen = r.posts.length;
   click(button(tree, 'Check again'));
   await r.settle();
+  r.p.render(); await r.settle(); // the new console state is drawn, and the read of the servers follows it
   const later = r.posts.slice(seen);
   assert.ok(later.some(([url, body]) => url === 'api/arc-core/console/action' && body.kind === 'refresh'));
   assert.ok(later.some(([url]) => url === 'api/arc-core/cammut/state'));
@@ -352,12 +354,13 @@ test('the map styles live in the kit: one grid for all lanes, parts that cover t
 const conn = (props) => mount((m) => m.kit.ConnectionsPage, props);
 const withRoutes = (data, routes, reachable = true) => { assert.ok('routes' in data.memory && 'reachable' in data.memory, 'the store still sends these fields'); return { ...data, memory: { ...data.memory, reachable, routes } }; };
 const groups = (tree) => all(tree, (n) => has(n, 'ak-group')).map(text);
-const section = (id, store, gw) => {
-  const posts = [];
+const section = (id, store, gw, globals = {}) => {
+  const posts = [], refuse = { cammut: '' };
   const inst = cammut(gw, { embedded: builtin });
   const host = { get: async () => inst, list: () => [], has: () => false };
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body); posts.push([String(url), body]);
+    if (refuse.cammut && String(url).includes('/cammut/')) return { ok: false, json: async () => ({ ok: false, error: refuse.cammut }) };
     const out = await serveConsoleRoute(String(url), body, store, { cammut: (req) => serveCammutRoute(req, host) });
     return { ok: Boolean(out) && out.ok !== false, json: async () => JSON.parse(JSON.stringify(out)) };
   };
@@ -370,9 +373,9 @@ const section = (id, store, gw) => {
       found = sections.find((s) => s.id === id);
     }
     return found.comp;
-  }, {}, { globals: { fetch } });
+  }, {}, { globals: { fetch, ...globals } });
   const settle = async () => { for (let k = 0; k < 8; k++) await tick(); };
-  return { p, posts, settle, label: () => found.label() };
+  return { p, posts, settle, refuse, label: () => found.label() };
 };
 
 test('Connections: one kit page with the gateway on top and the views Providers and Tool servers', (t0) => {
@@ -431,12 +434,14 @@ test('Connections: Ask in a session writes the task of the open view into the ch
   click(button(p.render(), 'Ask in a session'));
   assert.match(box.value, /^Add a model provider to the Arc gateway\./);
   assert.match(box.value, /Never ask me for the key itself\.$/);
-  assert.deepEqual(all(p.render(), (n) => n.props?.role === 'status').map(text), [mod.en['chat.ready']]);
+  // Settings stays open over the chat box, and the add-on cannot close it, so the line says what to do next
+  assert.deepEqual(all(p.render(), (n) => n.props?.role === 'status').map(text), ['The task is in the chat box. Close Settings to read and send it.']);
   click(tabs(p.render()).find((n) => text(n) === 'Tool servers'));
   assert.deepEqual(all(p.render(), (n) => n.props?.role === 'status').map(text), [], 'the line leaves with the view');
   box.value = '';
   click(button(p.render(), 'Ask in a session'));
   assert.match(box.value, /^Attach a tool server to Arc Harness\./);
+  assert.match(box.value, /never for the key itself\.$/, 'a command or an address of a server is a usual place for a key');
 });
 
 test('Connections: Check again reads again; before the state the page says so; a failed read offers one retry; same hooks', async (t0) => {
@@ -474,6 +479,7 @@ test('Settings draws the new page for its Connections entry on the real routes, 
   const seen = r.posts.length;
   click(button(tree, 'Check again'));
   await r.settle();
+  r.p.render(); await r.settle(); // the new console state is drawn, and the read of the servers follows it
   assert.ok(r.posts.slice(seen).some(([url, body]) => url === 'api/arc-core/console/action' && body.kind === 'refresh'));
   assert.ok(r.posts.slice(seen).some(([url]) => url === 'api/arc-core/cammut/state'));
 });
@@ -533,4 +539,132 @@ test('every page of Settings is a page of the rewrite now, and their texts follo
     assert.ok(s.length <= 90, `${k} has ${s.length} characters`);
     assert.match(s, /^[A-Z]/, k);
   }
+});
+
+// ---- after the isolated review of b1609d5
+const focusWindow = () => { const handlers = []; return { handlers, window: { addEventListener: (name, fn) => { if (name === 'focus') handlers.push(fn); }, removeEventListener() {} } }; };
+const camReads = (r) => r.posts.filter(([url]) => url === 'api/arc-core/cammut/state').length;
+
+test('Memory and Connections read the servers again with every new console state, so one screen never mixes two ages', async (t0) => {
+  for (const id of ['memory', 'connectors']) {
+    const w = focusWindow();
+    const r = section(id, tmpStore(t0), gateway(), { window: w.window });
+    r.p.render(); await r.settle(); r.p.render(); await r.settle();
+    const before = camReads(r);
+    r.p.render(); await r.settle();
+    assert.equal(camReads(r), before, `${id}: a redraw alone reads nothing`);
+    assert.equal(w.handlers.length, 1, `${id}: the page listens for the focus of the window`);
+    w.handlers[0](); await r.settle(); // the window got the focus back, so the console state is read again
+    r.p.render(); await r.settle();
+    assert.equal(camReads(r), before + 1, `${id}: the servers follow the console state`);
+  }
+});
+
+test('Memory: a read of the servers that fails drops the earlier list, so no old server stays on the map', async (t0) => {
+  const r = section('memory', tmpStore(t0), gateway());
+  r.p.render(); await r.settle();
+  let tree = r.p.render(); await r.settle();
+  assert.equal(nodes(tree).filter((n) => n.props['data-node'].startsWith('server:')).length, 2);
+  r.refuse.cammut = 'The part could not load.';
+  click(button(tree, 'Check again')); await r.settle();
+  r.p.render(); await r.settle(); // the new console state is drawn, the read of the servers follows and is refused
+  tree = r.p.render();
+  assert.deepEqual(nodes(tree).map((n) => n.props['data-node']), ['arc', 'gateway']);
+  assert.deepEqual(alerts(tree), ['The part could not load.']);
+});
+
+test('a server that the gateway has not tried yet says so, on the map and in the list of servers', async (t0) => {
+  const data = tmpStore(t0).snapshot();
+  const cam = await camState({ seen: {} }); // a gateway names only the servers it already tried
+  assert.deepEqual(cam.servers.map((s) => s.status), ['Not tried yet', 'Not tried yet']);
+  const map = page({ data, cam }).render();
+  assert.equal(node(map, 'server:0').props['aria-label'], 'memory.example.org, Not tried yet');
+  assert.deepEqual(all(node(map, 'server:0'), (n) => has(n, 'ak-dot')).map((n) => n.props.className), ['ak-dot']);
+  const rows = rowsOf(conn({ data, cam, tab: 'servers' }).render(), 'server').slice(-2);
+  assert.deepEqual(rows.map(endOf), ['Not tried yet', 'Not tried yet']);
+  assert.deepEqual(rows.map((r) => all(r, (n) => has(n, 'ak-dot'))[0].props.className), ['ak-dot', 'ak-dot']);
+});
+
+test('Settings, Memory: the Cammut view mounts the real Cammut console, with its four parts', async (t0) => {
+  const r = section('memory', tmpStore(t0), gateway());
+  r.p.render(); await r.settle();
+  click(tabs(r.p.render()).find((n) => text(n) === 'Cammut'));
+  r.p.render(); await r.settle();
+  const tree = r.p.render();
+  const consoles = all(tree, (n) => n.props?.['data-connector-view'] === 'Cammut');
+  assert.equal(consoles.length, 1);
+  assert.deepEqual(all(consoles[0], (n) => n.props?.['data-cammut-tab']).map((n) => n.props['data-cammut-tab']), ['servers', 'tools', 'observer', 'parts']);
+  assert.equal(all(consoles[0], (n) => n.props?.['data-cammut-server']).length, 2, 'the console lists the servers of the stand-in gateway');
+});
+
+const controls = (tree) => all(tree, (n) => ['input', 'select', 'textarea'].includes(n.type) || ['switch', 'checkbox', 'menuitem', 'option'].includes(n.props?.role) || n.props?.['aria-haspopup']);
+const panel = (tree) => all(tree, (n) => n.props?.role === 'tabpanel')[0];
+
+test('no view offers a control for something the app cannot write: the map with each part in view, and the list of servers', async (t0) => {
+  const data = tmpStore(t0).snapshot();
+  const cam = await camState();
+  for (const id of ['arc', 'gateway', 'store', 'server:0', 'server:1']) {
+    const tree = page({ data, cam, node: id, Cammut: Fake }).render();
+    assert.deepEqual(controls(tree), [], id);
+    // the only buttons below the tabs are the parts themselves and, for a server, the way to the Cammut view
+    const buttons = all(panel(tree), (n) => n.type === 'button');
+    assert.deepEqual(buttons.filter((n) => n.props['data-node'] === undefined).map(text), id.startsWith('server:') ? ['Manage'] : [], id);
+  }
+  const servers = conn({ data, cam, tab: 'servers' }).render();
+  assert.deepEqual(controls(servers), []);
+  assert.deepEqual(all(panel(servers), (n) => n.type === 'button'), [], 'a row of the list has no button, menu or switch');
+});
+
+// every text that reaches the screen, as the older Settings tests read it: no leaf over one line, no middle dot, no secret field
+const leaves = (n, out = [], hidden = false) => {
+  if (n === null || n === undefined) return out;
+  if (typeof n !== 'object') { if (!hidden && String(n).trim()) out.push(String(n)); return out; }
+  for (const c of n.children || []) leaves(c, out, hidden || n.type === 'style' || n.props?.role === 'note');
+  return out;
+};
+const LONG = (word) => `${word} ${'very long text that goes on '.repeat(14)}end`;
+test('texts that arrive at run time stay one line on every page: long names, addresses, states and descriptions are cut', async (t0) => {
+  const base = tmpStore(t0).snapshot();
+  const real = await camState();
+  for (const k of ['label', 'endpoint', 'status', 'state', 'id']) assert.ok(k in base.connectorsDetail.Servers[1], `the store still sends ${k}`);
+  for (const k of ['url', 'status', 'ownKey', 'keyRef', 'keySet', 'legacyAuth']) assert.ok(k in real.servers[0], `the Cammut console still sends ${k}`);
+  const data = { ...base,
+    memory: { ...base.memory, reachable: true, gateway: LONG('gateway'), routes: [LONG('/route'), '/short'], labels: [LONG('label')] },
+    connectorsDetail: { ...base.connectorsDetail, Servers: [base.connectorsDetail.Servers[0], { ...base.connectorsDetail.Servers[1], label: LONG('Server'), endpoint: LONG('endpoint'), status: LONG('Status') }] },
+    addons: { ok: true, items: [{ id: LONG('addon'), version: LONG('1.0.0'), description: LONG('Description') }] } };
+  const cam = { ...real, gateway: { ...real.gateway, version: LONG('0.9') }, servers: [{ ...real.servers[0], url: `https://${'long-host-name-'.repeat(12)}example.org/${'path/'.repeat(40)}`, status: LONG('dial tcp') }] };
+  const trees = {
+    'Memory, map, gateway': page({ data, cam, Cammut: Fake }).render(),
+    'Memory, map, server': page({ data, cam, node: 'server:0', Cammut: Fake }).render(),
+    'Memory, map, failed read': page({ data, cam: null, camError: LONG('The read failed') }).render(),
+    'Memory, rules': page({ data, cam, tab: 'rules' }).render(),
+    'Connections, providers': conn({ data, cam, actionError: LONG('The action failed') }).render(),
+    'Connections, servers': conn({ data, cam, tab: 'servers' }).render(),
+    'Add-ons': mount((m) => m.kit.AddonsPage, { data }).render(),
+  };
+  for (const [name, tree] of Object.entries(trees)) {
+    const words = leaves(tree);
+    assert.ok(words.length > 3, name);
+    for (const w of words) assert.ok(w.length <= 90, `${name}: "${w.slice(0, 40)}…" has ${w.length} characters`);
+    assert.ok(!words.some((w) => w.includes('·')), `${name}: no middle dot`);
+    assert.equal(all(tree, (n) => n.type === 'input' && /password|secret|key|token/i.test(`${n.props.type} ${n.props.name} ${n.props['aria-label']}`)).length, 0, `${name}: no secret field`);
+    assert.equal(all(tree, (n) => typeof n.props?.style?.border === 'string' && n.props.style.border !== 'none').length, 0, `${name}: no box drawn by hand`);
+  }
+});
+
+test('an address with a user name and a password shows without them, in the name, the facts and the rows', async (t0) => {
+  const data = tmpStore(t0).snapshot();
+  const real = await camState();
+  // the Cammut console cleans the addresses it knows how to read; the pages clean once more, also for a form it does not read
+  const cam = { ...real, servers: [{ ...real.servers[0], url: 'owner:PW-MARK@plain.example.org/mcp' }, { ...real.servers[1], url: 'https://owner:PW-MARK@schemed.example.org/mcp' }] };
+  const trees = [page({ data, cam, node: 'server:0', Cammut: Fake }).render(), page({ data, cam, node: 'server:1', Cammut: Fake }).render(), conn({ data, cam, tab: 'servers' }).render()];
+  for (const tree of trees) assert.doesNotMatch(JSON.stringify(tree, (k, v) => (typeof v === 'function' ? undefined : v)), /PW-MARK|owner:/);
+  assert.equal(text(node(trees[0], 'server:0')), 'plain.example.org');
+  assert.equal(text(node(trees[1], 'server:1')), 'schemed.example.org');
+  assert.deepEqual(rowsOf(trees[2], 'server').slice(-2).map(subOf), ['plain.example.org/mcp', 'https://schemed.example.org/mcp']);
+});
+
+test('the syntax check of the repository reads the .js files too, where the interface of the add-on lives', () => {
+  const script = fs.readFileSync(path.join(here, '../../../scripts/check-syntax.mjs'), 'utf8');
+  assert.match(script, /\(mjs\|cjs\|js\)\$/);
 });
