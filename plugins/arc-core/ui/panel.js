@@ -179,6 +179,35 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "settings.addons.hint": "Add-ons are the Arc plugins installed on this computer. The list is for reference. The installer and the updater change it.",
     "settings.about": "About this page",
     "settings.nav.access": "Access",
+    "mem.sub": "Notes the agents save and read back in later sessions.",
+    "mem.views": "Parts of the Memory page",
+    "mem.loading": "Reading the memory state…",
+    "mem.tab.map": "Map",
+    "mem.tab.cammut": "Cammut",
+    "mem.tab.rules": "Rules",
+    "mem.map.label": "Map of the memory parts",
+    "mem.lane.apps": "Apps",
+    "mem.lane.local": "This computer",
+    "mem.lane.server": "Server",
+    "mem.part.arc": "Arc Harness",
+    "mem.part.store": "Local notes",
+    "mem.about.arc": "This app. Its agents read notes before work and save new ones.",
+    "mem.about.gateway": "Passes each memory request of this app to the memory servers.",
+    "mem.about.store": "Keeps notes in a file on this computer, without a server.",
+    "mem.about.server": "A memory server. It keeps the notes and finds them again.",
+    "mem.fact.recall": "Read notes before work",
+    "mem.fact.address": "Address",
+    "mem.fact.version": "Version",
+    "mem.fact.servers": "Memory servers",
+    "mem.fact.state": "State",
+    "mem.fact.key": "Key",
+    "mem.fact.tools": "Tools",
+    "mem.state.noanswer": "No answer",
+    "mem.manage": "Manage",
+    "mem.manage.label": "Manage the server {name}",
+    "mem.rule.recall.hint": "The settings file of the gateway sets this. The page shows the value and cannot change it.",
+    "mem.rule.labels": "Labels on each note",
+    "mem.cam.failed": "Could not read the memory servers.",
     "access.sub": "The grants each app holds, where keys are kept, and what was recorded.",
     "access.views": "Parts of the Access page",
     "access.tab.apps": "Apps",
@@ -581,6 +610,18 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     " .ak-area{display:block;width:100%;box-sizing:border-box;min-height:96px;padding:6px 10px;border:.5px solid var(--ak-line-3);border-radius:10px;background:var(--ak-layer);resize:vertical;font:inherit;font-size:14px;line-height:22px;color:var(--ak-label)}",
     " .ak-area:focus-visible{outline:2px solid currentColor;outline-offset:2px}",
     " .ak-q{quotes:none;padding:1px 3px;border-radius:4px;background:var(--ak-hover)}",
+    // the memory map (S065): one grid for all lanes. A part takes three of nine tracks (151 px), a row is 36 px high and
+    // rows stand 25 px apart, so the wires can be drawn by arithmetic and every centre line falls on a half pixel.
+    " .ak-map{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 475px;gap:25px 8px;align-items:center;margin:16px 0 8px}",
+    " .ak-map .lane{font-size:12px;line-height:16px;font-weight:500;color:var(--ak-label-2);white-space:nowrap}",
+    " .ak-map .cells{grid-column:2;display:grid;grid-template-columns:repeat(9,43px);column-gap:11px;height:36px}",
+    " .ak-wires{position:absolute;right:0;top:0;width:475px;height:100%;overflow:visible;pointer-events:none;fill:none;stroke:var(--ak-label);stroke-width:1;opacity:.25}",
+    " .ak-node{position:relative;z-index:1;box-sizing:border-box;min-width:0;display:flex;align-items:center;gap:6px;height:36px;padding:0 8px;border:.5px solid var(--ak-line-3);border-radius:10px;background:var(--ak-layer);font:inherit;font-size:13px;line-height:20px;color:var(--ak-label);white-space:nowrap;cursor:pointer}",
+    " .ak-node:hover{background:color-mix(in srgb,var(--ak-label) 6%,var(--ak-layer))}",
+    " .ak-node[aria-pressed=true]{border-color:var(--ak-brown);background:color-mix(in srgb,var(--ak-label) 10%,var(--ak-layer))}",
+    " .ak-node .ak-ic{color:var(--ak-label-2)}",
+    " .ak-node .nm{min-width:0;overflow:hidden;text-overflow:ellipsis}",
+    " .ak-node .ak-dot{margin-left:auto}",
   ].map((rule) => "[data-arc-kit]" + rule).join("");
 
   function Ic({ n, size = 16 }) {
@@ -2082,6 +2123,113 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     };
   }
 
+  // ---- Settings, Memory (S065): a map of the memory parts that the app can see, the Cammut console, and the rules.
+  // The map draws only what the console state and the Cammut state report: this app, the gateway, the store on this
+  // computer and the memory servers behind the gateway. What a memory server holds inside is not reported, so it is not drawn.
+  const MAP_COL = 162, MAP_ROW = 61, MAP_H = 36, MAP_BUS = 12.5, MAP_SIDE = -4.5;
+  const hostOf = (url) => String(url || "").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/[/?#].*$/, "");
+  function memoryMap(state, cam, t) {
+    const m = (state && state.memory) || {};
+    const servers = cam && Array.isArray(cam.servers) ? cam.servers : [];
+    const keyWord = (sv) => (sv.ownKey ? (sv.keyRef ? (sv.keySet ? t("cammut.servers.keyset") : t("cammut.servers.keymissing")) : t("cammut.servers.nokey")) : (sv.legacyAuth ? t("cammut.servers.legacy") : t("cammut.servers.nokey")));
+    const arc = { id: "arc", icon: "cube", name: t("mem.part.arc"), state: null, about: t("mem.about.arc"),
+      facts: [[t("mem.fact.recall"), m.configured === false ? t("state.unset") : m.recall ? t("state.on") : t("state.off")]] };
+    const gateway = { id: "gateway", icon: "gateway", name: t("pane.status.gateway"), about: t("mem.about.gateway"),
+      state: m.reachable ? [t("pane.status.running"), "on"] : [t("pane.status.unreached"), ""],
+      facts: [[t("mem.fact.address"), oneLine(m.gateway, 48), true],
+        cam && cam.gateway && cam.gateway.version ? [t("mem.fact.version"), oneLine(cam.gateway.version, 24), true] : null,
+        cam && cam.canManage ? [t("mem.fact.servers"), String(servers.length)] : null].filter(Boolean) };
+    const store = cam && cam.builtin && cam.builtin.available
+      ? { id: "store", icon: "data", name: t("mem.part.store"), state: null, about: t("mem.about.store"), facts: [[t("mem.fact.tools"), String((cam.builtin.tools || []).length)]] }
+      : null;
+    const far = servers.map((sv, k) => ({
+      id: `server:${k}`, icon: "layers", name: oneLine(hostOf(sv.url) || sv.url, 60), about: t("mem.about.server"), server: true,
+      state: sv.status === "Reachable" ? [sv.status, "on"] : sv.status === "Not tried yet" ? [sv.status, ""] : [t("mem.state.noanswer"), "warn"],
+      facts: [[t("mem.fact.address"), oneLine(sv.url, 60), true], [t("mem.fact.state"), oneLine(sv.status, 60)], [t("mem.fact.key"), keyWord(sv)]],
+    }));
+    const rows = [{ lane: t("mem.lane.apps"), parts: [arc] }, { lane: t("mem.lane.local"), parts: [gateway, store].filter(Boolean) }];
+    for (let k = 0; k < far.length; k += 3) rows.push({ lane: k === 0 ? t("mem.lane.server") : "", parts: far.slice(k, k + 3) });
+    rows.forEach((row, r) => row.parts.forEach((p, c) => { p.row = r; p.col = c; }));
+    // three shapes: a straight drop in a column, one turn on the line in the middle of the gap above the target, and,
+    // for a target further down, a way beside the parts, so that no wire crosses a part
+    const cx = (p) => p.col * MAP_COL + 75.5, top = (p) => p.row * MAP_ROW, bottom = (p) => top(p) + MAP_H;
+    const wire = (p, q) => ({
+      id: `${p.id}-${q.id}`,
+      d: q.row === p.row + 1
+        ? (p.col === q.col ? `M${cx(p)} ${bottom(p)}V${top(q)}` : `M${cx(p)} ${bottom(p)}V${top(q) - MAP_BUS}H${cx(q)}V${top(q)}`)
+        : `M${cx(p)} ${bottom(p)}V${bottom(p) + MAP_BUS}H${MAP_SIDE}V${top(q) - MAP_BUS}H${cx(q)}V${top(q)}`,
+    });
+    const wires = [wire(arc, gateway), store ? wire(arc, store) : null, ...far.map((p) => wire(gateway, p))].filter(Boolean);
+    return { rows, parts: rows.flatMap((row) => row.parts), wires, height: rows.length * MAP_ROW - (MAP_ROW - MAP_H) };
+  }
+  // Pure: every value arrives in props. `tab` and `node` set the first view and the first part in view; a test uses them.
+  function MemoryPage({ data, cam = null, camError = "", failed = false, actionError = "", tab: firstTab = "map", node: firstNode = "gateway", onRefresh, Cammut = null, t }) {
+    const [tab, setTab] = React.useState(firstTab);
+    const [sel, setSel] = React.useState(firstNode);
+    const frame = (...kids) => h("div", { "data-arc-settings": "memory", "data-arc-kit": "true", "data-arc-plugin-pane": "true" }, h("style", null, KIT_CSS), ...kids);
+    const title = (acts = null) => h("div", { className: "ak-title" }, h("h1", null, t("settings.nav.memory")), h("p", null, t("mem.sub")), h("div", { className: "acts" }, acts));
+    if (!data) {
+      return frame(title(), failed
+        ? h(React.Fragment, null, h("p", { role: "alert", className: "ak-alert" }, t("state.error")), h(KBtn, { look: "outline", small: true, label: t("action.retry"), onClick: onRefresh }))
+        : h("p", { role: "status", className: "ak-empty" }, t("mem.loading")));
+    }
+    const m = data.memory || {};
+    const views = [["map", t("mem.tab.map")], Cammut ? ["cammut", t("mem.tab.cammut")] : null, ["rules", t("mem.tab.rules")]].filter(Boolean);
+    const view = views.some(([id]) => id === tab) ? tab : "map";
+    let body = null;
+    if (view === "map") {
+      const map = memoryMap(data, cam, t);
+      const open = map.parts.find((p) => p.id === sel) || map.parts.find((p) => p.id === "gateway");
+      const said = camError || (cam && cam.canManage === false ? cam.manageReason : "");
+      body = h(React.Fragment, null,
+        said ? h("p", { role: "alert", className: "ak-alert" }, oneLine(said)) : null,
+        h("div", { className: "ak-map", role: "group", "aria-label": t("mem.map.label") },
+          h("svg", { className: "ak-wires", "aria-hidden": true, width: 475, height: map.height, viewBox: `0 0 475 ${map.height}` },
+            map.wires.map((w) => h("path", { key: w.id, "data-wire": w.id, d: w.d }))),
+          map.rows.map((row, r) => h(React.Fragment, { key: r },
+            h("span", { className: row.lane ? "lane" : undefined }, row.lane),
+            h("div", { className: "cells" }, row.parts.map((p) => h("button", {
+              key: p.id, type: "button", className: "ak-node", "data-node": p.id, "aria-pressed": open.id === p.id, title: p.name,
+              "aria-label": p.state ? `${p.name}, ${p.state[0]}` : p.name, style: { gridColumn: `${p.col * 3 + 1} / span 3` }, onClick: () => setSel(p.id),
+            }, h(Ic, { n: p.icon }), h("span", { className: "nm" }, p.name), p.state ? h("span", { className: `ak-dot ${p.state[1]}`.trim(), "aria-hidden": true }) : null)))))),
+        h("div", { className: "ak-rows", "data-detail": open.id },
+          h(KRow, { kind: "node", id: open.id, name: h(React.Fragment, null, h(Ic, { n: open.icon }), open.name), sub: open.about,
+            end: h(React.Fragment, null,
+              open.state ? h(KStatus, { text: open.state[0], dot: open.state[1] }) : null,
+              open.server && Cammut ? h(KBtn, { look: "outline", small: true, label: t("mem.manage"), aria: t("mem.manage.label", { name: oneLine(open.name, 40) }), onClick: () => setTab("cammut") }) : null) }),
+          open.facts.map(([label, value, mono]) => h(KRow, { key: label, kind: "fact", id: label, name: label, end: h("span", { className: mono ? "ak-status mono" : "ak-status" }, value) }))));
+    } else if (view === "cammut") {
+      body = h(Cammut, { t });
+    } else {
+      const recall = m.configured === false ? [t("state.unset"), ""] : m.recall ? [t("state.on"), "on"] : [t("state.off"), ""];
+      body = h("div", { className: "ak-rows" },
+        h(KRow, { kind: "rule", id: "recall", name: t("mem.fact.recall"), tail: h(InfoHint, { label: t("settings.about"), text: t("mem.rule.recall.hint"), glyph: h(Ic, { n: "info" }) }),
+          end: h(KStatus, { text: recall[0], dot: recall[1] }) }),
+        h(KRow, { kind: "rule", id: "labels", name: t("mem.rule.labels"), chips: (Array.isArray(m.labels) ? m.labels : []).filter((x) => typeof x === "string").map((x) => oneLine(x, 40)) }));
+    }
+    return frame(
+      title(h(KBtn, { look: "outline", icon: "update", label: t("action.again"), onClick: onRefresh })),
+      actionError ? h("p", { role: "alert", className: "ak-alert" }, oneLine(actionError)) : null,
+      // a change made in the Cammut view (a server added or removed) must show on the map, so a return to it reads again
+      h(Seg, { label: t("mem.views"), value: view, onChange: (id) => { setTab(id); if (id === "map" && view !== "map" && onRefresh) onRefresh(); }, options: views }),
+      h("div", { role: "tabpanel", "aria-labelledby": `ak-tab-${view}` }, body));
+  }
+  // the servers behind the gateway, read through the Cammut route; the read changes nothing
+  function useCammutState(on, t) {
+    const [info, setInfo] = React.useState(null);
+    const [error, setError] = React.useState("");
+    const load = async () => {
+      if (!on) return;
+      try {
+        const r = await fetch("api/arc-core/cammut/state", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+        const j = await r.json().catch(() => null);
+        if (j && j.ok) { setInfo(j); setError(""); } else setError((j && typeof j.error === "string" && j.error) || t("mem.cam.failed"));
+      } catch { setError(t("mem.cam.failed")); }
+    };
+    React.useEffect(() => { load(); }, []);
+    return { info, error, load };
+  }
+
   const SETTINGS_SECTIONS = [
     { id: "memory", order: 11 },
     { id: "connectors", order: 12 },
@@ -2098,6 +2246,17 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           data, failed, actionError, t,
           onRefresh: () => dispatch({ kind: "refresh" }),
           onEnd: (req) => dispatch({ kind: "consent", ...req }),
+        });
+      };
+    }
+    if (section === "memory") {
+      return function ArcMemorySection() {
+        const { data, failed, actionError, dispatch } = useConsole();
+        const hasCam = CONNECTORS.includes("Cammut");
+        const cam = useCammutState(hasCam, t);
+        return h(MemoryPage, {
+          data, failed, actionError, cam: cam.info, camError: cam.error, Cammut: hasCam ? CammutPane : null, t,
+          onRefresh: () => { dispatch({ kind: "refresh" }); cam.load(); },
         });
       };
     }
@@ -2192,7 +2351,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     name: "arc-core",
     inject: ["slots", "locale"],
     apply,
-    kit: { ICONS, CSS: KIT_CSS, Ic, Btn: KBtn, Seg, Status: KStatus, Row: KRow, Pick, Menu, Confirm, AccessPage, UpdatesPage, ConsolePanel },
+    kit: { ICONS, CSS: KIT_CSS, Ic, Btn: KBtn, Seg, Status: KStatus, Row: KRow, Pick, Menu, Confirm, AccessPage, UpdatesPage, ConsolePanel, MemoryPage },
     View,
     ConsentDialog,
     ConnectorView,
