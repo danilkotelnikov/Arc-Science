@@ -1262,10 +1262,12 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     const onlyOne = servers.length <= 1;
     return h("div", { style: { display: "grid", gap: 10 } },
       h("ul", { style: { margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 8 } },
-        servers.map((sv) => h("li", { key: sv.url, "data-cammut-server": sv.url, style: { paddingTop: 8, borderTop: HAIRLINE, display: "grid", gap: 4 } },
+        // The address is drawn without a user name and a password. The Remove action still sends the address as the
+        // console reported it, so the server can be found.
+        servers.map((sv) => h("li", { key: plainAddr(sv.url), "data-cammut-server": plainAddr(sv.url), style: { paddingTop: 8, borderTop: HAIRLINE, display: "grid", gap: 4 } },
           h("div", { style: { ...camRow, justifyContent: "space-between" } },
-            h("code", { style: tagStyle }, sv.url),
-            h("button", { type: "button", "data-cammut-remove": sv.url, disabled: !can || onlyOne, onClick: () => onAction && onAction({ kind: "server-remove", url: sv.url }), style: camBtn(false) }, t("cammut.servers.remove"))),
+            h("code", { style: tagStyle }, plainAddr(sv.url)),
+            h("button", { type: "button", "data-cammut-remove": plainAddr(sv.url), disabled: !can || onlyOne, onClick: () => onAction && onAction({ kind: "server-remove", url: sv.url }), style: camBtn(false) }, t("cammut.servers.remove"))),
           h("div", { style: { ...camRow, fontSize: 12 } },
             h("span", { style: muted }, camClamp(sv.status)),
             sv.keyRef ? h("code", { style: tagStyle }, sv.keyRef) : null,
@@ -2362,10 +2364,11 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         const { data, failed, actionError, dispatch } = useConsole();
         const hasCam = CONNECTORS.includes("Cammut");
         const cam = useCammutState(hasCam, t, data);
-        // the refresh brings a new console state, and the servers follow it; a refresh that fails still reads them
+        // The refresh brings a new console state, and the servers follow it. The read of that state can fail after the
+        // action went through, so the servers are read here in every case; only the newest answer counts.
         return h(MemoryPage, {
           data, failed, actionError, cam: cam.info, camError: cam.error, Cammut: hasCam ? CammutPane : null, t,
-          onRefresh: async () => { const r = await dispatch({ kind: "refresh" }); if (!r || r.ok === false) cam.load(); },
+          onRefresh: async () => { await dispatch({ kind: "refresh" }); cam.load(); },
         });
       };
     }
@@ -2379,7 +2382,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       return function ArcConnectionsSection() {
         const { data, failed, actionError, dispatch } = useConsole();
         const cam = useCammutState(CONNECTORS.includes("Cammut"), t, data);
-        return h(ConnectionsPage, { data, failed, actionError, cam: cam.info, camError: cam.error, t, onRefresh: async () => { const r = await dispatch({ kind: "refresh" }); if (!r || r.ok === false) cam.load(); } });
+        return h(ConnectionsPage, { data, failed, actionError, cam: cam.info, camError: cam.error, t, onRefresh: async () => { await dispatch({ kind: "refresh" }); cam.load(); } });
       };
     }
     return function ArcAddonsSection() {

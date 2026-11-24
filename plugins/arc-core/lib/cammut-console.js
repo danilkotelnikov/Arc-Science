@@ -60,12 +60,16 @@ const parseText = (text) => {
 // the panel never shows that part, and the server can still be found and removed.
 export function plainServerUrl(raw) {
   const text = String(raw ?? '').trim();
-  try {
-    const u = new URL(text);
-    return `${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, '');
-  } catch {
-    return text.replace(/[?#].*$/, '').replace(/\/\/.*@/, '//').replace(/\/+$/, '');
+  // Only an http or https address is parsed as one. An address without a scheme, such as user:pass@host, would be read
+  // as an address with the scheme "user:", and its user name would stay.
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const u = new URL(text);
+      return `${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, '');
+    } catch { /* cleaned by the rule below */ }
   }
+  const bare = text.replace(/[?#].*$/, '');
+  return (bare.includes('//') ? bare.replace(/\/\/.*@/, '//') : bare.replace(/^[^/]*@/, '')).replace(/\/+$/, '');
 }
 const sameServer = (a, b) => plainServerUrl(a) === b;
 // One line of text for the panel. An address inside it (a gateway error names the server it called) loses its user name

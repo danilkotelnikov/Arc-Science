@@ -454,6 +454,10 @@ test('28. The tool runner can save a note in the built-in store, behind the same
 test('29. An address saved with a user name or a query is shown without them and can still be removed', async () => {
   assert.equal(plainServerUrl('https://user:pw' + '@MCP.example/cammut/?key=abc#x'), 'https://mcp.example/cammut');
   assert.equal(plainServerUrl('http://127.0.0.1:7421/'), 'http://127.0.0.1:7421');
+  // an address without a scheme is no address with the scheme "user:": its user name and password go, its port stays
+  assert.equal(plainServerUrl('user:pw' + '@host.example/mcp?key=abc'), 'host.example/mcp');
+  assert.equal(plainServerUrl('host.example:8080/'), 'host.example:8080');
+  assert.equal(plainServerUrl('ftp://user:pw' + '@host.example/x'), 'ftp://host.example/x');
   const gw = fakeGateway({ upstreams: ['http://127.0.0.1:7421', 'https://mcp.example/cammut?key=abc'], auth: {} });
   const c = mk(gw);
   const st = await c.state();

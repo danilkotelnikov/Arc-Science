@@ -355,12 +355,13 @@ const conn = (props) => mount((m) => m.kit.ConnectionsPage, props);
 const withRoutes = (data, routes, reachable = true) => { assert.ok('routes' in data.memory && 'reachable' in data.memory, 'the store still sends these fields'); return { ...data, memory: { ...data.memory, reachable, routes } }; };
 const groups = (tree) => all(tree, (n) => has(n, 'ak-group')).map(text);
 const section = (id, store, gw, globals = {}) => {
-  const posts = [], refuse = { cammut: '' };
+  const posts = [], refuse = { cammut: '', state: false };
   const inst = cammut(gw, { embedded: builtin });
   const host = { get: async () => inst, list: () => [], has: () => false };
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body); posts.push([String(url), body]);
     if (refuse.cammut && String(url).includes('/cammut/')) return { ok: false, json: async () => ({ ok: false, error: refuse.cammut }) };
+    if (refuse.state && String(url).endsWith('/console/state')) return { ok: false, json: async () => ({ ok: false }) };
     const out = await serveConsoleRoute(String(url), body, store, { cammut: (req) => serveCammutRoute(req, host) });
     return { ok: Boolean(out) && out.ok !== false, json: async () => JSON.parse(JSON.stringify(out)) };
   };
@@ -667,4 +668,34 @@ test('an address with a user name and a password shows without them, in the name
 test('the syntax check of the repository reads the .js files too, where the interface of the add-on lives', () => {
   const script = fs.readFileSync(path.join(here, '../../../scripts/check-syntax.mjs'), 'utf8');
   assert.match(script, /\(mjs\|cjs\|js\)\$/);
+});
+
+// ---- after the independent read of a05167d
+test('Check again reads the servers also when the console state cannot be read again', async (t0) => {
+  for (const id of ['memory', 'connectors']) {
+    const r = section(id, tmpStore(t0), gateway());
+    r.p.render(); await r.settle();
+    const tree = r.p.render(); await r.settle();
+    const before = camReads(r);
+    r.refuse.state = true; // the action is taken, and the read of the state that follows fails
+    click(button(tree, 'Check again')); await r.settle();
+    assert.ok(r.posts.some(([url, body]) => url === 'api/arc-core/console/action' && body.kind === 'refresh'), id);
+    assert.equal(camReads(r), before + 1, `${id}: the servers are read although no new console state arrived`);
+  }
+});
+
+test('an address without a scheme loses its user name and password in the Cammut console itself, so no page and no view shows them', async (t0) => {
+  const data = tmpStore(t0).snapshot();
+  // an older build or a hand-edited settings file of the gateway could hold such an address
+  const cam = await camState({ upstreams: ['owner:PW-MARK@plain.example.org/mcp', 'plain.example.org:8080'], auth: {} });
+  assert.deepEqual(cam.servers.map((s) => s.url), ['plain.example.org/mcp', 'plain.example.org:8080']);
+  const strip = (tree) => JSON.stringify(tree, (k, v) => (typeof v === 'function' ? undefined : v));
+  const trees = [page({ data, cam, node: 'server:0', Cammut: Fake }).render(), conn({ data, cam, tab: 'servers' }).render(),
+    expand({ type: mod.CammutView, props: { info: { ...cam, components: [] }, tab: 'servers', t }, children: [] })];
+  for (const tree of trees) assert.doesNotMatch(strip(tree), /PW-MARK|owner/);
+  assert.equal(text(node(trees[0], 'server:0')), 'plain.example.org');
+  assert.equal(text(node(page({ data, cam, node: 'server:1' }).render(), 'server:1')), 'plain.example.org:8080', 'a port is no password');
+  // the list of the Cammut console cleans once more, for a form that its own cleaner could miss
+  const raw = { ...cam, components: [], servers: [{ ...cam.servers[0], url: 'https://owner:PW-MARK@schemed.example.org/mcp' }] };
+  assert.doesNotMatch(strip(expand({ type: mod.CammutView, props: { info: raw, tab: 'servers', t }, children: [] })), /PW-MARK|owner:/);
 });
