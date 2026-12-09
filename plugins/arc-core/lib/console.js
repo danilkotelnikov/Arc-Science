@@ -163,9 +163,12 @@ export function detectFormulaicProse(text = '', opts = {}) {
   }
   for (const entry of loadRefusedLexicon(opts.lexiconPath)) {
     const m = s.match(entry.pattern);
-    if (m && !seenFormula.has(m[0].toLowerCase())) {
-      seenFormula.add(m[0].toLowerCase());
-      pushFinding('refused-word', m[0]);
+    if (m) {
+      const low = m[0].toLowerCase();
+      if (!seenFormula.has(low) && ![...seenFormula].some((prev) => prev.includes(low))) {
+        seenFormula.add(low);
+        pushFinding('refused-word', m[0]);
+      }
     }
   }
   for (const f of proseGateCheck(s).findings) {
@@ -438,7 +441,7 @@ export async function cammutMcp(gatewayHost, name, args = {}, opts = {}) {
   const fetchImpl = opts.fetchImpl || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   if (!fetchImpl) return { ok: false, status: 0, text: '', parsed: null, rpcError: null, toolError: false, error: 'Fetch unavailable' };
   try {
-    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(opts.timeoutMs || 2500) : undefined;
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(opts.timeoutMs || 8000) : undefined;
     const res = await fetchImpl(`http://${gatewayHost}/cammut/mcp`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
@@ -467,8 +470,8 @@ async function recallCammutMemory(gatewayHost, query, opts = {}, fetchImpl) {
   const defaultTag = process.env.ARC_PROJECT_TAG || 'project:arc-harness';
   const tags = Array.isArray(opts.tags) && opts.tags.length > 0 ? opts.tags : [defaultTag];
   const budget = typeof opts.budget === 'string' && opts.budget ? opts.budget : 'low';
-  const r = await cammutCall(gatewayHost, 'hindsight/recall', { query, tags, budget }, { fetchImpl, timeoutMs: 2500 });
-  if (r.status === 0) return { ok: false, error: redactSecretText(r.error || 'Cammut recall failed'), items: [] };
+  const r = await cammutCall(gatewayHost, 'hindsight/recall', { query, tags, budget }, { fetchImpl, timeoutMs: 8000 });
+  if (!r.ok || r.toolError) return { ok: false, error: redactSecretText(r.error || 'Cammut recall failed'), items: [] };
   const contentText = r.text;
   let payloadJson = null;
   try {
@@ -496,7 +499,7 @@ async function recallCammutMemory(gatewayHost, query, opts = {}, fetchImpl) {
 async function retainCammutMemory(gatewayHost, content, opts = {}, fetchImpl) {
   if (!fetchImpl || !content) return { ok: false, error: 'Fetch unavailable' };
   const tags = Array.isArray(opts.tags) && opts.tags.length ? opts.tags : [process.env.ARC_PROJECT_TAG || 'project:arc-harness', 'source:arc-console'];
-  const r = await cammutCall(gatewayHost, 'hindsight/retain', { content: sStr(content, 600), context: sStr(opts.context || 'arc-console review', 120), tags }, { fetchImpl, timeoutMs: 1500 });
+  const r = await cammutCall(gatewayHost, 'hindsight/retain', { content: sStr(content, 600), context: sStr(opts.context || 'arc-console review', 120), tags }, { fetchImpl, timeoutMs: 8000 });
   if (r.status === 0) return { ok: false, error: sStr(r.error || 'Cammut retain failed', 120) };
   const e = r.rpcError || (r.toolError ? 'rpc-tool-error' : null);
   return { ok: Boolean(r.ok && r.parsed && !e), error: e ? sStr(e, 120) : (!r.parsed ? 'Invalid MCP reply' : null) };

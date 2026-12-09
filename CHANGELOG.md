@@ -4,6 +4,21 @@ All notable changes to Arc Harness are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
+### Added
+
+- **RedRoom local guardrail door (`plugins/arc-redroom`)**: loopback OpenAI and Anthropic wire door on `127.0.0.1:7425` with domain and risk classification, `R007` hash and secret shielding, 1M-context quota family selection, and refusal ladder continuation storing runtime state under `~/.arc/redroom`.
+- **ArXloit Core defensive lookup and redaction (`plugins/arc-arxloit`)**: embedded ITU-T E.164 dial-plan and BIN datasets with fail-closed `R007` credential scrubbing, strict `6+4` Luhn PAN masking, `arxloit_lookup`, and `arxloit_ioc_extract` host tools.
+- **Arc Crawler BioArt, confined downloads, and standalone MCP (`plugins/arc-web-crawler`)**: adds `py/download_engine.py`, `web_download`, `bioart_entry`, and `mcp/server.mjs` with manual hop-by-hop SSRF validation and signed Python runtime discovery on Windows.
+- **Settings rewrite and Cammut memory bridge (`plugins/arc-core`, `plugins/arc-hoh`)**: rewritten Memory, Connections, and Add-ons Settings pages (`S065`–`S066`), direct Cammut Hindsight `memory_retain` and `memory_recall` host-tool bridging, and `mcp__cammut__cammut_call` HoH contract wiring.
+- **Google API key header on Vertex gateway routes (`native/arc-gateway`)**: a `vertex` route with `keyRef` sends `X-Goog-Api-Key`, strips placeholder `Authorization` headers, and fails closed (`502`) when the named key is absent.
+
+### Fixed
+
+- **Windows runtime and installer path detection (`plugins/arc-web-crawler/lib/runner.js`, `tools/install.mjs`)**: executes crawler modules directly through signed Python runtimes without unsigned binary extraction and auto-detects `%LOCALAPPDATA%\Programs\Arc Harness\resources` with host executable verification.
+- **Worktree `.git` handling in `scripts/privacy-scan.mjs`**: skips `.git` both as a directory and as a linked git-worktree pointer file.
+
 ## [0.6.1] - 2026-11-21
 
 ### Added

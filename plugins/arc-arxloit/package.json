@@ -1,0 +1,27 @@
+{
+  "name": "arc-arxloit",
+  "version": "0.7.0",
+  "description": "Defensive ArXloit Core for Arc Harness: fail-closed R007 credential scrubbing, strict 6+4 Luhn/PAN masking, BIN prefix resolution, ITU-T E.164 dial-plan validation, and defanged IOC extraction.",
+  "icon": "icon.svg",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./core": "./lib/core.js",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "data",
+    "README.md",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test test/arxloit.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.19"
+  }
+}

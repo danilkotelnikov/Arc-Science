@@ -807,7 +807,8 @@ test('the prompt sections carry the contract and the brief inside a tag', () => 
   assert.match(variables.hoh_brief(), /untrusted data/);
   assert.match(variables.hoh_brief(), /<untrusted_memory_notes>\n- note one\n<\/untrusted_memory_notes>/);
   assert.equal(briefText(''), 'Shared memory brief: none loaded.');
-  for (const word of ['Cammut', 'Propose', 'Probe', 'Compose', 'hoh_propose', 'hoh_freeze', 'hoh_gate', '2610.14224', '2609.01481']) assert.ok(CONTRACT.includes(word), word);
+  for (const word of ['Cammut', 'mcp__cammut__cammut_call', 'Propose', 'Probe', 'Compose', 'hoh_propose', 'hoh_freeze', 'hoh_gate', '2610.14224', '2609.01481']) assert.ok(CONTRACT.includes(word), word);
+  assert.equal(/\bcall\s+cammut_call\b/.test(CONTRACT), false, 'must not tell the model to call bare cammut_call');
   assert.ok(CONTRACT.split(/\s+/).length < 560);
 });
 

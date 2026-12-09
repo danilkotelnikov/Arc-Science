@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createArcCoreServer,
+  buildHostToolDefinitions,
   normalizeCandidateHash,
   apply,
 } from '../lib/index.js';
@@ -983,4 +984,153 @@ test('60. prose gate, review of PR 47: a removed character and an added one cann
   assert.ok(f.length > 0 && f.every((x) => /^[a-z ]+$/.test(x.span) && x.span.split(' ').every((w) => w.length > 1)), JSON.stringify(f.map((x) => x.span)));
   // a sentence whose places moved goes to a writer: repair keeps it whole
   assert.ok(proseRepair(`The model is built. ${s}`).text.includes(s));
+});
+
+test('61. memory_retain host outputSchema declares prose for clean, marked, and refused notes', () => {
+  const srv = createArcCoreServer();
+  const defs = buildHostToolDefinitions(srv, true);
+  const retainDef = defs.find((d) => d.name === 'memory_retain');
+  assert.ok(retainDef, 'memory_retain tool definition must exist');
+  const validate = (val, schema, at = 'value') => {
+    if (schema.type === 'object') {
+      assert.equal(val !== null && typeof val === 'object' && !Array.isArray(val), true, `${at} must be object`);
+      for (const req of schema.required || []) assert.equal(req in val, true, `${at}.${req} is required`);
+      for (const [k, v] of Object.entries(val)) {
+        const prop = schema.properties?.[k];
+        if (!prop) {
+          assert.equal(schema.additionalProperties !== false, true, `${at}.${k} is not a declared property`);
+          continue;
+        }
+        validate(v, prop, `${at}.${k}`);
+      }
+    } else if (schema.type === 'array') {
+      assert.equal(Array.isArray(val), true, `${at} must be array`);
+      val.forEach((item, i) => validate(item, schema.items, `${at}[${i}]`));
+    } else if (schema.type === 'integer') {
+      assert.equal(Number.isInteger(val), true, `${at} must be integer`);
+    } else if (schema.type === 'number') {
+      assert.equal(typeof val === 'number', true, `${at} must be number`);
+    } else if (schema.type === 'boolean') {
+      assert.equal(typeof val === 'boolean', true, `${at} must be boolean`);
+    } else if (schema.type === 'string') {
+      assert.equal(typeof val === 'string', true, `${at} must be string`);
+    }
+  };
+  const tags = ['project:arc-harness', 'date:2026-11-26', 'source:test'];
+  for (const res of [
+    retainDef.execute({ text: 'Verified live setup.', tags }),
+    retainDef.execute({ text: 'State: no model has been trained.', tags }),
+    retainDef.execute({ text: 'Model built. Not trained.', tags: [...tags, 'voice:public'] }),
+    retainDef.execute({ text: 'Bad tags.', tags: ['only-one'] }),
+  ]) {
+    validate(res, retainDef.output.schema);
+  }
+});
+
+test('62. apply host memory_recall and memory_retain reach Cammut via gateway, validate before retain, and handle errors', async () => {
+  const calls = [];
+  let mode = 'ok';
+  const mockFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ url: String(url), body });
+    if (mode === 'http502') {
+      return new Response(JSON.stringify({ error: 'Cammut is not reachable' }), { status: 502 });
+    }
+    if (mode === 'toolError') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { isError: true, content: [{ type: 'text', text: 'Upstream failed' }] },
+      }), { status: 200 });
+    }
+    const tool = body?.params?.arguments?.tool;
+    const args = body?.params?.arguments?.arguments || {};
+    if (tool === 'hindsight/recall') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              results: [
+                { id: 'c1', type: 'world', date: '2026-11-02', tags: ['topic:deepseek'], text: 'DeepSeek note 1' },
+                { id: 'c2', type: 'world', date: '2026-11-03', tags: [], text: 'DeepSeek note 2' },
+                { id: 'c3', type: 'world', date: '2026-11-04', tags: [], text: 'DeepSeek note 3' },
+                { id: 'c4', type: 'world', date: '2026-11-05', tags: [], text: 'DeepSeek note 4' },
+              ],
+            }),
+          }],
+        },
+      }), { status: 200 });
+    }
+    if (tool === 'hindsight/retain') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { content: [{ type: 'text', text: JSON.stringify({ success: true, operation_id: 'op-123', content: args.content }) }] },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { message: 'unknown tool' } }), { status: 200 });
+  };
+
+  const defs = [];
+  apply(
+    { tools: { register: (def) => defs.push(def), schemas: () => defs } },
+    { updater: false, cammut: { gatewayHost: '127.0.0.1:7424', fetch: mockFetch, live: false } },
+  );
+  const recallDef = defs.find((d) => d.name === 'memory_recall');
+  const retainDef = defs.find((d) => d.name === 'memory_retain');
+  assert.ok(recallDef && retainDef);
+
+  // Recall without tags forwards no synthetic tag and maps Cammut results to memEntry
+  const r1 = await recallDef.execute({ budget: 'mid', query: 'DeepSeek' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.budget, 'mid');
+  assert.equal(r1.count, 4);
+  assert.deepEqual(r1.items[0], { id: 'c1', text: 'DeepSeek note 1', context: 'world', tags: ['topic:deepseek'], createdAt: '2026-11-02' });
+  assert.equal(calls[0].url, 'http://127.0.0.1:7424/cammut/mcp');
+  assert.equal(calls[0].body.params.name, 'cammut_call');
+  assert.equal(calls[0].body.params.arguments.tool, 'hindsight/recall');
+  assert.equal('tags' in calls[0].body.params.arguments.arguments, false);
+
+  // Recall with low budget caps to 3 and forwards tags
+  const r2 = await recallDef.execute({ budget: 'low', query: 'DeepSeek', tags: ['project:arc-harness'] });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.count, 3);
+  assert.deepEqual(calls[1].body.params.arguments.arguments.tags, ['project:arc-harness']);
+
+  // Invalid retain tags or public prose undercut stop before reaching Cammut
+  const beforeCalls = calls.length;
+  const badTags = await retainDef.execute({ text: 'Note', tags: ['only-one'] });
+  assert.equal(badTags.ok, false);
+  const badProse = await retainDef.execute({
+    text: 'Model built. Not trained.',
+    tags: ['project:arc-harness', 'date:2026-11-26', 'source:test', 'voice:public'],
+  });
+  assert.equal(badProse.ok, false);
+  assert.equal(calls.length, beforeCalls);
+
+  // Valid retain forwards to hindsight/retain
+  const okRetain = await retainDef.execute({
+    text: 'Cammut bridge verified.',
+    context: 'test-62',
+    tags: ['project:arc-harness', 'date:2026-11-26', 'source:test'],
+  });
+  assert.equal(okRetain.ok, true);
+  assert.equal(calls[calls.length - 1].body.params.arguments.tool, 'hindsight/retain');
+  assert.equal(calls[calls.length - 1].body.params.arguments.arguments.content, 'Cammut bridge verified.');
+
+  // HTTP 502 and MCP toolError report ok: false with no fake items
+  mode = 'http502';
+  const r502 = await recallDef.execute({ budget: 'mid', query: 'missing' });
+  assert.equal(r502.ok, false);
+  assert.equal(r502.count, 0);
+  assert.deepEqual(r502.items, []);
+
+  mode = 'toolError';
+  const rErr = await recallDef.execute({ budget: 'mid', query: 'missing' });
+  assert.equal(rErr.ok, false);
+  assert.equal(rErr.count, 0);
+  assert.deepEqual(rErr.items, []);
 });

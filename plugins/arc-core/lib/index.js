@@ -9,7 +9,7 @@ import path from 'node:path';
 import { check as proseGateCheck, repair as proseGateRepair, verifyRewrite as proseGateVerify } from './prose-gate.js';
 
 export const name = 'arc-core';
-export const version = '0.6.1';
+export const version = '0.7.0';
 export const inject = ['tools'];
 
 export const DEFAULT_SHELF = Object.freeze([
@@ -537,7 +537,7 @@ export const toolpackLoad = defaultServer.toolpack.load;
 export const memoryRetain = defaultServer.memory.retain;
 export const memoryRecall = defaultServer.memory.recall;
 
-import { createResearchSessionStore, registerConsoleRoutes } from './console.js';
+import { cammutCall, createResearchSessionStore, registerConsoleRoutes } from './console.js';
 import { createUpdater } from './updater.js';
 import { createComponentHost, serveCammutRoute } from './components.js';
 import { createMemoryPolicyStore, createEmbeddedMemoryServer } from './memory-policy.js';
@@ -559,6 +559,7 @@ const obj = (properties, required, additionalProperties = false) => ({
 });
 const memEntry = () => obj({ id: s(), text: s(), context: s(), tags: arr(s()), createdAt: s() }, ['id', 'text', 'tags', 'createdAt']);
 const proseFinding = () => obj({ id: s(), line: int(), rule: s(), form: s(), severity: s(), sentence: s(), span: s(), allowed: s() }, ['line', 'rule', 'severity', 'sentence', 'span', 'allowed']);
+const proseRepair = () => obj({ text: s(), changed: int(), unresolved: int(), removed: arr(obj({ line: int(), sentence: s() }, ['line', 'sentence'])), cut: arr(obj({ line: int(), sentence: s(), now: s() }, ['line', 'sentence', 'now'])) }, ['text', 'changed', 'unresolved', 'removed', 'cut']);
 
 const HOST_TOOL_SPECS = {
   'shelf.search': {
@@ -599,30 +600,99 @@ const HOST_TOOL_SPECS = {
     safeName: 'memory_retain',
     description: 'Retain a factual note with project, date, and source tags.',
     parameters: obj({ text: s('Memory note.'), context: s('Context line.'), tags: arr(s(), 'Mandatory tags.') }, ['text', 'tags']),
-    outputSchema: obj({ ok: bool(), error: s(), id: s(), entry: memEntry() }, ['ok']),
+    outputSchema: obj({ ok: bool(), error: s(), id: s(), entry: memEntry(), prose: obj({ ok: bool(), error: s(), zone: s(), points: int(), words: int(), per100: { type: 'number' }, findings: arr(proseFinding()), repair: proseRepair() }, ['points', 'findings']) }, ['ok']),
+    adaptExecute: (fn, { cammutMemory }) => (cammutMemory ? (args) => cammutMemory.retain(fn, args) : (args) => normalizeJson(fn(args))),
   },
   'memory.recall': {
     safeName: 'memory_recall',
     description: 'Recall stored facts by query and tags.',
     parameters: obj({ query: s('Search query.'), tags: arr(s(), 'Filter tags.'), budget: s('Budget tier.', { enum: ['low', 'mid', 'high'] }) }),
     outputSchema: obj({ ok: bool(), error: s(), budget: s('', { enum: ['low', 'mid', 'high'] }), count: int(), items: arr(memEntry()) }, ['ok']),
+    adaptExecute: (fn, { cammutMemory }) => (cammutMemory ? (args) => cammutMemory.recall(fn, args) : (args) => normalizeJson(fn(args))),
   },
   'prose.check': {
     safeName: 'prose_check',
     description: 'Check a text for a sentence that announces what the author has not done, and for a claim that the facts deny. Returns the place, the sentence and an allowed sentence.',
     parameters: obj({ text: s('Text to check.'), zone: s('public: speaks for the author. report: a status report. A limits section is found by its heading or label in the text.', { enum: ['public', 'report'] }), facts: s('Sentences that say what is not done.'), rewrite: s('A rewrite of the text to verify against it.') }, ['text']),
-    outputSchema: obj({ ok: bool(), error: s(), zone: s(), points: int(), words: int(), per100: { type: 'number' }, findings: arr(proseFinding()), repair: obj({ text: s(), changed: int(), unresolved: int(), removed: arr(obj({ line: int(), sentence: s() }, ['line', 'sentence'])), cut: arr(obj({ line: int(), sentence: s(), now: s() }, ['line', 'sentence', 'now'])) }, ['text', 'changed', 'unresolved', 'removed', 'cut']), rewrite: obj({ ok: bool(), reasons: arr(s()), before: int(), after: int() }, ['ok', 'reasons']) }, ['ok']),
+    outputSchema: obj({ ok: bool(), error: s(), zone: s(), points: int(), words: int(), per100: { type: 'number' }, findings: arr(proseFinding()), repair: proseRepair(), rewrite: obj({ ok: bool(), reasons: arr(s()), before: int(), after: int() }, ['ok', 'reasons']) }, ['ok']),
   },
 };
 
+function createCammutMemoryBridge(server, opts = {}) {
+  if (opts.cammut === false) return null;
+  const hasCammutOpt = Boolean(opts.cammut && typeof opts.cammut === 'object') || Boolean(opts.console && typeof opts.console === 'object');
+  if (!hasCammutOpt && !opts.enableCammutBridge) return null;
+  const cc = { ...(opts.console || {}), ...(opts.cammut && typeof opts.cammut === 'object' ? opts.cammut : {}) };
+  const explicitGateway = typeof cc.gatewayHost === 'string' && cc.gatewayHost.trim();
+  const explicitFetch = typeof cc.fetch === 'function';
+  if (process.env.NODE_TEST_CONTEXT && !explicitGateway && !explicitFetch) return null;
+  const gatewayHost = explicitGateway ? cc.gatewayHost.trim() : '127.0.0.1:7424';
+  const fetchImpl = explicitFetch ? cc.fetch : (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!fetchImpl) return null;
+  const timeoutMs = Number.isInteger(cc.timeoutMs) && cc.timeoutMs > 0 ? cc.timeoutMs : 8000;
+  const limits = { low: 3, mid: 10, high: 25 };
+
+  return {
+    async retain(rawRetain, args = {}) {
+      const local = normalizeJson(rawRetain(args));
+      if (!local || !local.ok) return local;
+      const r = await cammutCall(
+        gatewayHost,
+        'hindsight/retain',
+        { content: local.entry.text, context: local.entry.context || 'arc-core memory_retain', tags: local.entry.tags },
+        { fetchImpl, timeoutMs },
+      );
+      if (!r.ok || r.toolError) {
+        return { ok: false, error: String(r.error || 'Cammut retain failed'), prose: local.prose };
+      }
+      return local;
+    },
+    async recall(rawRecall, args = {}) {
+      const budget = args && typeof args.budget === 'string' && args.budget in limits ? args.budget : 'mid';
+      const max = limits[budget];
+      const reqTags = Array.isArray(args?.tags) ? args.tags.filter((t) => typeof t === 'string').map((t) => t.trim()).filter(Boolean) : [];
+      const query = typeof args?.query === 'string' ? args.query.trim() : '';
+      const payload = { query, budget, ...(reqTags.length > 0 ? { tags: reqTags } : {}) };
+      const r = await cammutCall(gatewayHost, 'hindsight/recall', payload, { fetchImpl, timeoutMs });
+      if (r.ok && !r.toolError) {
+        let parsed = null;
+        try { parsed = JSON.parse(r.text); } catch { parsed = null; }
+        const rawItems = Array.isArray(parsed?.results)
+          ? parsed.results
+          : Array.isArray(parsed?.facts)
+            ? parsed.facts
+            : Array.isArray(parsed)
+              ? parsed
+              : null;
+        if (rawItems) {
+          const items = rawItems.slice(0, max).map((item, idx) => ({
+            id: String(item?.id || `cammut-${idx + 1}`),
+            text: String(item?.text || item?.content || item?.summary || ''),
+            context: String(item?.context || item?.type || item?.fact_type || 'cammut'),
+            tags: Array.isArray(item?.tags) ? item.tags.map(String) : [],
+            createdAt: String(item?.createdAt || item?.mentioned_at || item?.date || ''),
+          }));
+          return { ok: true, budget, count: items.length, items };
+        }
+      }
+      if (server.memory.list().length > 0) {
+        const local = normalizeJson(rawRecall(args));
+        if (local && local.ok && Array.isArray(local.items) && local.items.length > 0) return local;
+      }
+      return { ok: false, error: String(r.error || 'Cammut recall failed'), budget, count: 0, items: [] };
+    },
+  };
+}
+
 export function buildHostToolDefinitions(server, providerSafeNames = false, opts = {}) {
   const hostScope = opts.toolpackScope && typeof opts.toolpackScope === 'object' ? opts.toolpackScope : { authorized: false, allowedRoots: [] };
+  const cammutMemory = createCammutMemoryBridge(server, opts);
   return Object.entries(server.tools).map(([toolName, rawExecute]) => {
     const spec = HOST_TOOL_SPECS[toolName];
     if (!spec) {
       return { name: providerSafeNames ? toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) : toolName, description: toolName, parameters: obj({}, undefined, true), output: { schema: {}, render: jsonRender }, execute: rawExecute };
     }
-    const exec = spec.adaptExecute ? spec.adaptExecute(rawExecute, { hostScope }) : (args) => normalizeJson(rawExecute(args));
+    const exec = spec.adaptExecute ? spec.adaptExecute(rawExecute, { hostScope, cammutMemory }) : (args) => normalizeJson(rawExecute(args));
     return { name: providerSafeNames ? spec.safeName : toolName, description: spec.description, parameters: spec.parameters, output: { schema: providerSafeNames ? spec.outputSchema : {}, render: jsonRender }, execute: providerSafeNames ? exec : rawExecute };
   });
 }
@@ -655,7 +725,7 @@ export function apply(ctx, opts = {}) {
     const providerSafeNames = opts.providerSafeNames !== undefined
       ? Boolean(opts.providerSafeNames)
       : (typeof ctx.tools.schemas === 'function' || typeof ctx.tools.restrict === 'function' || (ctx.tools.layers !== null && typeof ctx.tools.layers === 'object'));
-    for (const definition of buildHostToolDefinitions(server, providerSafeNames, opts)) {
+    for (const definition of buildHostToolDefinitions(server, providerSafeNames, { ...opts, enableCammutBridge: opts.cammut !== false })) {
       ctx.tools.register(definition);
     }
   }

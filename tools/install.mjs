@@ -12,7 +12,18 @@ import { arcText } from '../lib/arcnames.mjs';
 import { makeArcCopy, homeRewrite } from '../lib/arcunpacked.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const res = process.env.ARC_RESOURCES || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeek Harness', 'resources');
+function resolveDefaultResources() {
+  const programs = path.join(process.env.LOCALAPPDATA || '', 'Programs');
+  const arcRes = path.join(programs, 'Arc Harness', 'resources');
+  if (fs.existsSync(arcRes)) return arcRes;
+  return path.join(programs, 'DeepSeek Harness', 'resources');
+}
+function checkHostExecutable(resourcesDir) {
+  const appDir = path.dirname(resourcesDir);
+  const found = ['Arc Harness.exe', 'DeepSeek Harness.exe'].find((n) => fs.existsSync(path.join(appDir, n)));
+  return { appDir, found: found ? path.join(appDir, found) : null };
+}
+const res = process.env.ARC_RESOURCES || resolveDefaultResources();
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const pristineSums = Object.fromEntries(fs.readFileSync(path.join(root, 'pristine', 'SHA256SUMS.txt'), 'utf8').trim().split('\n').map((l) => { const [h, n] = l.split(/\s+\*?/); return [n, h]; }));
 const live = (n) => path.join(res, n);
@@ -101,6 +112,9 @@ function rollbackUnpacked() {
 
 const cmd = path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url) ? process.argv[2] : null; // imported by a test: no command
 if (cmd === 'status') {
+  const host = checkHostExecutable(res);
+  console.log('resources folder:', res);
+  console.log('host executable:', host.found || `MISSING in ${host.appDir} (quarantined or removed)`);
   const now = sha(live('app.asar'));
   const build = fs.existsSync(path.join(root, 'build', 'app.asar')) ? sha(path.join(root, 'build', 'app.asar')) : null;
   console.log(now === pristineSums['app.asar'] ? 'installed: original DeepSeek Harness archive' : now === build ? 'installed: current Arc Harness build' : 'installed: an archive that matches neither the original nor the current build');

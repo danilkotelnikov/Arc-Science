@@ -14,6 +14,10 @@ export const ENGINE_SCRIPT = path.join(PLUGIN_ROOT, 'py', 'crawler_engine.py');
 
 const CANDIDATE_PYTHONS = [
   process.env.ARC_WEB_CRAWLER_PYTHON,
+  path.join(PLUGIN_ROOT, '.venv', 'Scripts', 'python.exe'),
+  path.join(PLUGIN_ROOT, '.venv', 'bin', 'python'),
+  path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Arc Harness', 'resources', 'runtime', 'python', 'python.exe'),
+  path.join(os.homedir(), '.arc', 'arc-runtimes', 'arc-primary-runtime', 'dependencies', 'python', 'python.exe'),
   path.join(os.homedir(), 'miniforge3', 'python.exe'),
   path.join(os.homedir(), 'miniconda3', 'python.exe'),
   'python',

@@ -2,14 +2,16 @@
  * arc-web-crawler Cordis plugin for Arc Harness.
  *
  * Registers native `ctx.web` search and fetch providers under id `arc-crawler`
- * using a tiered open-source stack (Scrapling + curl_cffi + Patchright + Trafilatura + DDGS + PyMuPDF),
- * plus `web_analyze` and `web_crawl` tools with clean Markdown rendering and native web cards.
+ * using a tiered open-source stack (curl_cffi + Playwright Chromium + Trafilatura + DDGS + PyMuPDF).
+ * Policy: no automatic CAPTCHA solving and no automatic bot-shield bypass; challenges are only classified.
+ * It also registers
+ * `web_analyze` and `web_crawl` tools with clean Markdown rendering and native web cards.
  */
 import fs from 'node:fs';
 import { createWebError, ENGINE_SCRIPT, resolvePythonExecutable, runCrawlerCommand } from './runner.js';
 
 export const name = 'arc-web-crawler';
-export const version = '0.6.1';
+export const version = '0.7.0';
 export const inject = ['web'];
 
 export const PROVIDER_ID = 'arc-crawler';
@@ -76,6 +78,14 @@ export function formatFetchedDocument(res) {
     ? res.markdown.trim()
     : (typeof res.text === 'string' ? res.text.trim() : '');
 
+  const isArchive = Boolean(res.archive_copy) || tier === 'web_archive';
+  if (isArchive) {
+    // First line, so a fetch truncated from the end still says that this is not the live page.
+    const live = res.live_status != null ? `HTTP ${res.live_status}` : 'no response';
+    lines.push(`> **Archive copy:** this text is the public Internet Archive copy from ${res.archive_timestamp || 'an unknown date'}${res.archive_url ? ` (${res.archive_url})` : ''}, not the live page. The live page returned ${live}.`);
+    lines.push('');
+  }
+
   const startsWithTitle = Boolean(meta.title) && bodyText.startsWith(`# ${meta.title}`);
   if (meta.title && !startsWithTitle) lines.push(`# ${meta.title}`);
 
@@ -85,16 +95,33 @@ export function formatFetchedDocument(res) {
   if (meta.site_name) metaParts.push(`Site: ${meta.site_name}`);
   if (res.content_type) metaParts.push(`Type: ${res.content_type}`);
   metaParts.push(`Engine: ${tier}`);
+  if (res.archive_timestamp) metaParts.push(`Archive copy: ${res.archive_timestamp} (live HTTP ${res.live_status ?? 'error'})`);
+  if (res.tls_relaxed) {
+    const hosts = Array.isArray(res.tls_relaxed_hosts) && res.tls_relaxed_hosts.length ? ` for ${res.tls_relaxed_hosts.join(', ')}` : '';
+    metaParts.push(`TLS: chain not in the default store, verification relaxed${hosts} (no cookies sent)`);
+  }
+  if (res.robots_allowed === false) metaParts.push('robots.txt: path disallowed for crawlers');
+  if (res.metadata && res.metadata.ocr_pages) metaParts.push(`OCR pages: ${res.metadata.ocr_pages}`);
+  if (res.metadata && res.metadata.ocr_skipped_pages) metaParts.push(`OCR skipped (page limit): ${res.metadata.ocr_skipped_pages}`);
+  if (res.metadata && Array.isArray(res.metadata.ocr_missing_langs) && res.metadata.ocr_missing_langs.length) {
+    metaParts.push(`OCR languages missing: ${res.metadata.ocr_missing_langs.join(', ')}`);
+  }
   if (res.bot_shield_bypassed) {
-    metaParts.push(`Bot-shield: verified (${res.initial_challenge?.vendor || 'stealth'})`);
+    metaParts.push(`Bot-shield: verified (${res.initial_challenge?.vendor || 'manual'})`);
   } else if (challenge.detected) {
     metaParts.push(`Challenge: ${challenge.vendor || 'anti-bot'} (${challenge.kind || 'captcha'}) - ${res.verification_status || 'detected'}`);
+  }
+  if (res.verification_status === 'verified_interactively') {
+    metaParts.push('Override: the person passed the check; the clearance is cached for this host');
+  }
+  if (res.override_error) {
+    metaParts.push(`Override: the visible window failed (${res.override_error})`);
   }
   if (metaParts.length > 0) lines.push(`> ${metaParts.join(' · ')}`);
   if (lines.length > 0) lines.push('');
 
   if (challenge.detected && !res.bot_shield_bypassed && res.verification_status === 'manual_verification_required') {
-    lines.push(`> **Verification required:** Target page returned a ${challenge.vendor || 'bot-shield'} ${challenge.kind || 'CAPTCHA'} challenge. Call \`web_analyze\` with \`interactive_captcha: true\` to verify in a visible browser window and cache session cookies.`);
+    lines.push(`> **Verification required:** Target page returned a ${challenge.vendor || 'bot-shield'} ${challenge.kind || 'CAPTCHA'} challenge. Call \`web_analyze\` with \`interactive_captcha: true\` (or \`web_fetch\`, or \`web_crawl\`) to open a visible browser window where the person passes the check himself.`);
     lines.push('');
   }
 
@@ -155,7 +182,14 @@ export function renderCrawlMarkdown(res) {
       lines.push(`> Error: ${p.error} · URL: [${p.url}](${p.url})`);
       continue;
     }
-    const badge = p.bot_shield_bypassed ? ' · Bot-shield verified' : '';
+    const badge = (p.verification_status === 'verified_interactively'
+      ? ' · Bot-shield passed by the person'
+      : (p.bot_shield_bypassed ? ' · Bot-shield verified' : ''))
+      + (p.verification_status === 'manual_verification_required' ? ` · Verification required (${p.challenge_vendor || 'bot-shield'})` : '')
+      + (p.override_error ? ' · Override window failed' : '')
+      + (p.archive_copy ? ` · Archive copy${p.archive_timestamp ? ` ${p.archive_timestamp}` : ''}, not the live page` : '')
+      + (p.tls_relaxed ? ' · TLS relaxed' : '')
+      + (p.robots_allowed === false ? ' · robots.txt disallows' : '');
     lines.push(`> [${p.url}](${p.url}) · HTTP ${p.status_code ?? 200} · Engine: ${p.tier || 'http'} · ${p.word_count ?? 0} words${badge}`);
     if (p.markdown) {
       lines.push('', p.markdown.trim());
@@ -176,14 +210,20 @@ export function createFetchProvider(config = {}) {
       if (!url) {
         throw createWebError('fetch url must be a non-empty string', 'WEB_INVALID_URL');
       }
+      const interactive = typeof request?.interactiveCaptcha === 'boolean'
+        ? request.interactiveCaptcha
+        : process.env.ARC_WEB_INTERACTIVE_CAPTCHA === '1';
+      const waitS = Math.min(180, Math.max(30, Number(request?.interactiveWaitS) || 90));
+      // A person needs time to pass the check, and the engine may still navigate and reload after it.
+      const effectiveTimeout = interactive ? Math.max(timeoutMs, (waitS + 180) * 1000) : timeoutMs;
       const res = await runCrawlerCommand('fetch', {
         url,
         mode: config.fetchMode || 'auto',
-        solve_cloudflare: config.solveCloudflare !== false,
-        interactive_captcha: process.env.ARC_WEB_INTERACTIVE_CAPTCHA === '1',
+        interactive_captcha: interactive,
+        interactive_wait_s: waitS,
         max_chars: maxBodyChars,
-        timeout_s: Math.max(10, Math.floor((timeoutMs - 4000) / 1000)),
-      }, { signal, timeoutMs, pythonPath });
+        timeout_s: Math.max(10, Math.floor((effectiveTimeout - 10_000) / 1000)),
+      }, { signal, timeoutMs: effectiveTimeout, pythonPath });
 
       const rendered = formatFetchedDocument(res);
       const truncatedByChars = rendered.length > maxBodyChars;
@@ -208,20 +248,24 @@ function registerAnalyzerTools(toolsService, config = {}) {
 
   toolsService.register({
     name: 'web_analyze',
-    description: 'Fetch and analyze a web page or PDF with adaptive TLS impersonation, stealth Patchright browser escalation, Cloudflare Turnstile/bot-shield verification, optional interactive CAPTCHA solver, CSS selector extraction, metadata, headings, links, and clean Markdown.',
+    description: 'Fetch and analyze a web page or PDF: TLS HTTP fetch, an ordinary JS-rendering browser for empty SPA pages, a bot-shield classifier, CSS selector extraction, metadata, headings, links and clean Markdown. Nothing is solved automatically; with interactive_captcha a person passes the check in a visible window and the clearance is cached.',
     parameters: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Public HTTP(S) URL to fetch and analyze.' },
         mode: {
           type: 'string',
-          enum: ['auto', 'http', 'stealth'],
-          description: 'Fetch strategy: auto (TLS HTTP then escalate to stealth browser on challenge/SPA), http (TLS HTTP only), or stealth (force Patchright stealth browser).',
+          enum: ['auto', 'http', 'browser'],
+          description: 'Fetch strategy: auto (TLS HTTP, then the JS-rendering browser only for an empty SPA page), http (TLS HTTP only), or browser (force the ordinary JS-rendering browser).',
         },
         selector: { type: 'string', description: 'Optional CSS selector to extract targeted elements via Scrapling.' },
         interactive_captcha: {
           type: 'boolean',
-          description: 'When true, opens a visible browser window if an unsolvable interactive CAPTCHA is encountered so the user can verify once and cache cookies.',
+          description: 'When true and a bot-shield check is found, opens a visible ordinary browser window so the person can pass the check himself; the cleared cookies are cached for that host.',
+        },
+        interactive_wait_s: {
+          type: 'integer',
+          description: 'Seconds to wait for the person to pass the check (30 to 180, default 90).',
         },
         include_links: { type: 'boolean', description: 'Include extracted page links (default true).' },
         max_chars: { type: 'integer', description: 'Maximum Markdown characters returned (default 40000).' },
@@ -256,23 +300,24 @@ function registerAnalyzerTools(toolsService, config = {}) {
       };
     },
     async execute(args, context = {}) {
-      const timeoutMs = args.interactive_captcha ? 150_000 : DEFAULT_ANALYZE_TIMEOUT_MS;
+      const waitS = Math.min(180, Math.max(30, Number(args.interactive_wait_s) || 90));
+      const timeoutMs = args.interactive_captcha ? (waitS + 180) * 1000 : DEFAULT_ANALYZE_TIMEOUT_MS;
       return runCrawlerCommand('analyze', {
         url: args.url,
         mode: args.mode || 'auto',
         selector: args.selector || '',
-        solve_cloudflare: true,
         interactive_captcha: Boolean(args.interactive_captcha),
+        interactive_wait_s: waitS,
         include_links: args.include_links !== false,
         max_chars: Number.isInteger(args.max_chars) && args.max_chars > 0 ? args.max_chars : 40_000,
-        timeout_s: Math.max(15, Math.floor((timeoutMs - 5000) / 1000)),
+        timeout_s: Math.max(15, Math.floor((timeoutMs - 10_000) / 1000)),
       }, { signal: context?.signal, timeoutMs, pythonPath });
     },
   });
 
   toolsService.register({
     name: 'web_crawl',
-    description: 'Crawl multiple same-origin pages starting from a public HTTP(S) URL using the adaptive stealth fetcher and content analyzer. Returns cleanly formatted Markdown summaries, metadata, links, and extracted content per page.',
+    description: 'Crawl multiple same-origin pages starting from a public HTTP(S) URL using the tiered fetcher and content analyzer. It never solves a CAPTCHA; with interactive_captcha a person passes the check in one visible window and the clearance is reused. Returns cleanly formatted Markdown summaries, metadata, links, and extracted content per page.',
     parameters: {
       type: 'object',
       properties: {
@@ -280,8 +325,20 @@ function registerAnalyzerTools(toolsService, config = {}) {
         max_pages: { type: 'integer', description: 'Maximum number of pages to crawl (1 to 15, default 5).' },
         max_depth: { type: 'integer', description: 'Maximum link depth from start URL (0 to 2, default 1).' },
         path_prefix: { type: 'string', description: 'Optional URL path prefix filter (e.g. "/docs/").' },
-        mode: { type: 'string', enum: ['auto', 'http', 'stealth'], description: 'Fetch strategy (default auto).' },
+        mode: { type: 'string', enum: ['auto', 'http', 'browser'], description: 'Fetch strategy (default auto).' },
         max_chars_per_page: { type: 'integer', description: 'Maximum Markdown chars per page (default 12000).' },
+        interactive_captcha: {
+          type: 'boolean',
+          description: 'When true, a page behind a bot-shield check opens one visible browser window so the person can pass it; the clearance is cached for that host and later pages reuse it.',
+        },
+        interactive_budget: {
+          type: 'integer',
+          description: 'How many visible windows this crawl may open (0 to 5, default 1).',
+        },
+        interactive_wait_s: {
+          type: 'integer',
+          description: 'Seconds to wait for the person to pass a check (30 to 180, default 90).',
+        },
       },
       required: ['url'],
       additionalProperties: false,
@@ -317,6 +374,11 @@ function registerAnalyzerTools(toolsService, config = {}) {
       };
     },
     async execute(args, context = {}) {
+      const interactive = Boolean(args.interactive_captcha);
+      const waitS = Math.min(180, Math.max(30, Number(args.interactive_wait_s) || 90));
+      const budget = Math.min(5, Math.max(0, Number.isInteger(args.interactive_budget) ? args.interactive_budget : 1));
+      // Every opened window may take the full wait, so the Node deadline covers the whole budget.
+      const timeoutMs = interactive ? (waitS * Math.max(1, budget) + 240) * 1000 : DEFAULT_CRAWL_TIMEOUT_MS;
       return runCrawlerCommand('crawl', {
         url: args.url,
         max_pages: Math.min(15, Math.max(1, Number(args.max_pages) || 5)),
@@ -324,8 +386,11 @@ function registerAnalyzerTools(toolsService, config = {}) {
         path_prefix: args.path_prefix || '',
         mode: args.mode || 'auto',
         max_chars_per_page: Number.isInteger(args.max_chars_per_page) && args.max_chars_per_page > 0 ? args.max_chars_per_page : 12_000,
-        timeout_s: 35,
-      }, { signal: context?.signal, timeoutMs: DEFAULT_CRAWL_TIMEOUT_MS, pythonPath });
+        interactive_captcha: interactive,
+        interactive_budget: budget,
+        interactive_wait_s: waitS,
+        timeout_s: interactive ? 45 : 35,
+      }, { signal: context?.signal, timeoutMs, pythonPath });
     },
   });
 }

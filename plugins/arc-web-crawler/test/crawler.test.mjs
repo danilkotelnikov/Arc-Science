@@ -69,6 +69,63 @@ test('web_analyze and web_crawl render formatted Markdown and native web present
   assert.equal(crawlCard.sources.length, 1);
 });
 
+test('manual CAPTCHA override is exposed on every tool and shown in the rendered output', async () => {
+  const tools = new Map();
+  apply({
+    web: { registerSearchProvider() {}, registerFetchProvider() {} },
+    tools: { register: (t) => tools.set(t.name, t) },
+  }, {});
+
+  for (const name of ['web_analyze', 'web_crawl']) {
+    const props = tools.get(name).parameters.properties;
+    assert.equal(props.interactive_captcha?.type, 'boolean', `${name} must accept interactive_captcha`);
+    assert.equal(props.interactive_wait_s?.type, 'integer', `${name} must accept interactive_wait_s`);
+  }
+  assert.equal(tools.get('web_crawl').parameters.properties.interactive_budget?.type, 'integer');
+
+  const verified = {
+    ok: true, url: 'https://example.com', final_url: 'https://example.com/', status_code: 200,
+    tier: 'interactive_browser', bot_shield_bypassed: true, verification_status: 'verified_interactively',
+    initial_challenge: { detected: true, vendor: 'cloudflare', kind: 'turnstile' },
+    challenge: { detected: false, vendor: 'none', kind: 'none' },
+    metadata: { title: 'After the check' }, markdown: 'Live text.', truncated: false,
+  };
+  const md = renderAnalyzeMarkdown(verified);
+  assert.match(md, /Bot-shield: verified \(cloudflare\)/);
+  assert.match(md, /Override: the person passed the check/);
+  assert.doesNotMatch(md, /Verification required/);
+
+  const crawl = renderCrawlMarkdown({
+    ok: true, start_url: 'https://example.com/',
+    pages: [{ url: 'https://example.com/', status_code: 200, tier: 'interactive_browser', verification_status: 'verified_interactively', markdown: 'x' }],
+  });
+  assert.match(crawl, /passed by the person/i);
+
+  const failedWindow = renderAnalyzeMarkdown({
+    ...verified, tier: 'http_impersonate', bot_shield_bypassed: false,
+    verification_status: 'manual_verification_required', override_error: 'Error: no display',
+  });
+  assert.match(failedWindow, /the visible window failed \(Error: no display\)/);
+});
+
+test('cookie cache stores, hides and forgets a per-host verified session', async () => {
+  const url = 'https://arc-crawler-selftest.invalid/';
+  await runCrawlerCommand('cookie_cache', { url, action: 'clear' }, { timeoutMs: 20_000 });
+  const set = await runCrawlerCommand('cookie_cache', { url, action: 'set', cookies: { cf_clearance: 'selftest' } }, { timeoutMs: 20_000 });
+  assert.equal(set.ok, true);
+  assert.deepEqual(set.names, ['cf_clearance']);
+  assert.equal('cf_clearance' in set, false, 'cookie values must not leave the cache');
+
+  const off = await runCrawlerCommand('cookie_cache', { url, action: 'get' }, { timeoutMs: 20_000, env: { ARC_COOKIE_CACHE: '0' } });
+  assert.equal(off.enabled, false);
+  assert.equal(off.count, 0);
+
+  const cleared = await runCrawlerCommand('cookie_cache', { url, action: 'clear' }, { timeoutMs: 20_000 });
+  assert.equal(cleared.cleared, 1);
+  const after = await runCrawlerCommand('cookie_cache', { url, action: 'get' }, { timeoutMs: 20_000 });
+  assert.equal(after.count, 0);
+});
+
 test('doctor reports all required open-source crawler dependencies installed', { skip: SKIP_LIVE_CI ? 'Python crawler stack tested locally' : false }, async () => {
   const res = await runCrawlerCommand('doctor', {});
   assert.equal(res.ok, true);
@@ -222,22 +279,23 @@ test('live fetch retrieves and analyzes a public page cleanly via Tier 1 TLS HTT
   assert.match(result.body.content, /Example Domain/i);
 });
 
-test('live stealth browser mode fetches and renders JS page cleanly', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
+test('live JS-rendering browser mode fetches and renders page cleanly', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
   const res = await runCrawlerCommand('analyze', {
     url: 'https://example.com',
-    mode: 'stealth',
-    solve_cloudflare: false,
+    mode: 'browser',
     timeout_s: 30,
     max_chars: 10_000,
   }, { timeoutMs: 45_000 });
   assert.equal(res.ok, true);
-  assert.equal(res.tier, 'stealth_browser');
+  assert.equal(res.tier, 'js_browser');
   assert.equal(res.status_code, 200);
   assert.match(res.metadata.title, /Example Domain/i);
   assert.match(res.markdown, /documentation examples/i);
 });
 
-test('live Cloudflare Turnstile challenge is solved automatically by StealthyFetcher', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
+// Policy (20.XI.2026): no automatic CAPTCHA solving or bot-shield bypass. A Cloudflare challenge page is
+// classified and reported; the fetcher does not escalate to a browser and does not solve it, even when asked to.
+test('live Cloudflare challenge is classified and never bypassed automatically', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
   const res = await runCrawlerCommand('analyze', {
     url: 'https://scrapingcourse.com/cloudflare-challenge',
     mode: 'auto',
@@ -246,11 +304,36 @@ test('live Cloudflare Turnstile challenge is solved automatically by StealthyFet
     max_chars: 10_000,
   }, { timeoutMs: 90_000 });
   assert.equal(res.ok, true);
-  assert.equal(res.tier, 'stealth_browser');
-  assert.equal(res.status_code, 200);
-  assert.equal(res.bot_shield_bypassed, true);
-  assert.equal(res.verification_status, 'verified_automatically');
-  assert.match(res.markdown, /bypassed the Cloudflare challenge/i);
+  assert.equal(res.tier, 'http_impersonate');
+  assert.equal(res.challenge.detected, true);
+  assert.equal(res.challenge.vendor, 'cloudflare');
+  assert.equal(res.bot_shield_bypassed, false);
+  assert.equal(res.verification_status, 'manual_verification_required');
+});
+
+test('live interactive override stays a no-op on a clean page and crawl reports its window budget', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
+  const res = await runCrawlerCommand('fetch', {
+    url: 'https://example.com',
+    interactive_captcha: true,
+    interactive_wait_s: 30,
+    timeout_s: 30,
+    max_chars: 5_000,
+  }, { timeoutMs: 60_000 });
+  assert.equal(res.ok, true);
+  assert.equal(res.tier, 'http_impersonate', 'a clean page must not open the override window');
+  assert.equal(res.verification_status, 'clean');
+  assert.equal(res.bot_shield_bypassed, false);
+
+  const crawl = await runCrawlerCommand('crawl', {
+    url: 'https://example.com',
+    max_pages: 1,
+    interactive_captcha: true,
+    interactive_budget: 1,
+    timeout_s: 30,
+  }, { timeoutMs: 60_000 });
+  assert.equal(crawl.ok, true);
+  assert.equal(crawl.interactive_captcha, true);
+  assert.equal(crawl.interactive_windows_left, 1);
 });
 
 test('live PDF fetch extracts text via PyMuPDF', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {

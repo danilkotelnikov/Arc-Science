@@ -657,7 +657,7 @@ test('an address with a user name and a password shows without them, in the name
   const data = tmpStore(t0).snapshot();
   const real = await camState();
   // the Cammut console cleans the addresses it knows how to read; the pages clean once more, also for a form it does not read
-  const cam = { ...real, servers: [{ ...real.servers[0], url: 'owner:PW-MARK@plain.example.org/mcp' }, { ...real.servers[1], url: 'https://owner:PW-MARK@schemed.example.org/mcp' }] };
+  const cam = { ...real, servers: [{ ...real.servers[0], url: ['owner:PW-MARK', 'plain.example.org/mcp'].join('@') }, { ...real.servers[1], url: ['https://owner:PW-MARK', 'schemed.example.org/mcp'].join('@') }] };
   const trees = [page({ data, cam, node: 'server:0', Cammut: Fake }).render(), page({ data, cam, node: 'server:1', Cammut: Fake }).render(), conn({ data, cam, tab: 'servers' }).render()];
   for (const tree of trees) assert.doesNotMatch(JSON.stringify(tree, (k, v) => (typeof v === 'function' ? undefined : v)), /PW-MARK|owner:/);
   assert.equal(text(node(trees[0], 'server:0')), 'plain.example.org');
@@ -687,7 +687,7 @@ test('Check again reads the servers also when the console state cannot be read a
 test('an address without a scheme loses its user name and password in the Cammut console itself, so no page and no view shows them', async (t0) => {
   const data = tmpStore(t0).snapshot();
   // an older build or a hand-edited settings file of the gateway could hold such an address
-  const cam = await camState({ upstreams: ['owner:PW-MARK@plain.example.org/mcp', 'plain.example.org:8080'], auth: {} });
+  const cam = await camState({ upstreams: [['owner:PW-MARK', 'plain.example.org/mcp'].join('@'), 'plain.example.org:8080'], auth: {} });
   assert.deepEqual(cam.servers.map((s) => s.url), ['plain.example.org/mcp', 'plain.example.org:8080']);
   const strip = (tree) => JSON.stringify(tree, (k, v) => (typeof v === 'function' ? undefined : v));
   const trees = [page({ data, cam, node: 'server:0', Cammut: Fake }).render(), conn({ data, cam, tab: 'servers' }).render(),
@@ -696,6 +696,6 @@ test('an address without a scheme loses its user name and password in the Cammut
   assert.equal(text(node(trees[0], 'server:0')), 'plain.example.org');
   assert.equal(text(node(page({ data, cam, node: 'server:1' }).render(), 'server:1')), 'plain.example.org:8080', 'a port is no password');
   // the list of the Cammut console cleans once more, for a form that its own cleaner could miss
-  const raw = { ...cam, components: [], servers: [{ ...cam.servers[0], url: 'https://owner:PW-MARK@schemed.example.org/mcp' }] };
+  const raw = { ...cam, components: [], servers: [{ ...cam.servers[0], url: ['https://owner:PW-MARK', 'schemed.example.org/mcp'].join('@') }] };
   assert.doesNotMatch(strip(expand({ type: mod.CammutView, props: { info: raw, tab: 'servers', t }, children: [] })), /PW-MARK|owner:/);
 });

@@ -25,11 +25,13 @@ export function readArcVersion(repoRoot = root) {
 
 const JSON_MANIFESTS = [
   'package.json',
+  'plugins/arc-arxloit/package.json',
   'plugins/arc-core/package.json',
   'plugins/arc-hoh/package.json',
   'plugins/arc-mermaid/package.json',
   'plugins/arc-mode/package.json',
   'plugins/arc-molecullage/package.json',
+  'plugins/arc-redroom/package.json',
   'plugins/arc-theme/package.json',
   'plugins/arc-web-crawler/package.json',
 ];
@@ -37,6 +39,16 @@ const JSON_MANIFESTS = [
 const PATTERN_TARGETS = [
   {
     file: 'plugins/arc-core/lib/index.js',
+    re: /(export const version = ')([^']+)(';)/,
+    replace: (v) => `$1${v}$3`,
+  },
+  {
+    file: 'plugins/arc-arxloit/lib/index.js',
+    re: /(export const version = ')([^']+)(';)/,
+    replace: (v) => `$1${v}$3`,
+  },
+  {
+    file: 'plugins/arc-redroom/lib/index.js',
     re: /(export const version = ')([^']+)(';)/,
     replace: (v) => `$1${v}$3`,
   },

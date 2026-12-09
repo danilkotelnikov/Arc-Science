@@ -10,7 +10,7 @@
 <p align="center">We build AI-driven computational biology and chemistry around advanced harness-gated approach where the environment make our results humanely acceptable, verifiable and reliable.</p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.6.1"><img alt="Release 0.6.1" src="https://img.shields.io/badge/release-0.6.1-54453c?style=flat-square"></a>
+  <a href="../../releases/tag/v0.6.1"><img alt="Release 0.6.1" src="https://img.shields.io/badge/release-0.7.0-54453c?style=flat-square"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="Checks" src="https://img.shields.io/badge/checks-Node%2024%20%2B%20Rust%20%2B%20Go-54453c?style=flat-square"></a>
   <a href="#plugins"><img alt="Plugins: 7" src="https://img.shields.io/badge/plugins-7%20built--in-54453c?style=flat-square"></a>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-54453c?style=flat-square"></a>

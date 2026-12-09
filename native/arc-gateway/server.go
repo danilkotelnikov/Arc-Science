@@ -433,6 +433,16 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request, cfg Config)
 		if k := refs[rt.KeyRef]; k != "" {
 			h.Set("X-Api-Key", k)
 		}
+	case rt.Auth == "vertex" && rt.KeyRef != "":
+		// A Google API key: Vertex refuses it as a Bearer token and wants its own header.
+		// A named key with no saved value stops here; it never falls back to the Google login.
+		h.Del("Authorization")
+		k := refs[rt.KeyRef]
+		if k == "" {
+			writeJSON(w, 502, map[string]string{"error": "no Google key saved under " + rt.KeyRef + ": paste it on the gateway settings page"})
+			return
+		}
+		h.Set("X-Goog-Api-Key", k)
 	case rt.Auth == "vertex":
 		tok, err := s.vertex.Token()
 		if err != nil {

@@ -507,3 +507,42 @@ test('32. A server re-added with an empty key name sends no key entry; a "/" in 
   assert.equal(Object.prototype.hasOwnProperty.call(last.auth ?? {}, 'http://127.0.0.1:7421'), false, JSON.stringify(last.auth));
   assert.equal(plainServerUrl('https://owner:pa/ss' + String.fromCharCode(64) + 'mcp.example/cammut'), 'https://mcp.example/cammut');
 });
+
+test('33. memory-search reports HTTP 502 and MCP toolError as errors with zero items instead of fake notes and pins 8000 ms timeout', async () => {
+  const { createResearchSessionStore, serveConsoleRoute } = await import('../lib/console.js');
+  const timeouts = [];
+  const origTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    timeouts.push(ms);
+    return origTimeout.call(AbortSignal, ms);
+  };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-ret-'));
+  try {
+    for (const makeRes of [
+      () => new Response(JSON.stringify({ error: 'Cammut is not reachable' }), { status: 502 }),
+      () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: 'Upstream error' }] } }), { status: 200 }),
+    ]) {
+      const store = createResearchSessionStore({
+        arcHome: tmpDir,
+        live: true,
+        gatewayHost: '127.0.0.1:7424',
+        fetch: async () => makeRes(),
+      });
+      const out = await serveConsoleRoute('api/arc-core/console/action', { kind: 'memory-search', query: 'DeepSeek' }, store);
+      assert.equal(out.ok, false);
+      assert.deepEqual(out.items, []);
+    }
+    const retainStore = createResearchSessionStore({
+      arcHome: tmpDir,
+      live: true,
+      gatewayHost: '127.0.0.1:7424',
+      fetch: async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{}' }] } }), { status: 200 }),
+    });
+    const retainOut = await serveConsoleRoute('api/arc-core/console/action', { kind: 'note', targetType: 'branch', targetId: 'b-cdr3-loop', text: 'Pin 8000ms timeout', retain: true }, retainStore);
+    assert.equal(retainOut.retained.ok, true);
+    assert.ok(timeouts.length === 3 && timeouts.every((ms) => ms === 8000), `expected [8000,8000,8000], got ${JSON.stringify(timeouts)}`);
+  } finally {
+    AbortSignal.timeout = origTimeout;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

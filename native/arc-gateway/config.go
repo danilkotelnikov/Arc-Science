@@ -17,7 +17,7 @@ import (
 type Route struct {
 	Prefix          string `json:"prefix"`          // "/anthropic", "/merge/v1"
 	Target          string `json:"target"`          // upstream base URL
-	KeyRef          string `json:"keyRef"`          // name in .credentials.yaml refs
+	KeyRef          string `json:"keyRef"`          // name in .credentials.yaml refs; on auth "vertex" a Google API key sent as X-Goog-Api-Key
 	Auth            string `json:"auth"`            // "bearer" (default), "x-api-key", "vertex", "none"
 	Anthropic       bool   `json:"anthropic"`       // native Anthropic API: prompt caching on /messages, stop on client close
 	NormalizeModels bool   `json:"normalizeModels"` // fill id/object in GET /models

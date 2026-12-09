@@ -1,0 +1,5 @@
+# RedRoom local loopback door patch (127.0.0.1:7425, 1M-context quota & refusal ladder)
+plugins:
+  arc-redroom:
+    port: 7425
+    host: 127.0.0.1

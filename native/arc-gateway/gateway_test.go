@@ -211,6 +211,41 @@ func TestRouteAddsKeyAndStripsGatewayToken(t *testing.T) {
 	}
 }
 
+// A Vertex route that names a key sends it in Google's own header and drops the app's placeholder Bearer.
+func TestVertexRouteSendsGoogleKeyHeader(t *testing.T) {
+	var got http.Header
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Clone(); io.WriteString(w, `{"ok":1}`) }))
+	defer up.Close()
+	cfg := defaultConfig()
+	cfg.Routes = []Route{{Prefix: "/vk/v1", Target: up.URL, Auth: "vertex", KeyRef: "TEST_KEY"}}
+	ts, _ := setup(t, cfg)
+	cfg.Port = localPort(ts)
+	defer ts.Close()
+	r := do(t, ts, "GET", "/vk/v1/models", "", map[string]string{"Authorization": "Bearer placeholder"})
+	b, _ := io.ReadAll(r.Body)
+	if r.StatusCode != 200 || got.Get("X-Goog-Api-Key") != "sk-test-123" || got.Get("Authorization") != "" {
+		// Never print header values: on failure they can hold a real Google token.
+		t.Fatalf("status %d body %s key-ok %v auth-present %v", r.StatusCode, b, got.Get("X-Goog-Api-Key") == "sk-test-123", got.Get("Authorization") != "")
+	}
+}
+
+// A Vertex route that names a key with no saved value stops with a clear error; it never falls back to the Google login.
+func TestVertexRouteMissingKeyStops(t *testing.T) {
+	called := false
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	defer up.Close()
+	cfg := defaultConfig()
+	cfg.Routes = []Route{{Prefix: "/vk/v1", Target: up.URL, Auth: "vertex", KeyRef: "MISSING_KEY"}}
+	ts, _ := setup(t, cfg)
+	cfg.Port = localPort(ts)
+	defer ts.Close()
+	r := do(t, ts, "GET", "/vk/v1/models", "", nil)
+	b, _ := io.ReadAll(r.Body)
+	if r.StatusCode != 502 || called || !strings.Contains(string(b), "MISSING_KEY") {
+		t.Fatalf("status %d called %v body %s", r.StatusCode, called, b)
+	}
+}
+
 func TestForeignHostAndOriginAreRefused(t *testing.T) {
 	cfg := defaultConfig()
 	ts, _ := setup(t, cfg)

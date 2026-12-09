@@ -32,7 +32,7 @@ const PATTERNS = [
   ['unix home path', new RegExp('(?<![\\w.-])/(?:home|Users)/' + PLACEHOLDER + '[^/\\s"\'`<>|*?]+', 'g')],
   ['public IPv4 address', /(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\d)/g, (m) => isPublicIPv4(m)],
   ['private key header', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g],
-  ['token shape', /\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,})/g],
+  ['token shape', /\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|GOCSPX-[A-Za-z0-9_-]{16,}|[0-9]{8,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com|cmt_[0-9a-f]{32,})/g],
 ];
 const KEY_HEADER = PATTERNS.find((p) => p[0] === 'private key header');
 
@@ -84,8 +84,9 @@ export function scanText(text, deny, { binary = false } = {}) {
 
 function* walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP_DIRS.has(e.name)) continue;
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) yield* walk(p); } else if (e.isFile()) yield p;
+    if (e.isDirectory()) yield* walk(p); else if (e.isFile()) yield p;
   }
 }
 
