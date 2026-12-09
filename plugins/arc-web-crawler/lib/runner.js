@@ -16,26 +16,64 @@ const CANDIDATE_PYTHONS = [
   process.env.ARC_WEB_CRAWLER_PYTHON,
   path.join(PLUGIN_ROOT, '.venv', 'Scripts', 'python.exe'),
   path.join(PLUGIN_ROOT, '.venv', 'bin', 'python'),
+  path.join(os.homedir(), '.arc', 'local-plugins', 'arc-web-crawler', '.venv', 'Scripts', 'python.exe'),
+  path.join(os.homedir(), '.arc', 'local-plugins', 'arc-web-crawler', '.venv', 'bin', 'python'),
+  path.join(os.homedir(), 'arc-crawler', '.venv', 'Scripts', 'python.exe'),
+  path.join(os.homedir(), 'arc-crawler', '.venv', 'bin', 'python'),
   path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Arc Harness', 'resources', 'runtime', 'python', 'python.exe'),
+  path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Arc Harness', 'resources', 'runtime', 'primary-runtime', 'dependencies', 'python', 'python.exe'),
   path.join(os.homedir(), '.arc', 'arc-runtimes', 'arc-primary-runtime', 'dependencies', 'python', 'python.exe'),
   path.join(os.homedir(), 'miniforge3', 'python.exe'),
+  path.join(os.homedir(), 'miniforge3', 'bin', 'python3'),
   path.join(os.homedir(), 'miniconda3', 'python.exe'),
+  path.join(os.homedir(), 'miniconda3', 'bin', 'python3'),
   'python',
   'python3',
 ].filter(Boolean);
+
+function hasCrawlerSitePackages(pyExe) {
+  try {
+    const dir = path.dirname(pyExe);
+    for (const base of [path.dirname(dir), dir]) {
+      const winSp = path.join(base, 'Lib', 'site-packages');
+      if (fs.existsSync(path.join(winSp, 'curl_cffi')) || fs.existsSync(path.join(winSp, 'scrapling'))) {
+        return true;
+      }
+      const unixLib = path.join(base, 'lib');
+      if (fs.existsSync(unixLib)) {
+        for (const entry of fs.readdirSync(unixLib)) {
+          if (!entry.startsWith('python3')) continue;
+          const sp = path.join(unixLib, entry, 'site-packages');
+          if (fs.existsSync(path.join(sp, 'curl_cffi')) || fs.existsSync(path.join(sp, 'scrapling'))) {
+            return true;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 export function resolvePythonExecutable(override) {
   if (override && typeof override === 'string' && override.trim()) {
     return override.trim();
   }
+  const existing = [];
   for (const candidate of CANDIDATE_PYTHONS) {
-    if (candidate === 'python' || candidate === 'python3') return candidate;
+    if (candidate === 'python' || candidate === 'python3') continue;
+    if (process.platform === 'win32' && candidate.toLowerCase().includes('\\microsoft\\windowsapps\\')) continue;
     try {
-      if (fs.existsSync(candidate)) return candidate;
+      if (fs.existsSync(candidate)) {
+        existing.push(candidate);
+        if (hasCrawlerSitePackages(candidate)) return candidate;
+      }
     } catch {
       // keep trying
     }
   }
+  if (existing.length > 0) return existing[0];
   return 'python';
 }
 

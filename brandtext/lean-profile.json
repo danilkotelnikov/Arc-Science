@@ -9,10 +9,12 @@
     "arc-hoh"
   ],
   "optional": [
+    "arc-arxloit",
     "arc-core",
     "arc-mode",
     "arc-molecullage",
     "arc-mermaid",
+    "arc-redroom",
     "arc-web-crawler"
   ],
   "left_out": {

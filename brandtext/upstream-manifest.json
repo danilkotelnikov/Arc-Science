@@ -20,11 +20,13 @@
     "profileMode": "settings-only"
   },
   "builtInPlugins": [
+    "arc-arxloit",
     "arc-core",
     "arc-hoh",
     "arc-mermaid",
     "arc-mode",
     "arc-molecullage",
+    "arc-redroom",
     "arc-theme",
     "arc-web-crawler"
   ],

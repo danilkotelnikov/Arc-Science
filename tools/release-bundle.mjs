@@ -6,7 +6,7 @@
  *
  * Includes:
  * - VERSION, LICENSE, NOTICE.md, THIRD_PARTY_LICENSES/, CHANGELOG.md, README.md, install.cmd
- * - All 7 built-in Arc plugins (arc-core, arc-hoh, arc-mermaid, arc-mode, arc-molecullage, arc-theme, arc-web-crawler)
+ * - All 9 built-in Arc plugins (arc-arxloit, arc-core, arc-hoh, arc-mermaid, arc-mode, arc-molecullage, arc-redroom, arc-theme, arc-web-crawler)
  * - Compiled native/arc-gateway binary (arc-gateway.exe) when Go is installed
  * - Compiled native/arc-validators binary (arc-validators.exe) when Cargo is installed
  * - Build kit scripts (tools/, lib/, brand/, brandtext/, theme/, policies/, scripts/, installer/)
@@ -18,6 +18,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +30,8 @@ function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-function runCmd(cmd, args, cwd) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', windowsHide: true });
+function runCmd(cmd, args, cwd, env = process.env) {
+  const r = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', windowsHide: true });
   if (r.error || r.status !== 0) {
     throw new Error(`${cmd} ${args.join(' ')} failed: ${r.error?.message || r.stderr || `exit ${r.status}`}`);
   }
@@ -111,13 +112,26 @@ export function buildReleaseBundle({ repoRoot = root, outDir, skipNative = false
     const gwSrc = path.join(repoRoot, 'native', 'arc-gateway');
     if (fs.existsSync(path.join(gwSrc, 'main.go'))) {
       const gwOut = path.join(binDir, process.platform === 'win32' ? 'arc-gateway.exe' : 'arc-gateway');
-      runCmd('go', ['build', '-trimpath', '-o', gwOut, '.'], gwSrc);
+      runCmd('go', ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=', '-o', gwOut, '.'], gwSrc);
       binaries.push({ name: path.basename(gwOut), bytes: fs.statSync(gwOut).size, sha256: sha256File(gwOut) });
     }
 
     const valSrc = path.join(repoRoot, 'native', 'arc-validators');
     if (fs.existsSync(path.join(valSrc, 'Cargo.toml'))) {
-      runCmd('cargo', ['build', '--release', '--manifest-path', path.join(valSrc, 'Cargo.toml')], repoRoot);
+      const home = os.homedir();
+      const cargoHome = process.env.CARGO_HOME || path.join(home, '.cargo');
+      const rustupHome = process.env.RUSTUP_HOME || path.join(home, '.rustup');
+      const remapFlags = [
+        `--remap-path-prefix=${repoRoot}=/workspace`,
+        `--remap-path-prefix=${cargoHome}=/cargo`,
+        `--remap-path-prefix=${rustupHome}=/rustup`,
+        `--remap-path-prefix=${home}=/user`,
+      ].join(' ');
+      const cargoEnv = {
+        ...process.env,
+        RUSTFLAGS: [process.env.RUSTFLAGS, remapFlags].filter(Boolean).join(' '),
+      };
+      runCmd('cargo', ['build', '--release', '--manifest-path', path.join(valSrc, 'Cargo.toml')], repoRoot, cargoEnv);
       const exeName = process.platform === 'win32' ? 'arc-validators.exe' : 'arc-validators';
       const builtVal = path.join(valSrc, 'target', 'release', exeName);
       if (fs.existsSync(builtVal)) {

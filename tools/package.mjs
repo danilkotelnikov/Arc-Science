@@ -17,11 +17,23 @@ const OLD = /deepseek/i;
 
 /** Copy an install into stage and give it Arc names. Returns the list of what changed. */
 export function stage(from, to) {
-  const old = fs.readdirSync(from).find((n) => /\.exe$/i.test(n) && !/^uninstall/i.test(n) && n !== 'elevate.exe');
+  const old = fs.readdirSync(from).find((n) => /\.exe$/i.test(n) && !/^uninstall/i.test(n) && !/^unins\d+\.exe$/i.test(n) && n !== 'elevate.exe');
   if (!old) throw new Error('no program file in ' + from);
   if (!fs.existsSync(path.join(from, 'resources', 'app.asar'))) throw new Error('no resources/app.asar in ' + from);
   fs.rmSync(to, { recursive: true, force: true });
-  fs.cpSync(from, to, { recursive: true, filter: (src) => !/^uninstall .*\.exe$/i.test(path.basename(src)) && path.basename(src) !== 'app-update.yml' });
+  fs.cpSync(from, to, {
+    recursive: true,
+    filter: (src) => {
+      const base = path.basename(src);
+      return (
+        !/^uninstall .*\.exe$/i.test(base) &&
+        !/^unins\d+\.(exe|dat|msg)$/i.test(base) &&
+        !/^debug\.log$/i.test(base) &&
+        !/\.arc-new$/i.test(base) &&
+        base !== 'app-update.yml'
+      );
+    },
+  });
   const done = [];
   if (old !== EXE) { fs.renameSync(path.join(to, old), path.join(to, EXE)); done.push(`program: ${old} -> ${EXE}`); }
   const cmd = path.join(to, 'resources', 'runtime', 'cli', 'bin', 'arc.cmd');
@@ -52,6 +64,22 @@ function main() {
   const to = path.join(root, 'build', 'stage', 'Arc Harness');
   const icon = path.join(root, 'brand', 'dist', 'tray.ico');
   for (const line of stage(from, to)) console.log('stage:', line);
+  const builtAsar = arg('--asar') || path.join(root, 'build', 'app.asar');
+  if (fs.existsSync(builtAsar)) {
+    fs.copyFileSync(builtAsar, path.join(to, 'resources', 'app.asar'));
+    console.log('stage: overlaid fresh build/app.asar');
+    const builtUnpacked = builtAsar + '.unpacked';
+    if (fs.existsSync(builtUnpacked)) {
+      const dstUnpacked = path.join(to, 'resources', 'app.asar.unpacked');
+      fs.rmSync(dstUnpacked, { recursive: true, force: true });
+      fs.cpSync(builtUnpacked, dstUnpacked, { recursive: true });
+      console.log('stage: overlaid fresh build/app.asar.unpacked');
+    }
+    for (const bFile of ['icon.png', 'tray.ico']) {
+      const bSrc = path.join(root, 'brand', 'dist', bFile);
+      if (fs.existsSync(bSrc)) fs.copyFileSync(bSrc, path.join(to, 'resources', bFile));
+    }
+  }
   const rcedit = arg('--rcedit');
   if (rcedit) {
     run(rcedit, [path.join(to, EXE), '--set-icon', icon, '--set-version-string', 'ProductName', 'Arc Harness', '--set-version-string', 'FileDescription', 'Arc Harness',

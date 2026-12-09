@@ -104,13 +104,13 @@ test('N2 & N4: vendored plugin bundler audits licenses, rejects UNLICENSED plugi
   const bundle = bundleVendoredPlugins();
   assert.deepEqual(
     bundle.plugins.map((p) => p.id),
-    ['arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-theme', 'arc-web-crawler'],
+    ['arc-arxloit', 'arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-redroom', 'arc-theme', 'arc-web-crawler'],
   );
   assert.match(bundle.noticesText, /Based on DeepSeek Harness \(dsh-v0\.2\.1-rc\.5\), MIT/);
   assert.match(bundle.noticesText, /SIL Open Font License 1\.1/);
   // the notices name every built-in plugin at the version of the VERSION file, so a version bump needs no edit here
   const arcVersion = fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
-  for (const name of ['arc-core', 'arc-mermaid', 'arc-web-crawler']) assert.ok(bundle.noticesText.includes(`\`${name}@${arcVersion}\``), `${name}@${arcVersion} is in the notices`);
+  for (const name of ['arc-arxloit', 'arc-core', 'arc-mermaid', 'arc-redroom', 'arc-web-crawler']) assert.ok(bundle.noticesText.includes(`\`${name}@${arcVersion}\``), `${name}@${arcVersion} is in the notices`);
 
   // Negative test: reject a plugin with UNLICENSED or missing license
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-vendor-bad-'));
@@ -137,7 +137,7 @@ test('N5 & N6: settings-only profile removes node_modules cleanly and static mod
   assert.equal(status.hasNodeModules, false);
   assert.equal(status.hasLockfile, false);
   assert.deepEqual(status.removed.sort(), ['node_modules', 'pnpm-lock.yaml']);
-  assert.equal(status.resolvedPlugins.length, 7);
+  assert.equal(status.resolvedPlugins.length, 9);
 
   const t1 = generateStaticModuleTable({
     coreBundles: ['@arc-harness/arc-web-app', '@arc-harness/arc-base'],
@@ -146,7 +146,7 @@ test('N5 & N6: settings-only profile removes node_modules cleanly and static mod
     coreBundles: ['@arc-harness/arc-base', '@arc-harness/arc-web-app'],
   });
   assert.equal(t1.tableSha256, t2.tableSha256);
-  assert.equal(t1.modules.length, 9);
+  assert.equal(t1.modules.length, 11);
 });
 
 test('N3, N3b & N7e: loopback Cammut gateway enforces 127.0.0.1 bind, 401 Bearer auth, secret boundary, memory policy, and L5/L6 default-off switches', async (t) => {

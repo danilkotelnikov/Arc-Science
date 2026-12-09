@@ -14,6 +14,9 @@ function fakeInstall(t) {
   const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(from, rel)), { recursive: true }); fs.writeFileSync(path.join(from, rel), text); };
   put('DeepSeek Harness.exe', 'program');
   put('Uninstall DeepSeek Harness.exe', 'old uninstaller');
+  put('unins000.exe', 'inno uninstaller');
+  put('unins000.dat', 'C:\\Users\\alice\\AppData\\Local\\Programs\\Arc Harness'); // privacy-scan: allow
+  put('debug.log', 'Opening C:\\Users\\alice\\scratch'); // privacy-scan: allow
   put('elevate.exe', 'x');
   put('resources/app.asar', 'archive');
   put('resources/app-update.yml', 'feed');
@@ -27,6 +30,9 @@ test('stage gives the program the Arc name and drops the old uninstaller and upd
   assert.ok(fs.existsSync(path.join(to, EXE)));
   assert.ok(!fs.existsSync(path.join(to, 'DeepSeek Harness.exe')));
   assert.ok(!fs.existsSync(path.join(to, 'Uninstall DeepSeek Harness.exe')));
+  assert.ok(!fs.existsSync(path.join(to, 'unins000.exe')));
+  assert.ok(!fs.existsSync(path.join(to, 'unins000.dat')));
+  assert.ok(!fs.existsSync(path.join(to, 'debug.log')));
   assert.ok(!fs.existsSync(path.join(to, 'resources', 'app-update.yml')));
   assert.equal(fs.readFileSync(path.join(to, 'resources', 'app.asar'), 'utf8'), 'archive');
   assert.equal(fs.readFileSync(path.join(to, 'resources/runtime/cli/bin/arc.cmd'), 'utf8'), '"%~dp0..\\..\\..\\..\\Arc Harness.exe" --expose-internals x %*\r\n');

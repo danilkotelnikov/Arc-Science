@@ -19,7 +19,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 
-export const UPDATE_PLUGINS = Object.freeze(['arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-theme', 'arc-web-crawler']);
+export const UPDATE_PLUGINS = Object.freeze(['arc-arxloit', 'arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-redroom', 'arc-theme', 'arc-web-crawler']);
 const BINARIES = Object.freeze({ 'arc-gateway.exe': 'gateway', 'arc-validators.exe': 'validators' });
 const MODES = Object.freeze(['off', 'notify', 'auto']);
 const HOSTS = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com']);
