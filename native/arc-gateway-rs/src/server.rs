@@ -1,0 +1,1065 @@
+use crate::cache::apply_anthropic_cache;
+use crate::config::{auth_header, find_route, resolve_key, Config};
+use crate::guard::{
+    drop_request_header, drop_response_header, is_host_allowed, is_origin_allowed, safe_subpath,
+};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const IO_TIMEOUT_SECS: u64 = 10;
+
+fn sig_store() -> &'static std::sync::Mutex<crate::sigs::SigStore> {
+    static STORE: std::sync::OnceLock<std::sync::Mutex<crate::sigs::SigStore>> =
+        std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(crate::sigs::SigStore::new(None)))
+}
+
+fn vertex_auth() -> &'static std::sync::Mutex<crate::vertex::VertexAuth> {
+    static AUTH: std::sync::OnceLock<std::sync::Mutex<crate::vertex::VertexAuth>> =
+        std::sync::OnceLock::new();
+    AUTH.get_or_init(|| std::sync::Mutex::new(crate::vertex::VertexAuth::new()))
+}
+
+pub fn serve(cfg: Config, home: PathBuf) -> Result<(), String> {
+    let addr = format!("127.0.0.1:{}", cfg.port);
+    let listener = TcpListener::bind(&addr).map_err(|e| format!("failed to bind {}: {}", addr, e))?;
+    serve_on(listener, cfg, home)
+}
+
+pub fn serve_on(listener: TcpListener, cfg: Config, home: PathBuf) -> Result<(), String> {
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                let cfg_clone = cfg.clone();
+                let home_clone = home.clone();
+                if thread::Builder::new()
+                    .spawn(move || {
+                        handle_connection(stream, &cfg_clone, &home_clone);
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn send_json_response(stream: &mut TcpStream, status: u16, reason: &str, body_bytes: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        status,
+        reason,
+        body_bytes.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body_bytes);
+    let _ = stream.flush();
+}
+
+fn send_error_json(stream: &mut TcpStream, status: u16, reason: &str, msg: &str) {
+    let payload = json!({ "error": msg }).to_string();
+    send_json_response(stream, status, reason, payload.as_bytes());
+}
+
+fn send_html_response(stream: &mut TcpStream, status: u16, reason: &str, body_bytes: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        status,
+        reason,
+        body_bytes.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body_bytes);
+    let _ = stream.flush();
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|pos| pos + 4)
+}
+
+fn decode_chunked_body(input: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let line_end = input
+            .get(pos..)
+            .and_then(|rest| rest.windows(2).position(|w| w == b"\r\n"))
+            .map(|rel| pos + rel)
+            .ok_or(())?;
+        let line = std::str::from_utf8(&input[pos..line_end]).map_err(|_| ())?;
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| ())?;
+        pos = line_end + 2;
+        if size == 0 {
+            return Ok(out);
+        }
+        if pos.checked_add(size).map_or(true, |end| end > input.len()) {
+            return Err(());
+        }
+        out.extend_from_slice(&input[pos..pos + size]);
+        pos += size;
+        if input.get(pos..pos + 2) != Some(b"\r\n") {
+            return Err(());
+        }
+        pos += 2;
+    }
+}
+
+fn parse_target_url(target: &str) -> Result<(bool, String, u16, String), &'static str> {
+    let trimmed = target.trim();
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("invalid");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_https, rest) = if lower.starts_with("http://") {
+        (false, &trimmed[7..])
+    } else if lower.starts_with("https://") {
+        (true, &trimmed[8..])
+    } else {
+        return Err("invalid");
+    };
+    let default_port: u16 = if is_https { 443 } else { 80 };
+
+    let (authority, base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+        || base_path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return Err("invalid");
+    }
+
+    let (host, port) = if let Some(rest_after_bracket) = authority.strip_prefix('[') {
+        let Some(end) = rest_after_bracket.find(']') else {
+            return Err("invalid");
+        };
+        let host = &rest_after_bracket[..end];
+        let after = &rest_after_bracket[end + 1..];
+        let port = if after.is_empty() {
+            default_port
+        } else if let Some(port_part) = after.strip_prefix(':') {
+            match port_part.parse::<u16>() {
+                Ok(port) if port > 0 => port,
+                _ => return Err("invalid"),
+            }
+        } else {
+            return Err("invalid");
+        };
+        (host.to_string(), port)
+    } else if let Some(colon_idx) = authority.rfind(':') {
+        let host_part = &authority[..colon_idx];
+        let port_part = &authority[colon_idx + 1..];
+        if host_part.is_empty() || host_part.contains(':') {
+            return Err("invalid");
+        }
+        let port = match port_part.parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => return Err("invalid"),
+        };
+        (host_part.to_string(), port)
+    } else {
+        (authority.to_string(), default_port)
+    };
+
+    if host.is_empty() || host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("invalid");
+    }
+
+    Ok((is_https, host, port, base_path.to_string()))
+}
+
+pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
+    let timeout = Some(Duration::from_secs(IO_TIMEOUT_SECS));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 2048];
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            if pos > MAX_HEADER_BYTES {
+                send_error_json(&mut stream, 400, "Bad Request", "headers too large");
+                return;
+            }
+            break pos;
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            send_error_json(&mut stream, 400, "Bad Request", "headers too large");
+            return;
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => {
+                send_error_json(&mut stream, 400, "Bad Request", "incomplete headers");
+                return;
+            }
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(_) => {
+                send_error_json(&mut stream, 400, "Bad Request", "read error");
+                return;
+            }
+        }
+    };
+
+    let header_bytes = &buf[..header_end];
+    let header_str = match std::str::from_utf8(header_bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            send_error_json(&mut stream, 400, "Bad Request", "invalid utf8 headers");
+            return;
+        }
+    };
+
+    let mut lines = header_str.split("\r\n");
+    let request_line = match lines.next() {
+        Some(l) if !l.is_empty() => l,
+        _ => {
+            send_error_json(&mut stream, 400, "Bad Request", "missing request line");
+            return;
+        }
+    };
+
+    let mut req_parts = request_line.split(' ');
+    let method = match req_parts.next() {
+        Some(m) if !m.is_empty() => m.to_string(),
+        _ => {
+            send_error_json(&mut stream, 400, "Bad Request", "missing method");
+            return;
+        }
+    };
+    let raw_target = match req_parts.next() {
+        Some(t) if t.starts_with('/') && !t.bytes().any(|b| b <= 0x20 || b == 0x7f) => t.to_string(),
+        _ => {
+            send_error_json(&mut stream, 400, "Bad Request", "invalid target");
+            return;
+        }
+    };
+    let version = match req_parts.next() {
+        Some(v) if matches!(v, "HTTP/1.1" | "HTTP/1.0") => v,
+        _ => {
+            send_error_json(&mut stream, 400, "Bad Request", "invalid http version");
+            return;
+        }
+    };
+    let _ = version;
+    if req_parts.next().is_some()
+        || request_line.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        send_error_json(&mut stream, 400, "Bad Request", "invalid request line");
+        return;
+    }
+
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut host_val: Option<String> = None;
+    let mut origin_val: Option<String> = None;
+    let mut content_length: Option<usize> = None;
+    let mut seen_transfer_encoding = false;
+
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if line.starts_with(' ')
+            || line.starts_with('\t')
+            || line.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            send_error_json(&mut stream, 400, "Bad Request", "invalid header line");
+            return;
+        }
+        let Some((name, val)) = line.split_once(':') else {
+            send_error_json(&mut stream, 400, "Bad Request", "malformed header");
+            return;
+        };
+        let k = name.to_string();
+        if k.is_empty()
+            || !k.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            })
+        {
+            send_error_json(&mut stream, 400, "Bad Request", "invalid header name");
+            return;
+        }
+        let v = val.trim().to_string();
+        if k.eq_ignore_ascii_case("host") {
+            if host_val.is_some() {
+                send_error_json(&mut stream, 400, "Bad Request", "duplicate host");
+                return;
+            }
+            host_val = Some(v.clone());
+        } else if k.eq_ignore_ascii_case("origin") {
+            if origin_val.is_some() {
+                send_error_json(&mut stream, 400, "Bad Request", "duplicate origin");
+                return;
+            }
+            origin_val = Some(v.clone());
+        } else if k.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                send_error_json(&mut stream, 400, "Bad Request", "duplicate content-length");
+                return;
+            }
+            match v.parse::<usize>() {
+                Ok(len) => content_length = Some(len),
+                Err(_) => {
+                    send_error_json(&mut stream, 400, "Bad Request", "invalid content-length");
+                    return;
+                }
+            }
+        } else if k.eq_ignore_ascii_case("transfer-encoding") {
+            seen_transfer_encoding = true;
+        }
+        headers.push((k, v));
+    }
+    if seen_transfer_encoding {
+        send_error_json(&mut stream, 400, "Bad Request", "transfer-encoding is not supported");
+        return;
+    }
+
+    let host_ok = host_val
+        .as_deref()
+        .map(|h| is_host_allowed(h, cfg.port))
+        .unwrap_or(false);
+    let origin_ok = match origin_val.as_deref() {
+        None => true,
+        Some(origin) => !origin.is_empty() && is_origin_allowed(origin, cfg.port),
+    };
+
+    if !host_ok || !origin_ok {
+        send_error_json(&mut stream, 403, "Forbidden", "forbidden host or origin");
+        return;
+    }
+
+    let body_len = content_length.unwrap_or(0);
+    if body_len > MAX_BODY_BYTES {
+        send_error_json(&mut stream, 413, "Payload Too Large", "body too large");
+        return;
+    }
+
+    let mut body = Vec::with_capacity(body_len.min(64 * 1024));
+    let leftover = &buf[header_end..];
+    let take_from_buf = leftover.len().min(body_len);
+    body.extend_from_slice(&leftover[..take_from_buf]);
+
+    while body.len() < body_len {
+        let rem = body_len - body.len();
+        let to_read = rem.min(tmp.len());
+        match stream.read(&mut tmp[..to_read]) {
+            Ok(0) => {
+                send_error_json(&mut stream, 400, "Bad Request", "unexpected eof reading body");
+                return;
+            }
+            Ok(n) => body.extend_from_slice(&tmp[..n]),
+            Err(_) => {
+                send_error_json(&mut stream, 400, "Bad Request", "error reading body");
+                return;
+            }
+        }
+    }
+
+    let (path_part, query_part) = match raw_target.find('?') {
+        Some(idx) => (&raw_target[..idx], &raw_target[idx..]),
+        None => (raw_target.as_str(), ""),
+    };
+
+    if !safe_subpath(path_part) {
+        send_error_json(&mut stream, 400, "Bad Request", "invalid path");
+        return;
+    }
+
+    if let Some(subpath) = crate::cammut::cammut_subpath(path_part) {
+        match crate::cammut::forward_with_failover(
+            &cfg.cammut_upstreams,
+            &method,
+            &subpath,
+            query_part,
+            &headers,
+            &body,
+            Duration::from_secs(IO_TIMEOUT_SECS),
+        ) {
+            Ok(resp) => {
+                let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason);
+                for (k, v) in &resp.headers {
+                    out.push_str(&format!("{}: {}\r\n", k, v));
+                }
+                out.push_str(&format!(
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp.body.len()
+                ));
+                let _ = stream.write_all(out.as_bytes());
+                let _ = stream.write_all(&resp.body);
+                let _ = stream.flush();
+            }
+            Err(_) => {
+                send_error_json(&mut stream, 502, "Bad Gateway", "Cammut is not reachable");
+            }
+        }
+        return;
+    }
+
+    if matches!(path_part, "/" | "/settings" | "/ui") {
+        let key_refs = crate::settings::sorted_key_refs(cfg);
+        let html = crate::settings::render_html(cfg.port, &key_refs);
+        send_html_response(&mut stream, 200, "OK", html.as_bytes());
+        return;
+    }
+
+    if method.eq_ignore_ascii_case("GET") && path_part == "/api/config" {
+        let key_refs = crate::settings::sorted_key_refs(cfg);
+        let payload = crate::settings::config_json(cfg, &key_refs, home).to_string();
+        send_json_response(&mut stream, 200, "OK", payload.as_bytes());
+        return;
+    }
+
+    if method.eq_ignore_ascii_case("GET") && path_part == "/health" {
+        let health = json!({
+            "ok": true,
+            "name": "arc-gateway-rs",
+            "version": "0.7.0",
+            "routes": cfg.routes.len()
+        })
+        .to_string();
+        send_json_response(&mut stream, 200, "OK", health.as_bytes());
+        return;
+    }
+
+    if cfg.routes.is_empty() {
+        send_error_json(&mut stream, 404, "Not Found", "no route");
+        return;
+    }
+
+    let Some((route, remainder)) = find_route(cfg, path_part) else {
+        send_error_json(&mut stream, 404, "Not Found", "no route");
+        return;
+    };
+
+    if !safe_subpath(path_part) || !safe_subpath(remainder) {
+        send_error_json(&mut stream, 400, "Bad Request", "invalid path");
+        return;
+    }
+
+    let (is_https, authority, target_port, base_path) = match parse_target_url(&route.target) {
+        Ok(v) => v,
+        Err("https") => {
+            send_error_json(
+                &mut stream,
+                502,
+                "Bad Gateway",
+                "https upstream requires TLS transport (R3b)",
+            );
+            return;
+        }
+        Err(_) => {
+            send_error_json(&mut stream, 502, "Bad Gateway", "invalid upstream target");
+            return;
+        }
+    };
+
+    let mut final_status: u16 = 502;
+    let mut final_reason = String::from("Bad Gateway");
+    let mut final_headers: Vec<(String, String)> = Vec::new();
+    let mut final_body: Vec<u8> = Vec::new();
+
+    let socket_host = authority.as_str();
+    let mut connect_attempt: u8 = 0;
+    'upstream_attempt: for attempt in 0..=crate::retry::MAX_RETRIES {
+    let mut upstream_stream: Box<dyn crate::tls::Stream> = loop {
+        let connect_result: Result<Box<dyn crate::tls::Stream>, String> = if is_https {
+            crate::tls::connect_tls(socket_host, target_port, timeout.unwrap())
+        } else {
+            let socket_addr = if socket_host.contains(':') {
+                format!("[{}]:{}", socket_host, target_port)
+            } else {
+                format!("{}:{}", socket_host, target_port)
+            };
+            let sock_addr: SocketAddr = match socket_addr.parse() {
+                Ok(a) => a,
+                Err(_) => match format!("127.0.0.1:{}", target_port).parse() {
+                    Ok(a) => a,
+                    Err(_) => {
+                        send_error_json(&mut stream, 502, "Bad Gateway", "invalid upstream address");
+                        return;
+                    }
+                },
+            };
+            match TcpStream::connect_timeout(&sock_addr, timeout.unwrap()) {
+                Ok(s) => {
+                    let _ = s.set_read_timeout(timeout);
+                    let _ = s.set_write_timeout(timeout);
+                    Ok(Box::new(s))
+                }
+                Err(err) => Err(format!("upstream connection failed: {err}")),
+            }
+        };
+        match connect_result {
+            Ok(stream) => break stream,
+            Err(err) => {
+                if connect_attempt < crate::retry::MAX_RETRIES {
+                    let delay = crate::retry::backoff_delay_ms(connect_attempt, 200);
+                    thread::sleep(Duration::from_millis(delay));
+                    connect_attempt += 1;
+                    continue;
+                }
+                send_error_json(
+                    &mut stream,
+                    502,
+                    "Bad Gateway",
+                    &format!("upstream connection failed after retries: {err}"),
+                );
+                return;
+            }
+        }
+    };
+    let _ = &mut upstream_stream;
+
+    let mut outbound_body = body.clone();
+    if route.anthropic && cfg.prompt_caching_enabled && !outbound_body.is_empty() {
+        if let Some(cached) =
+            apply_anthropic_cache(&outbound_body, true, &cfg.prompt_caching_ttl)
+        {
+            outbound_body = cached;
+        }
+    }
+    if !outbound_body.is_empty() {
+        if let Ok(mut value) = serde_json::from_slice::<Value>(&outbound_body) {
+            let changed = match sig_store().lock() {
+                Ok(mut store) => {
+                    store.inject(&mut value, route.auth.eq_ignore_ascii_case("vertex"))
+                }
+                Err(_) => false,
+            };
+            if changed {
+                if let Ok(bytes) = serde_json::to_vec(&value) {
+                    outbound_body = bytes;
+                }
+            }
+        }
+    }
+
+    let base_trimmed = base_path.trim_end_matches('/');
+    let mut upstream_path = String::new();
+    upstream_path.push_str(base_trimmed);
+    if !remainder.is_empty() {
+        if !remainder.starts_with('/') {
+            upstream_path.push('/');
+        }
+        upstream_path.push_str(remainder);
+    }
+    if upstream_path.is_empty() {
+        upstream_path.push('/');
+    }
+    upstream_path.push_str(query_part);
+
+    let default_port: u16 = if is_https { 443 } else { 80 };
+    let host_header = if authority.contains(':') {
+        if target_port == default_port {
+            format!("[{}]", authority)
+        } else {
+            format!("[{}]:{}", authority, target_port)
+        }
+    } else if target_port == default_port {
+        authority.clone()
+    } else {
+        format!("{}:{}", authority, target_port)
+    };
+    let mut req_out = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", method, upstream_path, host_header);
+    for (k, v) in &headers {
+        if !drop_request_header(k) {
+            req_out.push_str(&format!("{}: {}\r\n", k, v));
+        }
+    }
+
+    let resolved = resolve_key(home, &route.key_ref);
+    if let Some((ak, av)) = auth_header(route, resolved.as_deref()) {
+        req_out.push_str(&format!("{}: {}\r\n", ak, av));
+    } else if route.auth.eq_ignore_ascii_case("vertex") && resolved.is_none() {
+        let token = match vertex_auth().lock() {
+            Ok(mut auth) => auth.token(),
+            Err(_) => Err("Vertex authentication lock unavailable".to_string()),
+        };
+        match token {
+            Ok(token) => req_out.push_str(&format!("authorization: Bearer {}\r\n", token)),
+            Err(err) => {
+                send_error_json(
+                    &mut stream,
+                    502,
+                    "Bad Gateway",
+                    &format!("Vertex authentication failed: {err}"),
+                );
+                return;
+            }
+        }
+    }
+
+    req_out.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        outbound_body.len()
+    ));
+
+    if upstream_stream.write_all(req_out.as_bytes()).is_err()
+        || upstream_stream.write_all(&outbound_body).is_err()
+        || upstream_stream.flush().is_err()
+    {
+        send_error_json(&mut stream, 502, "Bad Gateway", "failed writing to upstream");
+        return;
+    }
+
+    let mut resp_buf: Vec<u8> = Vec::with_capacity(4096);
+    let resp_header_end = loop {
+        if let Some(pos) = find_header_end(&resp_buf) {
+            break pos;
+        }
+        if resp_buf.len() > MAX_HEADER_BYTES {
+            send_error_json(&mut stream, 502, "Bad Gateway", "upstream headers too large");
+            return;
+        }
+        match upstream_stream.read(&mut tmp) {
+            Ok(0) => break resp_buf.len(),
+            Ok(n) => resp_buf.extend_from_slice(&tmp[..n]),
+            Err(_) => {
+                send_error_json(&mut stream, 502, "Bad Gateway", "upstream read error");
+                return;
+            }
+        }
+    };
+
+    let resp_head_str = String::from_utf8_lossy(&resp_buf[..resp_header_end]);
+    let mut resp_lines = resp_head_str.split("\r\n");
+    let status_line = resp_lines.next().unwrap_or("");
+    let mut status_parts = status_line.split_whitespace();
+    let _http_ver = status_parts.next();
+    let status_code: u16 = status_parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(502);
+    let reason_phrase: String = status_parts.collect::<Vec<_>>().join(" ");
+    let reason = if reason_phrase.is_empty() {
+        "OK"
+    } else {
+        reason_phrase.as_str()
+    };
+
+    let mut resp_headers: Vec<(String, String)> = Vec::new();
+    let mut resp_content_length: Option<usize> = None;
+    let mut resp_chunked = false;
+
+    for line in resp_lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let kn = k.trim().to_string();
+            let kv = v.trim().to_string();
+            if kn.eq_ignore_ascii_case("content-length") {
+                resp_content_length = kv.parse::<usize>().ok();
+            }
+            if kn.eq_ignore_ascii_case("transfer-encoding")
+                && kv.to_ascii_lowercase().contains("chunked")
+            {
+                resp_chunked = true;
+            }
+            if !drop_response_header(&kn) {
+                resp_headers.push((kn, kv));
+            }
+        }
+    }
+
+    let mut resp_body = Vec::new();
+    if resp_header_end <= resp_buf.len() {
+        resp_body.extend_from_slice(&resp_buf[resp_header_end..]);
+    }
+
+    if !resp_chunked {
+        if let Some(expected_len) = resp_content_length {
+            while resp_body.len() < expected_len {
+                let rem = expected_len - resp_body.len();
+                let to_read = rem.min(tmp.len());
+                match upstream_stream.read(&mut tmp[..to_read]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => resp_body.extend_from_slice(&tmp[..n]),
+                }
+            }
+            if resp_body.len() > expected_len {
+                resp_body.truncate(expected_len);
+            }
+        } else {
+            loop {
+                match upstream_stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => resp_body.extend_from_slice(&tmp[..n]),
+                }
+            }
+        }
+    } else {
+        loop {
+            match upstream_stream.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => resp_body.extend_from_slice(&tmp[..n]),
+            }
+        }
+        resp_body = match decode_chunked_body(&resp_body) {
+            Ok(decoded) => decoded,
+            Err(_) => {
+                send_error_json(&mut stream, 502, "Bad Gateway", "invalid chunked upstream body");
+                return;
+            }
+        };
+    }
+
+    if !resp_body.is_empty() {
+        let ctype = resp_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ctype.contains("application/json") {
+            if let Ok(value) = serde_json::from_slice::<Value>(&resp_body) {
+                if let Ok(mut store) = sig_store().lock() {
+                    store.capture(&value);
+                }
+            }
+        } else if ctype.contains("text/event-stream") {
+            let text = String::from_utf8_lossy(&resp_body);
+            for line in text.lines() {
+                if let Some(data) = line.trim_start().strip_prefix("data:") {
+                    let data = data.trim();
+                    if !data.is_empty() && data != "[DONE]" {
+                        if let Ok(value) = serde_json::from_str::<Value>(data) {
+                            if let Ok(mut store) = sig_store().lock() {
+                                store.capture(&value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if crate::retry::should_retry_status(status_code) && attempt < crate::retry::MAX_RETRIES {
+        let retry_after = resp_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+            .map(|(_, v)| v.as_str());
+        let delay = crate::retry::retry_after_ms(retry_after, attempt, 200);
+        thread::sleep(Duration::from_millis(delay));
+        continue 'upstream_attempt;
+    }
+
+    final_status = status_code;
+    final_reason = reason.to_string();
+    final_headers = resp_headers;
+    final_body = resp_body;
+    break;
+    }
+
+    let mut out_headers = format!(
+        "HTTP/1.1 {} {}\r\n",
+        final_status, final_reason
+    );
+    for (k, v) in &final_headers {
+        out_headers.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    out_headers.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        final_body.len()
+    ));
+
+    let _ = stream.write_all(out_headers.as_bytes());
+    let _ = stream.write_all(&final_body);
+    let _ = stream.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Route;
+    use std::env;
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_home(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("arc_srv_test_{}_{}_{}", name, std::process::id(), nanos));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn spawn_fake_upstream() -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+
+                let mut seen_auth = String::new();
+                let mut seen_token = false;
+                let mut seen_host = String::new();
+                let mut content_len = 0usize;
+
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if lower.starts_with("authorization:") {
+                        seen_auth = trimmed["authorization:".len()..].trim().to_string();
+                    } else if lower.starts_with("x-arc-gateway-token:") {
+                        seen_token = true;
+                    } else if lower.starts_with("host:") {
+                        seen_host = trimmed["host:".len()..].trim().to_string();
+                    } else if lower.starts_with("content-length:") {
+                        content_len = trimmed["content-length:".len()..]
+                            .trim()
+                            .parse()
+                            .unwrap_or(0);
+                    }
+                }
+
+                if content_len > 0 {
+                    let mut b = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut b);
+                }
+
+                let echo = json!({
+                    "req_line": req_line.trim(),
+                    "auth": seen_auth,
+                    "token_stripped": !seen_token,
+                    "host": seen_host
+                })
+                .to_string();
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    echo.len(),
+                    echo
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn test_health_and_upstream_proxy_via_serve_on() {
+        let dir = temp_home("proxy");
+        fs::write(
+            dir.join(".credentials.yaml"),
+            "refs:\n  TEST_REF: \"sk-test-secret\"\n",
+        )
+        .unwrap();
+
+        let (upstream_port, up_handle) = spawn_fake_upstream();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw_port = listener.local_addr().unwrap().port();
+
+        let cfg = Config {
+            port: gw_port,
+            routes: vec![Route {
+                prefix: "/proxy".to_string(),
+                target: format!("http://127.0.0.1:{}", upstream_port),
+                key_ref: "TEST_REF".to_string(),
+                auth: "bearer".to_string(),
+                anthropic: false,
+                normalize_models: false,
+            }],
+            ..Config::default()
+        };
+
+        let cfg_srv = cfg.clone();
+        let dir_srv = dir.clone();
+        thread::spawn(move || {
+            let _ = serve_on(listener, cfg_srv, dir_srv);
+        });
+
+        // 1. Health check
+        {
+            let mut client = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).unwrap();
+            let req = format!(
+                "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                gw_port
+            );
+            client.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 OK"));
+            assert!(resp.contains("\"ok\":true"));
+        }
+
+        // 2. Proxy route with auth injection and token stripping
+        {
+            let mut client = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).unwrap();
+            let req = format!(
+                "POST /proxy/v1/chat HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Arc-Gateway-Token: secret-gw-tok\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                gw_port
+            );
+            client.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 OK"));
+            assert!(resp.contains("\"auth\":\"Bearer sk-test-secret\""));
+            assert!(resp.contains("\"token_stripped\":true"));
+            assert!(resp.contains(&format!("\"host\":\"127.0.0.1:{}\"", upstream_port)));
+        }
+
+        let _ = up_handle.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_chunked_upstream_body_is_dechunked() {
+        let dir = temp_home("chunked");
+        let cfg = Config {
+            port: 7424,
+            routes: vec![Route {
+                prefix: "/proxy".to_string(),
+                target: "http://127.0.0.1:1".to_string(),
+                key_ref: String::new(),
+                auth: "none".to_string(),
+                anthropic: false,
+                normalize_models: false,
+            }],
+            ..Config::default()
+        };
+        let up_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = up_listener.local_addr().unwrap().port();
+        let up_handle = thread::spawn(move || {
+            let (mut stream, _) = up_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            );
+            let _ = stream.flush();
+        });
+        let mut cfg = cfg;
+        cfg.routes[0].target = format!("http://127.0.0.1:{}", up_port);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw_port = listener.local_addr().unwrap().port();
+        cfg.port = gw_port;
+        let cfg_srv = cfg.clone();
+        let dir_srv = dir.clone();
+        let serve_handle = thread::spawn(move || {
+            let _ = serve_on(listener, cfg_srv, dir_srv);
+        });
+        let mut client = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).unwrap();
+        let req = format!(
+            "GET /proxy/test HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            gw_port
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp.ends_with("\r\n\r\nhello"), "unexpected chunked relay: {resp:?}");
+        assert!(resp.contains("Content-Length: 5"));
+        let _ = up_handle.join();
+        drop(serve_handle);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_guards_and_traversal_via_handle_connection() {
+        let dir = temp_home("guards");
+        let cfg = Config {
+            port: 7424,
+            routes: vec![Route {
+                prefix: "/v1".to_string(),
+                target: "http://127.0.0.1:9999".to_string(),
+                key_ref: String::new(),
+                auth: "none".to_string(),
+                anthropic: false,
+                normalize_models: false,
+            }],
+            ..Config::default()
+        };
+
+        // Bad Host -> 403
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (server_stream, _) = listener.accept().unwrap();
+            client
+                .write_all(b"GET /health HTTP/1.1\r\nHost: evil.example:7424\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            handle_connection(server_stream, &cfg, &dir);
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403"));
+        }
+
+        // Bad Origin -> 403
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (server_stream, _) = listener.accept().unwrap();
+            client
+                .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nOrigin: http://evil.example\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            handle_connection(server_stream, &cfg, &dir);
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403"));
+        }
+
+        // Traversal -> 400
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (server_stream, _) = listener.accept().unwrap();
+            client
+                .write_all(b"GET /v1/../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            handle_connection(server_stream, &cfg, &dir);
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 400"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

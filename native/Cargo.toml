@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "arc-validators",
+    "arc-hoh-core",
+    "arc-cli",
+    "arc-kit-mcp",
+    "arc-gateway-rs",
+    "arc-runtime",
+    "arc-ui",
+]
+
+[profile.release]
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
