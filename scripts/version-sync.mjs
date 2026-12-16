@@ -98,6 +98,11 @@ const PATTERN_TARGETS = [
     replace: (v) => `$1${v}$3`,
   },
   {
+    file: 'native/archer/Cargo.toml',
+    re: /(^version\s*=\s*")([^"]+)(")/m,
+    replace: (v) => `$1${v}$3`,
+  },
+  {
     file: 'CITATION.cff',
     re: /(^version:\s*)(\S+)/m,
     replace: (v) => `$1${v}`,

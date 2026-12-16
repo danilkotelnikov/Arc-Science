@@ -1,0 +1,3 @@
+[submodule "native/arc-donut"]
+	path = native/arc-donut
+	url = https://github.com/danilkotelnikov/donutbrowser.git

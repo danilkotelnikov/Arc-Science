@@ -1,0 +1,18 @@
+{
+  "schema": "arc.security-tools/1",
+  "tools": [
+    {"id":"vulnx","name":"Vulnx","language":"python","license":"GPL-3.0","role":"Web vulnerability discovery and information gathering","archive":"archives/vulnx-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python vulnx.py"},
+    {"id":"radamsa","name":"Radamsa","language":"c","license":"see LICENCE","role":"Mutation fuzzing and crash testing","archive":"archives/radamsa-develop.zip","status":"ready","build":"make","run":"./bin/radamsa"},
+    {"id":"rustbuster","name":"RustBuster","language":"rust","license":"GPL-3.0","role":"Web content and directory discovery","archive":"archives/rustbuster-master.zip","status":"ready","build":"cargo build --release","run":"target/release/rustbuster"},
+    {"id":"feroxbuster","name":"Feroxbuster","language":"rust","license":"MIT","role":"Recursive content discovery and fuzzing","archive":"archives/feroxbuster-main.zip","status":"ready","build":"cargo build --release","run":"target/release/feroxbuster"},
+    {"id":"gobuster","name":"Gobuster","language":"go","license":"see archive LICENSE","role":"Directory, DNS and virtual-host discovery","archive":"archives/gobuster-master.zip","status":"ready","build":"go build","run":"./gobuster"},
+    {"id":"ffuf","name":"ffuf","language":"go","license":"MIT","role":"High-speed web fuzzing","archive":"archives/ffuf-master.zip","status":"ready","build":"go build","run":"./ffuf"},
+    {"id":"dirsearch","name":"dirsearch","language":"python","license":"see archive LICENSE","role":"Web path and file brute forcing","archive":"archives/dirsearch-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python dirsearch.py"},
+    {"id":"exploitarium","name":"Exploitarium","language":"unknown","license":"unknown","role":"Exploit collection (source archive is zero bytes)","archive":"archives/exploitarium-main.zip","status":"invalid-archive","build":"source archive must be re-downloaded","run":"unavailable"},
+    {"id":"jaeles","name":"Jaeles","language":"go","license":"MIT","role":"Signature-based web vulnerability scanning","archive":"archives/jaeles-master.zip","status":"ready","build":"go build","run":"./jaeles"},
+    {"id":"Striker","name":"Striker","language":"python","license":"GPL-3.0","role":"Information gathering and vulnerability scanning","archive":"archives/Striker-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python striker.py"},
+    {"id":"tsunami-security-scanner","name":"Tsunami Security Scanner","language":"go/java","license":"see archive LICENSE","role":"Network service vulnerability scanning","archive":"archives/tsunami-security-scanner-master.zip","status":"ready","build":"go build ./...","run":"./tsunami"},
+    {"id":"clusterd","name":"clusterd","language":"python","license":"MIT","role":"Cluster and service vulnerability scanning","archive":"archives/clusterd-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python clusterd.py"},
+    {"id":"droopescan","name":"droopescan","language":"python","license":"AGPL-3.0","role":"CMS vulnerability scanning","archive":"archives/droopescan-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"droopescan scan --help"}
+  ]
+}
