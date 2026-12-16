@@ -18,10 +18,44 @@ jobs:
           node-version: 24
       - name: Node suite (syntax, kit, all six plugins, benchmarks, privacy self-test)
         run: npm test
-      - name: Rust native validators
-        run: cargo test --manifest-path native/arc-validators/Cargo.toml
-      - name: Go gateway (arc-gateway)
-        working-directory: native/arc-gateway
-        run: go vet ./... && go test ./...
+      - name: Rust clean-room workspace (locked tests, release build, manifest)
+        run: node tools/rust-dist.mjs --check && node tools/rust-dist.mjs --release && node tools/rust-dist.mjs --manifest-check
+      - name: Prose gate for clean-room docs
+        run: node tools/prose-gate.mjs check docs/rust-rebuild/PLAN.md docs/hoh/index.md wiki/Clean-room-Rust-rebuild.md native/arc-kit-mcp/README.md
       - name: Privacy scan, generic patterns
         run: node scripts/privacy-scan.mjs
+
+  rust-matrix:
+    name: Rust ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            musl: false
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            musl: false
+          - os: macos-14
+            target: aarch64-apple-darwin
+            musl: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install musl tools
+        if: ${{ matrix.musl }}
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+      - name: Rust workspace tests
+        run: cargo test --manifest-path native/Cargo.toml --locked
+      - name: Rust release build
+        run: cargo build --manifest-path native/Cargo.toml --release --locked --target ${{ matrix.target }}

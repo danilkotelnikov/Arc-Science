@@ -1,0 +1,235 @@
+#![forbid(unsafe_code)]
+
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateState {
+    pub active: String,
+    pub previous: Option<String>,
+    pub pending: Option<String>,
+    pub generation: u64,
+}
+
+impl UpdateState {
+    fn to_json(&self) -> Value {
+        json!({
+            "active": self.active,
+            "previous": self.previous,
+            "pending": self.pending,
+            "generation": self.generation,
+        })
+    }
+
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let active = value
+            .get("active")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "update journal has no active version".to_string())?
+            .to_string();
+        let previous = value
+            .get("previous")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let pending = value
+            .get("pending")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let generation = value
+            .get("generation")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Ok(Self {
+            active,
+            previous,
+            pending,
+            generation,
+        })
+    }
+}
+
+pub struct UpdateJournal {
+    path: PathBuf,
+    state: UpdateState,
+}
+
+impl UpdateJournal {
+    pub fn open(path: &Path, initial_version: &str) -> Result<Self, String> {
+        if initial_version.trim().is_empty() {
+            return Err("initial version must not be empty".to_string());
+        }
+        if path.exists() {
+            let raw = fs::read_to_string(path)
+                .map_err(|e| format!("failed to read update journal: {e}"))?;
+            let value: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("invalid update journal: {e}"))?;
+            let state = UpdateState::from_json(&value)?;
+            return Ok(Self {
+                path: path.to_path_buf(),
+                state,
+            });
+        }
+        let journal = Self {
+            path: path.to_path_buf(),
+            state: UpdateState {
+                active: initial_version.to_string(),
+                previous: None,
+                pending: None,
+                generation: 0,
+            },
+        };
+        journal.persist()?;
+        Ok(journal)
+    }
+
+    pub fn state(&self) -> &UpdateState {
+        &self.state
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create journal directory: {e}"))?;
+        }
+        let temp = self.path.with_extension("json.tmp");
+        let body = serde_json::to_string_pretty(&self.state.to_json())
+            .map_err(|e| format!("failed to encode update journal: {e}"))?;
+        fs::write(&temp, body).map_err(|e| format!("failed to write journal: {e}"))?;
+        fs::rename(&temp, &self.path)
+            .map_err(|e| format!("failed to replace journal: {e}"))
+    }
+
+    pub fn begin_update(&mut self, target_version: &str) -> Result<(), String> {
+        if target_version.trim().is_empty() {
+            return Err("target version must not be empty".to_string());
+        }
+        if self.state.pending.is_some() {
+            return Err("another update is already pending".to_string());
+        }
+        let old = self.state.clone();
+        self.state.pending = Some(target_version.to_string());
+        if let Err(err) = self.persist() {
+            self.state = old;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn commit_update(&mut self) -> Result<(), String> {
+        let Some(pending) = self.state.pending.clone() else {
+            return Err("no update is pending".to_string());
+        };
+        let old = self.state.clone();
+        self.state.previous = Some(self.state.active.clone());
+        self.state.active = pending;
+        self.state.pending = None;
+        self.state.generation += 1;
+        if let Err(err) = self.persist() {
+            self.state = old;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn rollback(&mut self) -> Result<(), String> {
+        let Some(previous) = self.state.previous.clone() else {
+            return Err("no previous generation to roll back to".to_string());
+        };
+        let old = self.state.clone();
+        self.state.active = previous;
+        self.state.previous = None;
+        self.state.pending = None;
+        if let Err(err) = self.persist() {
+            self.state = old;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn recover(&mut self) -> Result<bool, String> {
+        if self.state.pending.is_none() {
+            return Ok(false);
+        }
+        let old = self.state.clone();
+        self.state.pending = None;
+        if let Err(err) = self.persist() {
+            self.state = old;
+            return Err(err);
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_journal(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "arc_updater_{}_{}_{}.json",
+            name,
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[test]
+    fn commit_sets_previous_generation_and_reloads() {
+        let path = temp_journal("commit");
+        let mut journal = UpdateJournal::open(&path, "0.7.0").unwrap();
+        journal.begin_update("0.8.0").unwrap();
+        assert_eq!(journal.state().pending.as_deref(), Some("0.8.0"));
+        journal.commit_update().unwrap();
+        assert_eq!(journal.state().active, "0.8.0");
+        assert_eq!(journal.state().previous.as_deref(), Some("0.7.0"));
+        assert_eq!(journal.state().generation, 1);
+
+        let reloaded = UpdateJournal::open(&path, "ignored").unwrap();
+        assert_eq!(reloaded.state(), journal.state());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn recover_clears_interrupted_pending_update() {
+        let path = temp_journal("recover");
+        {
+            let mut journal = UpdateJournal::open(&path, "0.7.0").unwrap();
+            journal.begin_update("0.8.0").unwrap();
+        }
+        let mut journal = UpdateJournal::open(&path, "0.7.0").unwrap();
+        assert_eq!(journal.state().pending.as_deref(), Some("0.8.0"));
+        assert!(journal.recover().unwrap());
+        assert_eq!(journal.state().pending, None);
+        assert_eq!(journal.state().active, "0.7.0");
+        assert!(!journal.recover().unwrap());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rollback_restores_previous_generation_and_errors_without_one() {
+        let path = temp_journal("rollback");
+        let mut journal = UpdateJournal::open(&path, "0.7.0").unwrap();
+        assert!(journal.rollback().is_err());
+        journal.begin_update("0.8.0").unwrap();
+        journal.commit_update().unwrap();
+        journal.rollback().unwrap();
+        assert_eq!(journal.state().active, "0.7.0");
+        assert_eq!(journal.state().previous, None);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn malformed_journal_is_rejected() {
+        let path = temp_journal("bad");
+        fs::write(&path, "{not json").unwrap();
+        assert!(UpdateJournal::open(&path, "0.7.0").is_err());
+        let _ = fs::remove_file(&path);
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "arc-ui"
+version = "0.7.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "arc_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arc-ui"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"

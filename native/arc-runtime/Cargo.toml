@@ -1,0 +1,16 @@
+[package]
+name = "arc-runtime"
+version = "0.7.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "arc_runtime"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arc-runtime"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
