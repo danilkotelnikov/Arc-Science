@@ -72,7 +72,7 @@ jobs:
           echo "has_anthropic=${HAS_ANTHROPIC_KEY:-false}" >> "$GITHUB_OUTPUT"
       - name: Fable 5.2 surgical formal audit
         if: steps.scope.outputs.run_formal == 'true' && steps.scope.outputs.has_anthropic == 'true'
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe # v1
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           allowed_bots: claude[bot]
@@ -187,7 +187,7 @@ jobs:
           node scripts/pr-trusted-comments.mjs > .pr-comments.txt
       - name: Screen
         id: screen
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe # v1
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -231,7 +231,7 @@ jobs:
         run: node scripts/pr-trusted-comments.mjs > .pr-comments.txt
       - name: Fix
         if: fromJSON(steps.screen.outputs.structured_output || '{}').critical == true && fromJSON(steps.rounds.outputs.fixes) < 3
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe # v1
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
