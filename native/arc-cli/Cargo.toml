@@ -1,6 +1,6 @@
 [package]
 name = "arc-cli"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 edition = "2021"
 license = "MIT"
 description = "Standalone clean-room zero-DSH Rust CLI for Arc Harness"

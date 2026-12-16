@@ -25,6 +25,7 @@ export function readArcVersion(repoRoot = root) {
 
 const JSON_MANIFESTS = [
   'package.json',
+  'plugins/arc-a2api/package.json',
   'plugins/arc-arxloit/package.json',
   'plugins/arc-core/package.json',
   'plugins/arc-hoh/package.json',
@@ -98,13 +99,18 @@ const PATTERN_TARGETS = [
     replace: (v) => `$1${v}$3`,
   },
   {
+    file: 'native/archer/Cargo.toml',
+    re: /(^version\s*=\s*")([^"]+)(")/m,
+    replace: (v) => `$1${v}$3`,
+  },
+  {
     file: 'CITATION.cff',
     re: /(^version:\s*)(\S+)/m,
     replace: (v) => `$1${v}`,
   },
   {
     file: 'README.md',
-    re: /(release-)([0-9]+\.[0-9]+\.[0-9]+)(-54453c)/,
+    re: /(release-)([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(-54453c)/,
     replace: (v) => `$1${v}$3`,
   },
 ];

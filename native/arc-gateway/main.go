@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.7.0"
+const version = "0.8.0-alpha.1"
 
 func main() {
 	cmd := "run"

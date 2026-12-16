@@ -55,5 +55,6 @@ test('lookupBin, lookupPhone, lookupDialPlan, and extractIOCs work deterministic
 
   const tools = [];
   apply({ tools: { register: (t) => tools.push(t) } });
-  assert.equal(tools.length, 2);
+  assert.equal(tools.length, 3);
+  assert.ok(tools.some((t) => t.name === 'arxloit_security_tools'));
 });

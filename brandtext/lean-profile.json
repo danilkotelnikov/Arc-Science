@@ -9,6 +9,7 @@
     "arc-hoh"
   ],
   "optional": [
+    "arc-a2api",
     "arc-arxloit",
     "arc-core",
     "arc-mode",

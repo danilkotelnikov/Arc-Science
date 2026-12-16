@@ -1,6 +1,6 @@
 [package]
 name = "arc-kit-mcp"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 edition = "2021"
 license = "MIT"
 description = "Clean-room Model Context Protocol (MCP) server for Arc Harness prose linting, claim recording, and consent tokens"

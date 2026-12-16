@@ -14,9 +14,12 @@ import {
   maskPAN64,
   redactAndMask,
 } from './core.js';
+import { findSecurityTool, listSecurityTools } from './security-tools.js';
+
+export { findSecurityTool, listSecurityTools };
 
 export const name = 'arc-arxloit';
-export const version = '0.7.0';
+export const version = '0.8.0-alpha.1';
 
 export {
   extractIOCs,
@@ -66,5 +69,25 @@ export function apply(ctx) {
       additionalProperties: false,
     },
     execute: ({ text }) => ({ ok: true, ...extractIOCs(text) }),
+  });
+
+  ctx.tools.register({
+    name: 'arxloit_security_tools',
+    description: 'List or inspect RedRoom-scoped security tool records owned by ArXloit.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+    execute: ({ id = '' } = {}) => {
+      if (id) {
+        const tool = findSecurityTool(id);
+        return tool ? { ok: true, scope: 'redroom', tool } : { ok: false, error: `Unknown security tool: ${id}` };
+      }
+      const tools = listSecurityTools();
+      return { ok: true, scope: 'redroom', count: tools.length, tools };
+    },
   });
 }

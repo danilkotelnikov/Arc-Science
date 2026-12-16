@@ -415,8 +415,8 @@ test('Updates: before the first check the page names the installed version and o
   assert.equal(text(all(rowOf(upage(unknown), 'parts'), (n) => has(n, 'sub'))[0]), 'Installed version unknown');
 });
 
-test('Updates: a newer release shows Needs update; Update now sends one install action; What changed shows the notes as plain text', async () => {
-  const body = 'Fixes <b>one</b> thing.\n- second line';
+test('Updates: a newer release shows Needs update; Update now sends one install action; What changed renders Markdown safely', async () => {
+  const body = '## Highlights\n- **Bold** item with `code`\n- second line with <b>literal</b> html';
   const ready = await realState({ releases: [rel('0.6.0'), rel('0.6.1', { body })] });
   assert.equal(ready.available && ready.installable, true, 'the real updater offers the release');
   const sent = [];
@@ -435,7 +435,11 @@ test('Updates: a newer release shows Needs update; Update now sends one install 
   tree = view.render();
   assert.equal(all(rowOf(tree, 'notes'), (n) => n.type === 'button')[0].props['aria-expanded'], true);
   const notes = all(tree, (n) => has(n, 'ak-notes'))[0];
-  assert.deepEqual(notes.children, [body], 'the notes are one text node, so their markup stays text');
+  assert.equal(all(notes, (n) => n.type === 'h2').length, 1);
+  assert.equal(all(notes, (n) => n.type === 'strong')[0] !== undefined, true);
+  assert.equal(all(notes, (n) => n.type === 'code').length, 1);
+  assert.equal(all(notes, (n) => n.type === 'li').length, 2);
+  assert.ok(text(notes).includes('<b>literal</b>'), 'raw HTML stays text');
   assert.equal(notes.props.dangerouslySetInnerHTML, undefined);
 });
 
@@ -776,15 +780,16 @@ test('Updates: after a question closes, the focus goes to a control that can tak
 });
 
 test('Updates: release notes are a wrapped text of limited height, so a long line cannot stretch the page', () => {
-  assert.match(mod.kit.CSS, /\.ak-notes\{[^}]*max-height:240px;overflow:auto[^}]*white-space:pre-wrap;overflow-wrap:anywhere/);
+  assert.match(mod.kit.CSS, /\.ak-notes\{[^}]*max-height:320px;overflow:auto[^}]*overflow-wrap:anywhere/);
+  const notesText = (tree) => text(all(tree, (n) => has(n, 'ak-notes'))[0]);
   const tree = upage({ installed: '0.6.0', latest: '0.6.1', available: true, installable: true, notes: 'x'.repeat(5000), phase: 'idle', mode: 'notify', skippedBinaries: [] }, { open: true });
-  const cut = all(tree, (n) => has(n, 'ak-notes'))[0].children[0];
+  const cut = notesText(tree);
   assert.equal(cut.length, 1200);
   assert.ok(cut.endsWith('\u2026'), 'a cut text says so');
   const pair = upage({ installed: '0.6.0', latest: '0.6.1', notes: 'x'.repeat(1198) + '\u{1F600}' + 'y', phase: 'idle', mode: 'notify' }, { open: true });
-  assert.ok(!/[\uD800-\uDBFF]\u2026$/.test(all(pair, (n) => has(n, 'ak-notes'))[0].children[0]), 'the cut does not split a character');
+  assert.ok(!/[\uD800-\uDBFF]\u2026$/.test(notesText(pair)), 'the cut does not split a character');
   const short = upage({ installed: '0.6.0', latest: '0.6.1', notes: 'Short notes.', phase: 'idle', mode: 'notify' }, { open: true });
-  assert.deepEqual(all(short, (n) => has(n, 'ak-notes'))[0].children, ['Short notes.']);
+  assert.equal(notesText(short), 'Short notes.');
 });
 
 test('Updates: a Roll back question whose kept version is gone closes by itself', async () => {
@@ -1028,7 +1033,7 @@ test('Updates: after the Alpha question is confirmed, the focus goes to a contro
 });
 
 test('Updates: notes of exactly the limit are shown whole', () => {
-  const page = (notes) => all(upage({ installed: '0.6.0', latest: '0.6.1', notes, phase: 'idle', mode: 'notify' }, { open: true }), (n) => has(n, 'ak-notes'))[0].children[0];
+  const page = (notes) => text(all(upage({ installed: '0.6.0', latest: '0.6.1', notes, phase: 'idle', mode: 'notify' }, { open: true }), (n) => has(n, 'ak-notes'))[0]);
   assert.equal(page('n'.repeat(1200)), 'n'.repeat(1200));
   const cut = page('n'.repeat(1201));
   assert.equal(cut.length, 1200);

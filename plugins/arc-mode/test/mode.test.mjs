@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { homes, hookScript, inventory, readMode, writeMode, promptText, measured, effect, serve, OPEN_BENCHMARKS } from '../lib/mode.js';
+import { homes, hookScript, inventory, readMode, writeMode, promptText, serve } from '../lib/mode.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HOOKS = ['arc-rules', 'attention', 'cammut-mandatory', 'english-gentle-guard', 'flow-guard', 'gtrain-hook', 'no-self-reference', 'pr-review-watch', 'research-gate', 'sm'];
@@ -116,38 +116,9 @@ test('the route sets the mode only from a boolean', async (t) => {
   assert.equal((await ask('{"on":false}')).on, false);
 });
 
-test('a number needs its benchmark, model, date and sample size', () => {
-  const good = { benchmark: 'B', model: 'm', date: '2026-11-07', n: 3, unit: 'runs', value: '1 of 3 passed' };
-  assert.ok(measured(good));
-  for (const k of ['benchmark', 'model', 'date', 'value', 'n', 'unit']) assert.ok(!measured({ ...good, [k]: undefined }), k);
-  assert.ok(!measured({ ...good, date: 'undefined' }));
-  assert.ok(measured({ ...good, date: '2026-11-01 to 2026-11-07' }));
-  assert.ok(!measured({ ...good, n: 0 }));
-  assert.ok(!measured(null));
-});
-
-test('open benchmarks show no number without a measured row, and private rows stay apart', (t) => {
-  const { h } = scratch(t);
-  const bench = path.join(h.harness, 'bench');
-  fs.mkdirSync(bench, { recursive: true });
-  assert.ok(effect(h).open.every((b) => b.rows.length === 0));
-  const run = (pass, at) => JSON.stringify({ bench: 1, task: 'E1', model: 'claude-haiku-5-5', effort: 'xhigh', harness: 'on', runner: 'api', pass, at });
-  fs.writeFileSync(path.join(bench, 'results.jsonl'), [run(true, '2026-11-08T01:00:00'), run(false, '2026-11-09T01:00:00')].join('\n') + '\n');
-  fs.writeFileSync(path.join(bench, 'baseline.json'), JSON.stringify([{ benchmark: 'Work log', model: 'claude-sonnet-5-5', date: '2026-11-01 to 2026-11-07', n: 104, unit: 'prompts', value: '47.1%' }, { benchmark: 'No sample', model: 'm', date: '2026-11-07', unit: 'runs', value: '1%' }]));
-  fs.writeFileSync(path.join(bench, 'open-results.jsonl'), JSON.stringify({ benchmark: 'BAISBench', model: 'm', date: '2026-11-09', n: 5, unit: 'runs', value: '3 of 5' }) + '\n' + JSON.stringify({ benchmark: 'Made up', model: 'm', date: '2026-11-09', n: 5, unit: 'runs', value: 'x' }) + '\n');
-  const e = effect(h);
-  assert.deepEqual(e.private.rows[0], { benchmark: 'Private bench 1, arm on, runner api', model: 'claude-haiku-5-5 xhigh', date: '2026-11-09', n: 2, unit: 'runs', value: '1 of 2 passed' });
-  assert.equal(e.private.rows.length, 2);
-  assert.equal(e.dropped, 2, 'the row with no sample and the row of an unlisted benchmark');
-  assert.equal(e.open.find((b) => b.name === 'BAISBench').rows.length, 1);
-  assert.ok(!JSON.stringify(e.open).includes('Private bench'));
-  assert.deepEqual(e.open.map((b) => b.name), OPEN_BENCHMARKS.map((b) => b.name));
-});
-
 const data = {
   on: true,
   inventory: { rules: { file: 'shared/rules/common.md', installed: true }, hooks: [{ name: 'sm', file: '~/.claude/scripts/shared-memory/sm.mjs', installed: true, events: ['Stop'] }], skills: ['pdf'], hooksRead: true },
-  effect: { open: [{ name: 'BAISBench', url: 'https://example.org', why: 'Why.', rows: [] }, { name: 'Terminal-Bench 4.0', url: 'https://example.org', why: 'Why.', rows: [{ benchmark: 'Terminal-Bench 4.0', model: 'claude-opus-5-5', date: '2026-11-09', n: 5, unit: 'runs', value: '3 of 5' }] }], private: { rows: [] }, dropped: 0 },
 };
 const page = (mod, d = data, onToggle = () => {}) => render({ type: mod.View, props: { data: d, t: (k, v) => (mod.en[k] ?? k).replace(/\{(\w+)\}/g, (_, x) => v?.[x]), onToggle }, children: [] });
 
@@ -180,22 +151,16 @@ test('every code string sits in a monospace rounded rectangle', () => {
   const codes = all.filter((n) => n.type === 'code');
   assert.ok(codes.every((n) => /mono/i.test(n.props.style.fontFamily) && n.props.style.borderRadius >= 4));
   const inCode = new Set(codes.flatMap(words));
-  for (const s of ['shared/rules/common.md', 'sm', '~/.claude/scripts/shared-memory/sm.mjs', 'Stop', 'pdf', 'claude-opus-5-5']) assert.ok(inCode.has(s), s);
+  for (const s of ['shared/rules/common.md', 'sm', '~/.claude/scripts/shared-memory/sm.mjs', 'Stop', 'pdf']) assert.ok(inCode.has(s), s);
   const plain = all.filter((n) => n.type !== 'code' && !n.from).flatMap((n) => n.children.filter((c) => typeof c === 'string'));
   assert.ok(!plain.some((s) => /[\/~]|\.mjs|claude-/.test(s) && !/^https?:/.test(s)), 'a code string outside a code box: ' + plain.join(' | '));
 });
 
-test('open results and private results are separate parts, and the empty one says Not measured', () => {
+test('advanced settings show no benchmark results section', () => {
   const { mod } = client();
   const tree = page(mod);
-  const text = words(tree);
-  const open = nodes(tree).find((n) => n.props?.['aria-label'] === 'Open benchmark results');
-  const priv = nodes(tree).find((n) => n.props?.['aria-label'] === 'Private results');
-  assert.ok(open && priv);
-  assert.equal(words(open).filter((w) => w === 'Not measured').length, 1, 'one open benchmark has no row');
-  assert.ok(words(open).includes('5 runs'));
-  assert.ok(words(priv).includes('Not measured'));
-  assert.ok(text.includes('These are not open benchmarks, and the work differs per model, so the rows rank nothing.'));
+  assert.equal(nodes(tree).find((n) => n.props?.['aria-label'] === 'Open benchmark results'), undefined);
+  assert.equal(nodes(tree).find((n) => n.props?.['aria-label'] === 'Private results'), undefined);
 });
 
 test('the copy uses sentence case, no middle dot and no blue or violet', () => {
@@ -207,7 +172,6 @@ test('the copy uses sentence case, no middle dot and no blue or violet', () => {
   }
   assert.ok(!source.includes('\u00b7'));
   assert.doesNotMatch(source, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(blue|violet|purple|indigo)\b/i);
-  for (const b of OPEN_BENCHMARKS) assert.ok(!b.why.includes('\u00b7'));
 });
 
 test('the section registers as Advanced in the settings slot', () => {
