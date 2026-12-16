@@ -106,6 +106,8 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "cammut.gateway.off": "Gateway {host} does not answer.",
     "cammut.servers.address": "Server address",
     "cammut.servers.keyname": "Key name, optional",
+    "cammut.servers.address.label": "Server address",
+    "cammut.servers.keyname.label": "Key name (credential reference, not the secret)",
     "cammut.servers.add": "Add server",
     "cammut.servers.remove": "Remove",
     "cammut.servers.last": "The last server stays.",
@@ -114,6 +116,8 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "cammut.servers.keyset": "Key set",
     "cammut.servers.keymissing": "Key missing",
     "cammut.servers.nokey": "No key",
+    "cammut.servers.list": "Memory servers",
+    "cammut.servers.empty": "No memory server is configured yet. Add one address below.",
     "cammut.tools.query": "Search tools by word",
     "cammut.tools.search": "Search",
     "cammut.tools.details": "Show details",
@@ -122,16 +126,33 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "cammut.tools.confirm": "Confirm",
     "cammut.tools.typename": "Type the tool name",
     "cammut.tools.result": "Result",
+    "cammut.tools.source.label": "Tool source",
+    "cammut.tools.empty": "Choose a source, then search for a tool by name or word.",
+    "cammut.tools.class.read": "Reads memory and runs immediately.",
+    "cammut.tools.class.write": "Changes memory and asks for confirmation first.",
+    "cammut.tools.class.destructive": "Deletes or resets data and asks for the tool name first.",
+    "cammut.tools.args.hint": "Example arguments: {\"query\":\"release notes\"}.",
     "cammut.observer.source": "Source",
     "cammut.observer.view": "View",
-    "cammut.observer.query": "Filter or question",
-    "cammut.observer.show": "Show",
+    "cammut.observer.source.label": "Memory source",
+    "cammut.observer.view.label": "Read-only view",
+    "cammut.observer.query.label": "Filter query",
     "cammut.observer.readonly": "Read only",
     "cammut.observer.cammut": "Cammut server",
     "cammut.observer.builtin": "Built-in store",
+    "cammut.observer.view.memories": "Memories",
+    "cammut.observer.view.tags": "Tags",
+    "cammut.observer.view.documents": "Documents",
+    "cammut.observer.view.recall": "Recall answers",
+    "cammut.observer.view.models": "Mental models",
+    "cammut.observer.view.directives": "Directives",
+    "cammut.observer.view.operations": "Operations",
     "cammut.observer.empty": "Nothing to show.",
     "cammut.parts.reload": "Reload",
     "cammut.parts.rollback": "Roll back",
+    "cammut.parts.empty": "No hot-swappable parts are installed.",
+    "cammut.reload": "Refresh",
+    "cammut.help.show": "Show help",
     "cammut.hint.servers": "Arc Harness asks these Cammut servers in order and tries the next one only when a connection fails. A key is never typed here. Enter the key in the gateway settings page and write only its name below.",
     "cammut.hint.keyname": "A key name points to a key kept in the gateway credential file. A server without a key name receives no key at all, and never the owner key file.",
     "cammut.hint.tools": "This runner calls the Hindsight tools of the Cammut server, or of the built-in store on this computer. Pick the source first. Reading runs at once. Adding or changing memory asks you to confirm. Every other tool counts as a delete and asks you to type the tool name. To save a note in the built-in store, pick it, search, and run retain.",
@@ -224,6 +245,23 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "conn.empty.servers": "No tool server is listed.",
     "addons.sub": "Parts that add tools and screens to this app.",
     "addons.loading": "Reading the add-ons…",
+    "addons.capabilities": "New capabilities in 0.8.0",
+    "cap.archer": "Archer computer use",
+    "cap.donut": "Arc Donut browser",
+    "cap.research": "Research automation",
+    "cap.a2api": "A2 gateway",
+    "cap.redroom": "Red Room guardrails",
+    "cap.arxloit": "ArXloit security tools",
+    "cap.workflow": "Workflow slash commands",
+    "cap.archer.desc": "Native desktop capture, pointer control, Unicode input, clipboard, and the Deixis vision grounding client. Configure it through the Archer server and the Arc Harness profile.",
+    "cap.donut.desc": "Embedded Donut Browser fork with the a2api profile. Use profile, open-url, and storage-state routes; browser automation is scoped to the local Arc Harness instance.",
+    "cap.research.desc": "Automated Arc Crawler research queue with concurrent search and fetch, deduplication, retries, and structured results. Start it from the research hook or worker.",
+    "cap.a2api.desc": "Local Gemini gateway for Carbon, Neon, and Hydrogen. Sign in once in the embedded Donut profile and refresh the account through the import command.",
+    "cap.redroom.desc": "Loopback guardrail door on port 7425 with domain and risk classification, secret shielding, quota routing, and refusal ladder continuation.",
+    "cap.arxloit.desc": "Defensive lookup and redaction core with R007 scrubbing, strict card and phone masking, indicator extraction, and RedRoom-scoped security tool records.",
+    "cap.workflow.desc": "Slash commands for persistent mode, swarm workflows with pre-checks, plan and free execution, and DefSec, OffSec, or science scope. Conflicting flags are rejected.",
+    "addons.builtin": "Built in",
+    "addons.refresh": "Refresh",
     "access.sub": "The grants each app holds, where keys are kept, and what was recorded.",
     "access.views": "Parts of the Access page",
     "access.tab.apps": "Apps",
@@ -415,6 +453,26 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     ":is([data-arc-console],[data-arc-settings]) button:disabled{opacity:.5;cursor:not-allowed}" +
     "[data-arc-console] [role=tab]:hover{opacity:1 !important}";
   const oneLine = (s, n = 90) => (String(s ?? "").length > n ? String(s).slice(0, n - 1) + "\u2026" : String(s ?? ""));
+  const wrapChunks = (s, n = 78) => {
+    const words = String(s ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+    const chunks = [];
+    let cur = "";
+    for (const word of words) {
+      const parts = [];
+      for (let i = 0; i < word.length; i += n) parts.push(word.slice(i, i + n));
+      for (const part of parts) {
+        if (cur && (cur + " " + part).length > n) { chunks.push(cur); cur = part; }
+        else cur = cur ? cur + " " + part : part;
+      }
+    }
+    if (cur) chunks.push(cur);
+    return chunks.length ? chunks : [""];
+  };
+  // Full descriptions stay readable without long unbreakable lines: the text is split at word boundaries.
+  function WrapText({ text, style }) {
+    return h("div", { style: { ...style, overflowWrap: "anywhere" } },
+      wrapChunks(text).map((chunk, i) => h("span", { key: i, style: { display: "block" } }, chunk)));
+  }
   // dates follow the language of the app page, never the language of the system
   const uiLang = () => (typeof document !== "undefined" && document.documentElement && document.documentElement.lang) || "en";
   const fmtWhen = (ms) => { const d = new Date(Number(ms)); return Number(ms) > 0 && Number.isFinite(d.getTime()) ? d.toLocaleString(uiLang(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : ""; };
@@ -548,7 +606,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   // and a state that needs attention shows as a ring, the way StatusDot does.
   const ICONS = Object.assign({ gear: '<circle cx="8" cy="8" r="2"/><path d="M8 1.6l1.1 1.5 1.8-.4.6 1.8 1.8.6-.4 1.8L14.4 8l-1.5 1.1.4 1.8-1.8.6-.6 1.8-1.8-.4L8 14.4l-1.1-1.5-1.8.4-.6-1.8-1.8-.6.4-1.8L1.6 8l1.5-1.1-.4-1.8 1.8-.6.6-1.8 1.8.4z"/>', data: '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>', down: '<path d="M4.5 6.25 8 9.75l3.5-3.5"/>', check: '<path d="M3.5 8.5 6.5 11.5 12.5 4.5"/>', plus: '<path d="M8 3v10M3 8h10"/>', more: '<circle cx="3.5" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.5" cy="8" r=".6"/>', warn: '<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.5v3M8 11.3v.2"/>', close: '<path d="M4 4l8 8M12 4l-8 8"/>', ask: '<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/><path d="M8 5.5v3M6.5 7h3"/>', back: '<path d="M9.75 4.5 6.25 8l3.5 3.5"/>', info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6M8 5.2v.2"/>', out: '<path d="M6 4h6v6M12 4 4.5 11.5"/>', console: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M8.5 10h2.5"/>', trace: '<circle cx="4" cy="4" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="4" cy="12" r="1.5"/><path d="M5.5 4H9a1.5 1.5 0 0 1 1.5 1.5v1M5.5 12H9a1.5 1.5 0 0 0 1.5-1.5v-1"/>', figure: '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M4.5 10.5 7 7.5l2 2 2.5-3.5"/>' }, { link: '<path d="M6.6 9.4a2.5 2.5 0 0 0 3.5 0l2.3-2.3a2.5 2.5 0 0 0-3.5-3.5l-.7.7"/><path d="M9.4 6.6a2.5 2.5 0 0 0-3.5 0L3.6 8.9a2.5 2.5 0 0 0 3.5 3.5l.7-.7"/>', shield: '<path d="M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6z"/><path d="M5.8 8l1.6 1.6 2.9-3.2"/>', layers: '<path d="M8 2 14 5 8 8 2 5z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/>', blocks: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M11.25 9.2v4.1M9.2 11.25h4.1"/>', update: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.6 2.2v2.6H11"/>', sliders: '<path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.5"/><circle cx="5" cy="11.5" r="1.5"/>', flask: '<path d="M6.2 2h3.6M6.8 2v4.2L3.2 12.4A1.2 1.2 0 0 0 4.3 14h7.4a1.2 1.2 0 0 0 1.1-1.6L9.2 6.2V2"/><path d="M5 10.5h6"/>', prose: '<path d="M2.5 4h11M2.5 7.5h7M2.5 11h4"/><path d="M9.5 11.2l1.6 1.6 2.9-3.3"/>', pulse: '<path d="M1.5 8.5h3l1.5-4 3 8 1.8-4h3.7"/>', chip: '<rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6.5 1.8V4M9.5 1.8V4M6.5 12v2.2M9.5 12v2.2M1.8 6.5H4M1.8 9.5H4M12 6.5h2.2M12 9.5h2.2"/>', plug: '<path d="M6 1.8v3M10 1.8v3M4 4.8h8v2.7a4 4 0 0 1-8 0z"/><path d="M8 11.5v2.7"/>', remote: '<rect x="2" y="2.8" width="12" height="8.4" rx="1.5"/><path d="M5.5 13.5h5M8 11.2v2.3"/>', play: '<path d="M5 3.2v9.6l8-4.8z"/>', pencil: '<path d="M3 13l.6-2.8L10.9 3l2.1 2.1-7.2 7.3z"/><path d="M9.5 4.4l2.1 2.1"/>', trash: '<path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.8M9.2 7v3.8"/>', lines: '<path d="M3 4h10M3 8h10M3 12h6"/>', pin: '<path d="M9.5 2.2 13.8 6.5l-2 .6-2.2 2.2.3 2.6-1 1-6-6 1-1 2.6.3 2.2-2.2z"/><path d="M5.6 10.4 2.5 13.5"/>', up: '<path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/>', arrowdown: '<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9"/>', top: '<path d="M3.5 3h9M8 13V6.2M4.8 9.2 8 6l3.2 3.2"/>', undo: '<path d="M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6"/><path d="M5.8 3.7 3 6.5l2.8 2.8"/>', pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>', gateway: '<circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="4" r="1.5"/><circle cx="12.5" cy="12" r="1.5"/><path d="M5 8h2.5l3.6-3.4M7.5 8l3.6 3.4"/>', search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/>', sort: '<path d="M4.5 3v10M2.5 11l2 2 2-2M9 4h4.5M9 8h3M9 12h1.5"/>', cloud: '<path d="M4.6 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7-.6 3.3 3.3 0 0 1-.4 6.6z"/>', copy: '<rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H11"/>', cube: '<path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><path d="M2.5 5 8 8.2 13.5 5M8 8.2v6"/>', app: '<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="8" cy="8" r="2"/>', eye: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>', clip: '<path d="M12.6 7.4 7.5 12.5a3 3 0 0 1-4.2-4.2l5.4-5.4a2 2 0 0 1 2.8 2.8L6.2 11a1 1 0 0 1-1.4-1.4l4.6-4.6"/>', download: '<path d="M8 2.5v7M5 6.8l3 3 3-3M3 13h10"/>', theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2v12M8 5h4.8M8 8h6M8 11h4.8"/>', flow: '<rect x="2" y="2.5" width="5" height="3.5" rx="1"/><rect x="9" y="10" width="5" height="3.5" rx="1"/><path d="M4.5 6v3.8a2 2 0 0 0 2 2H9"/>', globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.2 2 2.2 10 0 12M8 2c-2.2 2-2.2 10 0 12"/>', sidebar: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>', forward: '<path d="M3 4.2v7.6L8.2 8zM8.8 4.2v7.6L14 8z"/>', flag: '<path d="M3.5 14V2.5M3.5 3h8l-1.6 2.6L11.5 8.2h-8"/>', stop: '<circle cx="8" cy="8" r="6"/><path d="M3.8 3.8l8.4 8.4"/>' });
   const KIT_CSS = [
-    "{--ak-label:var(--dsw-alias-label-primary,currentColor);--ak-label-2:color-mix(in srgb,var(--ak-label) 76%,transparent);--ak-label-3:color-mix(in srgb,var(--ak-label) 66%,transparent);--ak-line-2:color-mix(in srgb,var(--ak-label) 10%,transparent);--ak-line-3:color-mix(in srgb,var(--ak-label) 16%,transparent);--ak-hover:color-mix(in srgb,var(--ak-label) 6%,transparent);--ak-pressed:color-mix(in srgb,var(--ak-label) 10%,transparent);--ak-layer:var(--dsw-alias-bg-layer-1,Canvas);--ak-on-primary:var(--dsw-alias-bg-base,Canvas);--ak-brown:var(--dsw-alias-brand-primary-new-colorprimary-new-color,currentColor);max-width:720px;font-family:" + TEXT_FONT + ";font-size:14px;line-height:22px;color:var(--ak-label)}",
+    "{--ak-label:var(--dsw-alias-label-primary,currentColor);--ak-label-2:color-mix(in srgb,var(--ak-label) 76%,transparent);--ak-label-3:color-mix(in srgb,var(--ak-label) 66%,transparent);--ak-line-2:color-mix(in srgb,var(--ak-label) 10%,transparent);--ak-line-3:color-mix(in srgb,var(--ak-label) 16%,transparent);--ak-hover:color-mix(in srgb,var(--ak-label) 6%,transparent);--ak-pressed:color-mix(in srgb,var(--ak-label) 10%,transparent);--ak-layer:var(--dsw-alias-bg-layer-1,Canvas);--ak-on-primary:var(--dsw-alias-bg-base,Canvas);--ak-brown:var(--dsw-alias-brand-primary-new-colorprimary-new-color,currentColor);max-width:720px;padding:4px 2px 24px;box-sizing:border-box;font-family:" + TEXT_FONT + ";font-size:14px;line-height:22px;color:var(--ak-label)}",
     " .ak-ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}",
     " button:focus-visible{outline:2px solid currentColor;outline-offset:2px}",
     " .mono{font-family:" + MONO_FONT + ";font-size:12px}",
@@ -603,7 +661,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     " .ak-meter{width:96px;height:4px;border-radius:2px;background:var(--ak-line-3);overflow:hidden;flex:none}",
     " .ak-meter i{display:block;height:100%;background:var(--ak-brown)}",
     " .ak-fold{margin-left:-10px}",
-    " .ak-notes{margin:8px 0 0;max-height:240px;overflow:auto;font-size:13px;line-height:20px;color:var(--ak-label-2);white-space:pre-wrap;overflow-wrap:anywhere}",
+    " .ak-notes{margin:8px 0 0;max-height:320px;overflow:auto;font-size:13px;line-height:20px;color:var(--ak-label-2);overflow-wrap:anywhere}",
     // the side panel (S062): its views, a row that opens a detail, a search field, a text box
     ".ak-panel{max-width:none;height:100%;box-sizing:border-box;padding:8px 16px 24px;overflow:auto}",
     " .ak-views{display:flex;gap:2px;flex-wrap:wrap;margin:0 -4px 12px}",
@@ -628,7 +686,8 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     " .ak-q{quotes:none;padding:1px 3px;border-radius:4px;background:var(--ak-hover)}",
     // the memory map (S065): one grid for all lanes. A part takes three of nine tracks (151 px), a row is 36 px high and
     // rows stand 25 px apart, so the wires can be drawn by arithmetic and every centre line falls on a half pixel.
-    " .ak-map{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 475px;gap:25px 8px;align-items:center;margin:16px 0 8px}",
+    " .ak-map-scroll{overflow-x:auto;margin:16px 0 8px;padding:0 2px 6px 0;max-width:100%}",
+    " .ak-map{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 475px;gap:25px 8px;align-items:center;margin:0;min-width:560px}",
     " .ak-map .lane{font-size:12px;line-height:16px;font-weight:500;color:var(--ak-label-2);white-space:nowrap}",
     " .ak-map .cells{grid-column:2;display:grid;grid-template-columns:repeat(9,43px);column-gap:11px;height:36px}",
     " .ak-wires{position:absolute;right:0;top:0;width:475px;height:100%;overflow:visible;pointer-events:none;fill:none;stroke:var(--ak-label);stroke-width:1;opacity:.25}",
@@ -842,6 +901,65 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         onClose ? h("button", { type: "button", onClick: onClose, style: btnStyle(false) }, "Close") : null));
   }
 
+  // Small safe Markdown renderer for release notes: headings, lists, bold, code, and http(s) links.
+  function mdInline(text, key) {
+    const out = [];
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+    let last = 0, m, n = 0;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      if (m[1] !== undefined) out.push(h("strong", { key: `${key}-b${n++}` }, m[1]));
+      else if (m[2] !== undefined) out.push(h("code", { key: `${key}-c${n++}`, style: { fontFamily: MONO_FONT, fontSize: "0.88em", padding: "1px 5px", borderRadius: 4, background: "var(--ak-hover)" } }, m[2]));
+      else out.push(h("a", { key: `${key}-a${n++}`, href: m[4], target: "_blank", rel: "noreferrer", style: { color: "inherit", textDecoration: "underline" } }, m[3]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+  function MarkdownNotes({ text }) {
+    const lines = String(text || "").split(/\r?\n/);
+    const nodes = [];
+    let para = [];
+    let list = null;
+    const flushPara = () => {
+      if (!para.length) return;
+      nodes.push(h("p", { key: `p${nodes.length}`, style: { margin: "0 0 8px" } }, mdInline(para.join(" "), `p${nodes.length}`)));
+      para = [];
+    };
+    const flushList = () => {
+      if (!list) return;
+      nodes.push(h(list.ordered ? "ol" : "ul", { key: `l${nodes.length}`, style: { margin: "0 0 8px", paddingLeft: 20 } },
+        list.items.map((item, i) => h("li", { key: i, style: { margin: "2px 0" } }, mdInline(item, `l${nodes.length}-${i}`)))));
+      list = null;
+    };
+    for (const raw of lines) {
+      const line = raw.replace(/\s+$/, "");
+      if (!line.trim()) { flushPara(); flushList(); continue; }
+      const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (heading) {
+        flushPara(); flushList();
+        const level = Math.min(4, heading[1].length);
+        nodes.push(h(`h${level}`, { key: `h${nodes.length}`, style: { margin: "10px 0 6px", fontSize: level === 2 ? 15 : 14, lineHeight: "20px", fontWeight: 600 } }, mdInline(heading[2], `h${nodes.length}`)));
+        continue;
+      }
+      const ul = /^\s*[-*]\s+(.*)$/.exec(line);
+      const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      if (ul || ol) {
+        flushPara();
+        const ordered = Boolean(ol);
+        const item = (ul ? ul[1] : ol[1]);
+        if (!list || list.ordered !== ordered) { flushList(); list = { ordered, items: [] }; }
+        list.items.push(item);
+        continue;
+      }
+      flushList();
+      para.push(line);
+    }
+    flushPara(); flushList();
+    if (nodes.length === 0) return h("p", { style: { margin: 0 } }, "No release notes.");
+    return h("div", { className: "ak-notes-md" }, nodes);
+  }
+
   // Settings, Updates: the version of the Arc parts, the earlier version, what changed, and what happens with a new version.
   // Pure: the update state and every action arrive in props. `asking` and `open` set the first question and the open notes; a test uses them.
   // One kit replaces the add-ons and both programs, so the page has one row and one Update now for them.
@@ -947,7 +1065,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         u.notes && u.latest ? h("div", { className: "ak-row", "data-row": "notes" },
           h("div", { className: "text" },
             h("button", { type: "button", className: "ak-btn sm ak-fold", "aria-expanded": open, onClick: () => setOpen(!open) }, h(Ic, { n: open ? "down" : "back" }), t("upd.notes", { v: ver(u.latest) })),
-            open ? h("div", { className: "ak-notes" }, cutNotes(String(u.notes))) : null)) : null,
+            open ? h("div", { className: "ak-notes" }, h(MarkdownNotes, { text: cutNotes(String(u.notes)) })) : null)) : null,
         h(KRow, {
           kind: "mode", id: "mode", name: t("upd.mode"), tail: about(t("settings.about"), t("upd.mode.hint"), "start"), sub: skips ? t("upd.skip", { v: ver(u.latest) }) : "",
           end: h(Pick, {
@@ -1261,6 +1379,9 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     const can = Boolean(info.canManage) && !busy;
     const onlyOne = servers.length <= 1;
     return h("div", { style: { display: "grid", gap: 10 } },
+      h("div", { "data-cammut-help": "servers" }, h(WrapText, { text: t("cammut.hint.servers"), style: { fontSize: 12, lineHeight: "18px", color: "var(--ak-label-2)" } })),
+      h("div", { style: { fontSize: 12, fontWeight: 600, color: "var(--ak-label-2)" } }, t("cammut.servers.list")),
+      servers.length === 0 ? h("p", { style: { margin: 0, fontSize: 12, ...muted } }, t("cammut.servers.empty")) : null,
       h("ul", { style: { margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 8 } },
         // The address is drawn without a user name and a password. The Remove action still sends the address as the
         // console reported it, so the server can be found.
@@ -1269,16 +1390,19 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
             h("code", { style: tagStyle }, plainAddr(sv.url)),
             h("button", { type: "button", "data-cammut-remove": plainAddr(sv.url), disabled: !can || onlyOne, onClick: () => onAction && onAction({ kind: "server-remove", url: sv.url }), style: camBtn(false) }, t("cammut.servers.remove"))),
           h("div", { style: { ...camRow, fontSize: 12 } },
-            h("span", { style: muted }, camClamp(sv.status)),
+            h(WrapText, { text: sv.status || "", style: { fontSize: 12, color: "var(--ak-label-3)" } }),
             sv.keyRef ? h("code", { style: tagStyle }, sv.keyRef) : null,
             h("span", { style: muted }, sv.ownKey ? (sv.keyRef ? (sv.keySet ? t("cammut.servers.keyset") : t("cammut.servers.keymissing")) : t("cammut.servers.nokey")) : (sv.legacyAuth ? t("cammut.servers.legacy") : ""))))),
         info.builtin && info.builtin.available ? h("li", { key: "builtin", style: { paddingTop: 8, borderTop: HAIRLINE } }, h("span", { style: muted }, t("cammut.servers.builtin"))) : null),
       servers.length <= 1 && info.canManage ? h("p", { style: { margin: 0, fontSize: 12, ...muted } }, t("cammut.servers.last")) : null,
-      h("form", { onSubmit: (e) => { e?.preventDefault?.(); }, style: camRow },
-        h("input", { type: "text", "aria-label": t("cammut.servers.address"), "data-cammut-url": "true", placeholder: "https://memory.example.org", value: url, onChange: (e) => setUrl(e.target.value), style: { ...camInput, flex: "1 1 100%" } }),
-        h("input", { type: "text", "aria-label": t("cammut.servers.keyname"), "data-cammut-key": "true", placeholder: t("cammut.servers.keyname"), value: keyName, onChange: (e) => setKeyName(e.target.value), style: { ...camInput, flex: 1, minWidth: 120 } }),
-        h("button", { type: "submit", "data-cammut-add": "true", disabled: !can || !url.trim(), onClick: () => onAction && onAction({ kind: "server-add", url: url.trim(), keyRef: keyName.trim() }), style: camBtn(true) }, t("cammut.servers.add")),
-        h(CamHint, { label: "About keys", text: t("cammut.hint.keyname") })));
+      h("form", { onSubmit: (e) => { e?.preventDefault?.(); }, style: { display: "grid", gap: 8 } },
+        h("label", { style: { display: "grid", gap: 4, fontSize: 12, color: "var(--ak-label-2)" } }, t("cammut.servers.address.label"),
+          h("input", { type: "text", "aria-label": t("cammut.servers.address"), "data-cammut-url": "true", placeholder: "https://memory.example.org", value: url, onChange: (e) => setUrl(e.target.value), style: camInput })),
+        h("label", { style: { display: "grid", gap: 4, fontSize: 12, color: "var(--ak-label-2)" } }, t("cammut.servers.keyname.label"),
+          h("input", { type: "text", "aria-label": t("cammut.servers.keyname"), "data-cammut-key": "true", placeholder: t("cammut.servers.keyname"), value: keyName, onChange: (e) => setKeyName(e.target.value), style: camInput })),
+        h("div", { style: camRow },
+          h("button", { type: "submit", "data-cammut-add": "true", disabled: !can || !url.trim(), onClick: () => onAction && onAction({ kind: "server-add", url: url.trim(), keyRef: keyName.trim() }), style: camBtn(true) }, t("cammut.servers.add")),
+          h(CamHint, { label: "About keys", text: t("cammut.hint.keyname") }))));
   }
 
   function CamTools({ tools, onAction, t }) {
@@ -1295,28 +1419,35 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     const [source, setSource] = React.useState("cammut");
     const go = (confirm) => onAction && onAction({ kind: "tool-run", tool, source, arguments: parsed || {}, ...(confirm !== undefined ? { confirm } : {}) });
     return h("div", { style: { display: "grid", gap: 10 } },
+      h("div", { "data-cammut-help": "tools" }, h(WrapText, { text: t("cammut.hint.tools"), style: { fontSize: 12, lineHeight: "18px", color: "var(--ak-label-2)" } })),
+      h("div", { style: camRow, fontSize: 12, color: "var(--ak-label-2)" },
+        h("span", null, t("cammut.tools.class.read")), h("span", null, " / "), h("span", null, t("cammut.tools.class.write")), h("span", null, " / "), h("span", null, t("cammut.tools.class.destructive"))),
       h("form", { onSubmit: (e) => { e?.preventDefault?.(); }, style: camRow },
-        h("select", { "aria-label": t("cammut.observer.source"), "data-cammut-tool-source": "true", value: source, onChange: (e) => setSource(e.target.value), style: { ...camInput, width: "auto" } },
-          h("option", { value: "cammut" }, t("cammut.observer.cammut")), h("option", { value: "builtin" }, t("cammut.observer.builtin"))),
+        h("label", { style: { display: "grid", gap: 3, fontSize: 12, color: "var(--ak-label-2)" } }, t("cammut.tools.source.label"),
+          h("select", { "aria-label": t("cammut.observer.source"), "data-cammut-tool-source": "true", value: source, onChange: (e) => setSource(e.target.value), style: { ...camInput, width: "auto" } },
+            h("option", { value: "cammut" }, t("cammut.observer.cammut")), h("option", { value: "builtin" }, t("cammut.observer.builtin")))),
         h("input", { type: "text", "aria-label": t("cammut.tools.query"), "data-cammut-tool-query": "true", placeholder: t("cammut.tools.query"), value: query, onChange: (e) => setQuery(e.target.value), style: { ...camInput, flex: 1, minWidth: 160 } }),
         h("button", { type: "submit", "data-cammut-tool-search": "true", disabled: source !== "builtin" && !query.trim(), onClick: () => onAction && onAction({ kind: "tool-search", source, query: query.trim() }), style: camBtn(true) }, t("cammut.tools.search")),
         h(CamHint, { label: "About the tool runner", text: t("cammut.hint.tools") })),
+      (st.list || []).length === 0 ? h("p", { style: { margin: 0, fontSize: 12, ...muted } }, t("cammut.tools.empty")) : null,
       h("ul", { style: { margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 6 } },
-        (st.list || []).map((x) => h("li", { key: x.tool, "data-cammut-tool": x.tool, style: { ...camRow, paddingTop: 6, borderTop: HAIRLINE } },
+        (st.list || []).map((x) => h("li", { key: x.tool, "data-cammut-tool": x.tool, style: { ...camRow, paddingTop: 6, borderTop: HAIRLINE, alignItems: "flex-start" } },
           h("button", { type: "button", "aria-pressed": tool === x.tool, onClick: () => onAction && onAction({ kind: "tool-pick", tool: x.tool }), style: camTab(tool === x.tool) }, x.tool.replace("hindsight/", "")),
           h("code", { "data-cammut-class": x.class, style: tagStyle }, x.class),
-          h("span", { style: { ...muted, fontSize: 12 } }, camClamp(x.description))))),
+          h(WrapText, { text: x.description || "", style: { flex: 1, minWidth: 160, fontSize: 12, color: "var(--ak-label-3)" } })))),
       tool ? h("div", { style: { display: "grid", gap: 6 } },
         h("div", { style: camRow }, h("code", { style: tagStyle }, tool),
           h("button", { type: "button", onClick: () => onAction && onAction({ kind: "tool-describe", tool }), style: camBtn(false) }, t("cammut.tools.details"))),
-        h("textarea", { rows: 3, "aria-label": t("cammut.tools.args"), "data-cammut-args": "true", value: args, onChange: (e) => setArgs(e.target.value), style: { ...camInput, fontFamily: MONO_FONT } }),
+        h("label", { style: { display: "grid", gap: 3, fontSize: 12, color: "var(--ak-label-2)" } }, t("cammut.tools.args"),
+          h("span", { style: { ...muted } }, t("cammut.tools.args.hint")),
+          h("textarea", { rows: 3, "aria-label": t("cammut.tools.args"), "data-cammut-args": "true", value: args, onChange: (e) => setArgs(e.target.value), style: { ...camInput, fontFamily: MONO_FONT } })),
         h("div", { style: camRow },
           h("button", { type: "button", "data-cammut-run": "true", disabled: !parsed, onClick: () => go(), style: camBtn(true) }, t("cammut.tools.run")),
           run && run.needs === "confirm" ? h("button", { type: "button", "data-cammut-confirm": "true", onClick: () => go(true), style: camBtn(false) }, t("cammut.tools.confirm")) : null,
           run && run.needs === "confirm-tool" ? h(React.Fragment, null,
             h("input", { type: "text", "aria-label": t("cammut.tools.typename"), "data-cammut-confirm-tool": "true", placeholder: t("cammut.tools.typename"), value: typed, onChange: (e) => setTyped(e.target.value), style: { ...camInput, flex: "1 1 160px" } }),
             h("button", { type: "button", "data-cammut-confirm": "true", disabled: typed !== tool, onClick: () => go(tool), style: camBtn(false) }, t("cammut.tools.confirm"))) : null),
-        run && run.error ? h("p", { role: "status", style: { margin: 0, fontSize: 12, opacity: 0.85 } }, camClamp(run.error)) : null,
+        run && run.error ? h("p", { role: "status", style: { margin: 0, fontSize: 12, opacity: 0.85 } }, h(WrapText, { text: run.error })) : null,
         run && run.ok && run.data !== undefined ? h("details", { open: true, "data-cammut-result": "true" }, h("summary", { style: { cursor: "pointer", fontSize: 12, fontWeight: 600 } }, t("cammut.tools.result")), h("pre", { style: { fontSize: 12 } }, JSON.stringify(run.data, null, 2).slice(0, 4000))) : null,
         st.described ? h("details", { "data-cammut-described": "true" }, h("summary", { style: { cursor: "pointer", fontSize: 12, fontWeight: 600 } }, t("cammut.tools.details")), h("pre", { style: { fontSize: 12 } }, JSON.stringify(st.described, null, 2).slice(0, 4000))) : null) : null);
   }
@@ -1332,17 +1463,19 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         h("code", { "data-cammut-readonly": "true", style: tagStyle }, t("cammut.observer.readonly")),
         h(CamHint, { label: "About the observer", text: t("cammut.hint.observer") })),
       h("form", { onSubmit: (e) => { e?.preventDefault?.(); }, style: camRow },
-        h("select", { "aria-label": t("cammut.observer.source"), "data-cammut-source": "true", value: source, onChange: (e) => setSource(e.target.value), style: { ...camInput, width: "auto" } },
-          h("option", { value: "cammut" }, t("cammut.observer.cammut")), h("option", { value: "builtin" }, t("cammut.observer.builtin"))),
-        h("select", { "aria-label": t("cammut.observer.view"), "data-cammut-view": "true", value: view, onChange: (e) => setView(e.target.value), style: { ...camInput, width: "auto" } },
-          CAM_VIEWS.map((v) => h("option", { key: v, value: v }, v))),
+        h("label", { style: { display: "grid", gap: 3, fontSize: 12, color: "var(--ak-label-2)" } }, t("cammut.observer.source.label"),
+          h("select", { "aria-label": t("cammut.observer.source"), "data-cammut-source": "true", value: source, onChange: (e) => setSource(e.target.value), style: { ...camInput, width: "auto" } },
+            h("option", { value: "cammut" }, t("cammut.observer.cammut")), h("option", { value: "builtin" }, t("cammut.observer.builtin")))),
+        h("label", { style: { display: "grid", gap: 3, fontSize: 12, color: "var(--ak-label-2)" } }, t("cammut.observer.view.label"),
+          h("select", { "aria-label": t("cammut.observer.view"), "data-cammut-view": "true", value: view, onChange: (e) => setView(e.target.value), style: { ...camInput, width: "auto" } },
+            CAM_VIEWS.map((v) => h("option", { key: v, value: v }, t(`cammut.observer.view.${v}`) || v)))),
         h("input", { type: "text", "aria-label": t("cammut.observer.query"), "data-cammut-observe-q": "true", placeholder: t("cammut.observer.query"), value: q, onChange: (e) => setQ(e.target.value), style: { ...camInput, flex: 1, minWidth: 140 } }),
         h("button", { type: "submit", "data-cammut-show": "true", onClick: () => onAction && onAction({ kind: "observe", source, view, q: q.trim() }), style: camBtn(true) }, t("cammut.observer.show"))),
-      observer && observer.ok === false ? h("p", { role: "status", style: { margin: 0, fontSize: 12, opacity: 0.85 } }, camClamp(observer.error)) : null,
+      observer && observer.ok === false ? h("p", { role: "status", style: { margin: 0, fontSize: 12, opacity: 0.85 } }, h(WrapText, { text: observer.error || "Observer failed." })) : null,
       list ? (list.length === 0 ? h("p", { style: { margin: 0, fontSize: 12, ...muted } }, t("cammut.observer.empty"))
         : h("ul", { "data-cammut-items": "true", style: { margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 6 } },
           list.slice(0, 50).map((it, i) => h("li", { key: it.id || it.tag || i, style: { paddingTop: 6, borderTop: HAIRLINE, display: "grid", gap: 4 } },
-            h("span", { style: { fontSize: 12 } }, camClamp(it.text || it.name || it.tag || it.summary || it.id || JSON.stringify(it))),
+            h(WrapText, { text: camClamp(it.text || it.name || it.tag || it.summary || it.id || JSON.stringify(it)), style: { fontSize: 12 } }),
             Array.isArray(it.tags) && it.tags.length ? h("span", { style: camRow }, it.tags.slice(0, 6).map((tg) => h("code", { key: tg, style: tagStyle }, tg))) : null))))
         : data ? h("pre", { style: { fontSize: 12 } }, JSON.stringify(data, null, 2).slice(0, 4000)) : null);
   }
@@ -1350,6 +1483,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   function CamParts({ info, onAction, t }) {
     return h("div", { style: { display: "grid", gap: 8 } },
       h("div", { style: camRow }, h(CamHint, { label: "About parts", text: t("cammut.hint.parts") })),
+      (info.components || []).length === 0 ? h("p", { style: { margin: 0, fontSize: 12, ...muted } }, t("cammut.parts.empty")) : null,
       h("ul", { style: { margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 8 } },
         (info.components || []).map((c) => h("li", { key: c.name, style: { paddingTop: 8, borderTop: HAIRLINE, display: "grid", gap: 4 } },
           h("div", { style: { ...camRow, justifyContent: "space-between" } },
@@ -1360,9 +1494,10 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           c.error ? h("p", { style: { margin: 0, fontSize: 12, ...muted } }, camClamp(c.error)) : null))));
   }
 
-  function CammutView({ info, error = "", busy = false, tab = "servers", onTab, observer = null, tools = null, onAction, t }) {
+  function CammutView({ info, error = "", busy = false, tab = "servers", onTab, observer = null, tools = null, onAction, onReload = null, t }) {
     const status = error || (info ? (info.gateway.reachable ? t("cammut.gateway.on", { host: info.gateway.host }) : t("cammut.gateway.off", { host: info.gateway.host })) : t("cammut.loading"));
     const why = info && !info.canManage ? info.manageReason : "";
+    const help = { servers: "cammut.hint.servers", tools: "cammut.hint.tools", observer: "cammut.hint.observer", parts: "cammut.hint.parts" }[tab];
     return h("section", { className: "arc-cam", "aria-label": t("connector.cammut"), "data-connector-view": "Cammut", style: { display: "grid", gap: 14, fontFamily: TEXT_FONT, fontSize: 13, lineHeight: 1.5, color: INK } },
       h("style", null, CAM_CSS),
       h("div", { "data-cammut-head": "true", style: { display: "flex", gap: 12, alignItems: "center" } },
@@ -1370,11 +1505,15 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         h("div", { style: { display: "grid", gap: 2, minWidth: 0, flex: 1 } },
           h("div", { style: { ...camRow, justifyContent: "space-between" } },
             h("h3", { style: { fontSize: 19, lineHeight: 1.25, fontWeight: 600, letterSpacing: "-0.02em", margin: 0 } }, t("connector.cammut")),
-            h(CamHint, { label: "About Cammut servers", text: t("cammut.hint.servers") })),
-          h("p", { role: "status", "data-cammut-status": "true", title: status, style: { margin: 0, fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, camClamp(status)))),
+            h("span", { style: camRow },
+              onReload ? h("button", { type: "button", "data-cammut-reload-all": "true", onClick: onReload, style: camBtn(false) }, t("cammut.reload")) : null,
+              h(CamHint, { label: "About Cammut servers", text: t("cammut.hint.servers") }))),
+          h("p", { role: "status", "data-cammut-status": "true", title: status, style: { margin: 0, fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, camClamp(status)))), 
       why ? h("p", { "data-cammut-why": "true", style: { margin: 0, fontSize: 12, ...muted } }, camClamp(why)) : null,
+      error ? h("p", { role: "alert", "data-cammut-error": "true", style: { margin: 0, fontSize: 12, color: "var(--dsw-alias-state-error-primary, currentColor)" } }, h(WrapText, { text: error })) : null,
       info ? h("div", { role: "tablist", "aria-label": t("connector.cammut"), style: { ...camRow, paddingBottom: 8, borderBottom: HAIRLINE } },
         CAM_TABS.map((k) => h("button", { key: k, type: "button", role: "tab", "aria-selected": tab === k, "data-cammut-tab": k, onClick: () => onTab && onTab(k), style: camTab(tab === k) }, t(`cammut.tab.${k}`)))) : null,
+      help ? h("div", { "data-cammut-help": tab }, h(WrapText, { text: t(help), style: { fontSize: 12, lineHeight: "18px", color: "var(--ak-label-2)" } })) : null,
       info && tab === "servers" ? h(CamServers, { info, busy, onAction, t }) : null,
       info && tab === "tools" ? h(CamTools, { tools, onAction, t }) : null,
       info && tab === "observer" ? h(CamObserver, { observer, onAction, t }) : null,
@@ -1410,7 +1549,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       setBusy(false);
     };
     React.useEffect(() => { load(); }, []);
-    return h(CammutView, { info, error, busy, tab, onTab: setTab, observer, tools, onAction: act, t });
+    return h(CammutView, { info, error, busy, tab, onTab: setTab, observer, tools, onAction: act, onReload: load, t });
   }
 
   function ResearchWorkspace({
@@ -2204,8 +2343,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       const map = memoryMap(data, cam, t);
       const open = map.parts.find((p) => p.id === sel) || map.parts.find((p) => p.id === "gateway");
       const said = camError || (cam && cam.canManage === false ? cam.manageReason : "");
-      body = h(React.Fragment, null,
-        said ? h("p", { role: "alert", className: "ak-alert" }, oneLine(said)) : null,
+      const mapTree = h("div", { className: "ak-map-scroll" },
         h("div", { className: "ak-map", role: "group", "aria-label": t("mem.map.label") },
           h("svg", { className: "ak-wires", "aria-hidden": true, width: 475, height: map.height, viewBox: `0 0 475 ${map.height}` },
             map.wires.map((w) => h("path", { key: w.id, "data-wire": w.id, d: w.d }))),
@@ -2214,7 +2352,10 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
             h("div", { className: "cells" }, row.parts.map((p) => h("button", {
               key: p.id, type: "button", className: "ak-node", "data-node": p.id, "aria-pressed": open.id === p.id, title: p.name,
               "aria-label": p.state ? `${p.name}, ${p.state[0]}` : p.name, style: { gridColumn: `${p.col * 3 + 1} / span 3` }, onClick: () => setSel(p.id),
-            }, h(Ic, { n: p.icon }), h("span", { className: "nm" }, p.name), p.state ? h("span", { className: `ak-dot ${p.state[1]}`.trim(), "aria-hidden": true }) : null)))))),
+            }, h(Ic, { n: p.icon }), h("span", { className: "nm" }, p.name), p.state ? h("span", { className: `ak-dot ${p.state[1]}`.trim(), "aria-hidden": true }) : null)))))));
+      body = h(React.Fragment, null,
+        said ? h("p", { role: "alert", className: "ak-alert" }, oneLine(said)) : null,
+        mapTree,
         h("div", { className: "ak-rows", "data-detail": open.id },
           h(KRow, { kind: "node", id: open.id, name: h(React.Fragment, null, h(Ic, { n: open.icon }), open.name), sub: open.about,
             end: h(React.Fragment, null,
@@ -2301,20 +2442,30 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   // ---- Settings, Add-ons (S065): the installed add-ons, each with its own icon. The app cannot switch an add-on, so the
   // page is a list without a control.
   const ADDON_ICON = { "arc-core": "cube", "arc-hoh": "trace", "arc-theme": "theme", "arc-mermaid": "flow", "arc-mode": "sliders", "arc-molecullage": "figure", "arc-vertex": "chip", "arc-web-crawler": "globe", "arc-auto-review": "shield", "arc-better-sidebar": "sidebar", "arc-chat-import": "download", "arc-client-auto-continue": "forward", "arc-context": "layers", "arc-vision-router": "eye", "arc-harness-remote": "remote" };
+  const NEW_CAPABILITIES = ["archer", "donut", "research", "a2api", "redroom", "arxloit", "workflow"];
   function AddonsPage({ data, failed = false, onRefresh, t }) {
     const frame = (...kids) => h("div", { "data-arc-settings": "add-ons", "data-arc-kit": "true", "data-arc-plugin-pane": "true" }, h("style", null, KIT_CSS), ...kids);
-    const title = h("div", { className: "ak-title" }, h("h1", null, t("settings.nav.addons")), h("p", null, t("addons.sub")), h("div", { className: "acts" }));
+    const title = h("div", { className: "ak-title" }, h("h1", null, t("settings.nav.addons")), h("p", null, t("addons.sub")),
+      h("div", { className: "acts" }, onRefresh ? h(KBtn, { look: "outline", small: true, icon: "update", label: t("addons.refresh"), onClick: onRefresh }) : null));
     if (!data) {
       return frame(title, failed
         ? h(React.Fragment, null, h("p", { role: "alert", className: "ak-alert" }, t("state.error")), h(KBtn, { look: "outline", small: true, label: t("action.retry"), onClick: onRefresh }))
         : h("p", { role: "status", className: "ak-empty" }, t("addons.loading")));
     }
     const items = (((data.addons || {}).items) || []).filter((a) => a && typeof a.id === "string");
-    return frame(title, items.length === 0 ? h("p", { className: "ak-empty" }, t("empty.addons"))
+    const capabilityRows = h("div", { "data-addon-capabilities": "true" },
+      h("div", { className: "ak-group" }, t("addons.capabilities")),
+      h("div", { className: "ak-rows" }, NEW_CAPABILITIES.map((id) => h("div", { key: id, className: "ak-row", "data-capability": id },
+        h("div", { className: "text" }, h("div", { className: "name" }, h(Ic, { n: id === "workflow" ? "sliders" : id === "arxloit" || id === "redroom" ? "shield" : id === "a2api" ? "chip" : id === "research" ? "globe" : id === "donut" ? "app" : "cube" }), t(`cap.${id}`),
+          h("span", { className: "ak-tag" }, t("addons.builtin"))),
+          h(WrapText, { text: t(`cap.${id}.desc`), style: { marginTop: 2, fontSize: 12, lineHeight: "18px", color: "var(--ak-label-3)" } }))))));
+    const pluginRows = items.length === 0 ? h("p", { className: "ak-empty" }, t("empty.addons"))
       : h("div", { className: "ak-rows" }, items.map((a) => h(KRow, {
           key: a.id, kind: "addon", id: a.id, name: h(React.Fragment, null, h(Ic, { n: Object.prototype.hasOwnProperty.call(ADDON_ICON, a.id) ? ADDON_ICON[a.id] : "blocks" }), oneLine(a.id, 60)),
-          tail: a.version ? h("span", { className: "ak-status mono" }, oneLine(a.version, 24)) : null, sub: a.description ? oneLine(a.description, 90) : "",
-        }))));
+          tail: a.version ? h("span", { className: "ak-status mono" }, oneLine(a.version, 24)) : null,
+          sub: a.description ? h(WrapText, { text: a.description, style: { fontSize: 12, lineHeight: "18px" } }) : "",
+        })));
+    return frame(title, capabilityRows, pluginRows);
   }
 
   // the servers behind the gateway, read through the Cammut route; the read changes nothing

@@ -4,6 +4,27 @@ All notable changes to Arc Harness are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.8.0-alpha.1] - 2026-12-16
+
+### Added
+
+- **Archer native computer-use utility (`native/archer`)**: Windows capture protection, pointer and Unicode input, clipboard, GDI screen capture, default-deny capture policy, Deixis-0.8B grounding prompt/parser/client, and a local JSON-RPC command server.
+- **Embedded Arc Donut browser (`native/arc-donut`)**: AGPL-3.0 Donut fork with local automation entitlement override and loopback API for profiles, `open-url`, and `storage-state`.
+- **Automated research (`plugins/arc-web-crawler`)**: concurrent search/fetch hook (`arc.research.v1`), persistent research scheduler, and queue worker with bounded retries.
+- **RedRoom-scoped security tool records (`plugins/arc-arxloit`)**: thirteen tools moved into ArXloit data with non-empty verified archives, including a refreshed Exploitarium archive. `arxloit_security_tools` exposes the manifest.
+- **Workflow slash commands (`plugins/arc-core`)**: `/workflow` plus shortcuts for persistent mode, swarm with pre-QA, plan/free execution, DefSec, OffSec, and science scope, with atomic conflict errors.
+
+### Fixed
+
+- **UI rendering**: release highlights render as safe Markdown instead of raw text; Memory map scrolls and shows full descriptions; Add-ons lists 0.8.0 capabilities and full descriptions; Cammut has visible labels, helper text, full tool descriptions, and readable observer views.
+- **Advanced settings**: removed the Open Benchmark results section entirely.
+- **Queue delivery**: steering on an idle turn falls back to a follow-up, and pending next-step messages are claimed when next-turn is empty.
+- **A2API**: local account and refresh helpers; session refresh through the embedded Donut profile.
+
+### Changed
+
+- Version is now `0.8.0-alpha.1`; all 0.8.0 features are alpha-channel.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added

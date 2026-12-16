@@ -9,7 +9,7 @@ import path from 'node:path';
 import { check as proseGateCheck, repair as proseGateRepair, verifyRewrite as proseGateVerify } from './prose-gate.js';
 
 export const name = 'arc-core';
-export const version = '0.7.0';
+export const version = '0.8.0-alpha.1';
 export const inject = ['tools'];
 
 export const DEFAULT_SHELF = Object.freeze([
@@ -541,6 +541,7 @@ import { cammutCall, createResearchSessionStore, registerConsoleRoutes } from '.
 import { createUpdater } from './updater.js';
 import { createComponentHost, serveCammutRoute } from './components.js';
 import { createMemoryPolicyStore, createEmbeddedMemoryServer } from './memory-policy.js';
+import { activeWorkflowPrompt, defaultWorkflowStateFile, registerWorkflowCommands } from './workflow.js';
 
 function jsonRender(_args, value) {
   return [{ type: 'text', text: JSON.stringify(value === undefined ? null : value, null, 2) }];
@@ -731,6 +732,16 @@ export function apply(ctx, opts = {}) {
   }
   if (ctx && typeof ctx.inject === 'function') {
     registerConsoleRoutes(ctx, consoleStore, { updater, cammut: (req) => serveCammutRoute(req, components) });
+    const workflowStateFile = opts.workflowStateFile || defaultWorkflowStateFile();
+    ctx.inject(['systemPrompt'], (c) => {
+      if (!c?.systemPrompt || typeof c.systemPrompt.variable !== 'function' || typeof c.systemPrompt.section !== 'function') return;
+      c.systemPrompt.variable('arc_workflow_rules', () => activeWorkflowPrompt(workflowStateFile));
+      c.systemPrompt.section({ name: 'arc-workflow:policy', order: 9450, text: '{{arc_workflow_rules}}' });
+    });
+    ctx.inject(['commands'], (c) => {
+      const service = c?.commands || c?.get?.('commands');
+      if (service) registerWorkflowCommands(service, { stateFile: workflowStateFile });
+    });
   }
   return server;
 }

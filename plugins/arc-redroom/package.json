@@ -1,6 +1,6 @@
 {
   "name": "arc-redroom",
-  "version": "0.7.0",
+  "version": "0.8.0-alpha.1",
   "description": "Local guardrail door for Arc Harness: domain/risk classifier, R007 hash/key shield, 1M-context quota router, and refusal ladder on 127.0.0.1:7425.",
   "icon": "icon.svg",
   "type": "module",

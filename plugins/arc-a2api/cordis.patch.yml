@@ -1,0 +1,8 @@
+# arc-a2api bundle patch: starts the local A2API Gemini App bridge on 127.0.0.1:3065.
+- insert:
+    - id: arc-a2api
+      name: arc-a2api
+      config:
+        port: 3065
+        host: 127.0.0.1
+        autoStart: true

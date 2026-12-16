@@ -19,16 +19,6 @@ window.__ModuleLoader__.load({ id: 'arc-mode', factory: (require) => {
     'scope.fixed': 'Runs in Claude Code and is not changed here',
     missing: 'Missing',
     'hooks.unread': 'Could not read the hook list.',
-    'effect.title': 'Open benchmark results',
-    'effect.none': 'Not measured',
-    'private.title': 'Private results',
-    'private.label': 'These are not open benchmarks, and the work differs per model, so the rows rank nothing.',
-    'col.benchmark': 'Benchmark',
-    'col.model': 'Model',
-    'col.date': 'Date',
-    'col.sample': 'Sample',
-    'col.result': 'Result',
-    dropped: '{n} rows left out because a field is missing.',
     'rules.missing': 'The rules file is missing, so the switch adds nothing.',
     loading: 'Loading…',
     'error.load': 'Could not read the mode state.',
@@ -73,28 +63,6 @@ window.__ModuleLoader__.load({ id: 'arc-mode', factory: (require) => {
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', maxHeight: 220, overflowY: 'auto' } }, inv.skills.map((s) => h(Code, { key: s }, s))))));
   }
 
-  function Table({ rows, t }) {
-    const th = (key) => h('th', { key, scope: 'col', style: { ...muted, fontWeight: 400, textAlign: 'left', padding: '4px 12px 4px 0', whiteSpace: 'nowrap' } }, t('col.' + key));
-    const td = (key, child) => h('td', { key, style: { padding: '4px 12px 4px 0', verticalAlign: 'top', borderTop: line } }, child);
-    return h('div', { style: { overflowX: 'auto' } }, h('table', { style: { borderCollapse: 'collapse', width: '100%', fontSize: 13, fontVariantNumeric: 'tabular-nums' } },
-      h('thead', null, h('tr', null, ['benchmark', 'model', 'date', 'sample', 'result'].map(th))),
-      h('tbody', null, rows.map((r, i) => h('tr', { key: i }, td('b', r.benchmark), td('m', h(Code, null, r.model)), td('d', r.date), td('s', `${r.n} ${r.unit}`), td('r', r.value))))));
-  }
-
-  function Effect({ data, t }) {
-    return h(React.Fragment, null,
-      h('section', { 'aria-label': t('effect.title'), style: { display: 'grid', gap: 10 } },
-        h(Head, null, t('effect.title')),
-        data.open.map((b) => h('div', { key: b.name, style: { paddingTop: 8, borderTop: line } },
-          h('div', { style: { display: 'flex', gap: 8, justifyContent: 'space-between' } }, h('a', { href: b.url, title: b.why, target: '_blank', rel: 'noreferrer', style: { color: 'inherit', fontWeight: 600 } }, b.name), b.rows.length ? null : h('span', { style: muted }, t('effect.none'))),
-          b.rows.length ? h(Table, { rows: b.rows, t }) : null))),
-      h('section', { 'aria-label': t('private.title'), style: { display: 'grid', gap: 6 } },
-        h(Head, null, t('private.title')),
-        h(Note, null, t('private.label')),
-        data.private.rows.length ? h(Table, { rows: data.private.rows, t }) : h('span', { style: muted }, t('effect.none')),
-        data.dropped ? h(Note, null, t('dropped', { n: data.dropped })) : null));
-  }
-
   /** The page. Pure: every value arrives in props. */
   function View({ data, error, busy, onToggle, t }) {
     return h('div', { style: { display: 'grid', gap: 20, maxWidth: 720, fontSize: 13, lineHeight: 1.45 } },
@@ -104,8 +72,7 @@ window.__ModuleLoader__.load({ id: 'arc-mode', factory: (require) => {
       !data && !error ? h('p', { style: { ...muted, margin: 0 } }, t('loading')) : null,
       error ? h('p', { role: 'alert', style: { margin: 0, fontWeight: 600 } }, t(error)) : null,
       data && data.on && !data.inventory.rules.installed ? h('p', { role: 'alert', style: { margin: 0, fontWeight: 600 } }, t('rules.missing')) : null,
-      data ? h(Contents, { inv: data.inventory, t }) : null,
-      data ? h(Effect, { data: data.effect, t }) : null);
+      data ? h(Contents, { inv: data.inventory, t }) : null);
   }
 
   function makeSection(t) {

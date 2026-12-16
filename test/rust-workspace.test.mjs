@@ -27,7 +27,8 @@ test('Compiled arc CLI reports version, zero-DSH, 5 targets, and passes selftest
   assert.equal(ver.status, 0, ver.stderr);
   const verJson = JSON.parse(ver.stdout.trim());
   assert.equal(verJson.name, 'arc');
-  assert.equal(verJson.version, '0.7.0');
+  const expectedVersion = fs.readFileSync(path.join(repoRoot, 'VERSION'), 'utf8').trim();
+  assert.equal(verJson.version, expectedVersion);
   assert.equal(verJson.dsh_dependency, false);
 
   const tgts = runToTempFile(bin, ['targets'], repoRoot);

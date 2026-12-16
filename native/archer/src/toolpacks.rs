@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-pub const SECURITY_TOOLS_JSON: &str = include_str!("../toolpacks/security-tools.json");
+pub const SECURITY_TOOLS_JSON: &str = include_str!("../../../plugins/arc-arxloit/data/security-tools/security-tools.json");
 
 pub fn manifest() -> Result<Value, String> {
     serde_json::from_str(SECURITY_TOOLS_JSON).map_err(|e| format!("invalid security-tools manifest: {e}"))
@@ -55,19 +55,18 @@ mod tests {
     }
 
     #[test]
-    fn archive_files_are_present_and_non_empty_except_marked_invalid() {
+    fn archive_files_are_present_and_non_empty() {
         for tool in tools().unwrap() {
             let archive = tool["archive"].as_str().unwrap();
             let rel = archive.trim_start_matches("archives/");
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("toolpacks").join("archives").join(rel);
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins/arc-arxloit/data/security-tools/archives")
+                .join(rel);
             assert!(path.exists(), "missing archive for {}", tool["id"]);
             let len = std::fs::metadata(&path).unwrap().len();
-            if tool["status"] == "ready" {
-                assert!(len > 0, "empty archive for {}", tool["id"]);
-            } else {
-                assert_eq!(tool["status"], "invalid-archive");
-                assert_eq!(len, 0);
-            }
+            assert_eq!(tool["status"], "ready");
+            assert!(len > 0, "empty archive for {}", tool["id"]);
+            assert_eq!(tool["scope"], "redroom");
         }
     }
 }

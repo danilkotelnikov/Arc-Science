@@ -780,6 +780,29 @@ Use this image in Markdown:
   report.push('intro animation: GSAP-style choreographed AS cube and kinetic type intro (7.4s default, skippable via Skip intro or Esc/Space/Enter); window shows immediately on launch');
 }
 
+// ---- patch 15e: queue delivery. A steer that races the end of a turn lands in next-step; an idle agent
+// must claim it instead of waking an empty next-turn. A steer submitted after the turn is already idle is a follow-up.
+{
+  const p = DS + 'dsh-agent-loop/lib/index.js';
+  let s = text(p);
+  s = replaceOnce(s, '\tsteer(input) {\n\t\tthis.send(input, "next-step", true);\n\t}',
+    '\tsteer(input) {\n\t\tif (this.status !== "running") { this.followup(input); return; }\n\t\tthis.send(input, "next-step", true);\n\t}',
+    'agent loop steer idle fallback');
+  s = replaceOnce(s, '\t\tlet target = "next-turn";\n',
+    '\t\tlet target = this.inbox.nextTurn.length === 0 && this.inbox.nextStep.length > 0 ? "next-step" : "next-turn";\n',
+    'agent loop initial pending target');
+  mustParse(s, p);
+  put(p, s);
+  const sp = DS + 'dsh-api-session-controller/lib/index.js';
+  let ss = text(sp);
+  ss = replaceOnce(ss, '\t\t\t\t\tif (request.mode === "steer") agent.steer(message);\n\t\t\t\t\telse agent.followup(message);',
+    '\t\t\t\t\tif (request.mode === "steer" && agent.status === "running") agent.steer(message);\n\t\t\t\t\telse agent.followup(message);',
+    'session prompt steer idle fallback');
+  mustParse(ss, sp);
+  put(sp, ss);
+  report.push('queue delivery: steer on idle becomes follow-up; pending next-step items are claimed when next-turn is empty');
+}
+
 // ---- patch 15d: single-dollar math must not swallow currency text
 // "$1,000** (up to $" and "$200 ... for $" used to become inline math, so a table showed "**" and lost "$".
 // It runs before the clean-room pass, which hashes every changed file for the runtime manifest.

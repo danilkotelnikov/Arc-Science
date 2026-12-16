@@ -8,4 +8,4 @@ pub mod toolpacks;
 pub mod vision;
 pub mod vision_client;
 
-pub const VERSION: &str = "0.7.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

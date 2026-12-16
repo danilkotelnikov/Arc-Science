@@ -507,7 +507,7 @@ test('Add-ons: one row for each installed add-on with its own icon, its version 
   assert.deepEqual(rows.map((r) => r.props['data-id']), ['arc-core', 'arc-theme', 'some-other']);
   assert.deepEqual(rows.map(nameOf), ['arc-core 0.6.2', 'arc-theme', 'some-other 1.0.0']);
   assert.deepEqual(rows.map((r) => all(r, (n) => n.props?.['data-ic'])[0].props['data-ic']), ['cube', 'theme', 'blocks']);
-  assert.ok(subOf(rows[0]).length <= 90 && subOf(rows[0]).startsWith('Shared console for research sessions'));
+  assert.equal(subOf(rows[0]), LONG_LINE, 'the full add-on description is shown');
   assert.equal(all(rows[1], (n) => has(n, 'sub')).length, 0, 'an add-on without a line shows none');
   assert.equal(all(tree, (n) => n.type === 'button' || n.type === 'input' || n.props?.role === 'switch').length, 0, 'the app cannot switch an add-on, so the page has no control');
   const none = mount((m) => m.kit.AddonsPage, { data: tmpStore(t0).snapshot() }).render();

@@ -9,7 +9,7 @@ import { detectRefusal, decide } from './refusal.mjs';
 import { parseUsage, guardState, pickFamily } from './quota.mjs';
 
 export const name = 'arc-redroom';
-export const version = '0.7.0';
+export const version = '0.8.0-alpha.1';
 
 export {
   classify,

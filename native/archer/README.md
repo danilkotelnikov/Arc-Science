@@ -9,7 +9,7 @@ Native Arc Harness computer-use utility, inspired by the behavior of OpenAI Skyd
 - `vision_client`: local OpenAI-compatible vision endpoint client (defaults to `http://127.0.0.1:8081/v1/chat/completions`, override with `ARCHER_VISION_URL` and `ARCHER_VISION_MODEL`); builds BMP/PNG/JPEG data-URL requests and validates strict JSON grounding answers.
 - `browser`: loopback client for the embedded Arc Donut fork REST API (`127.0.0.1:10108`) with profile listing and profile run.
 - `research`: Arc Crawler hook helpers with URL normalization, private-host rejection, deduplication, query expansion, and crawl payload shaping.
-- `toolpacks`: manifest of 13 embedded security tools with archive paths and tests.
+- `toolpacks`: reads the ArXloit-owned RedRoom-scoped security tool manifest with archive presence checks.
 - `server`: JSON-RPC-like local command dispatcher used by UI and IPC adapters.
 - `desktop`: Windows screen geometry, foreground-window query, capture exclusion (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`), pointer move/click, Unicode text input, Unicode clipboard read/write, and GDI screen capture to BMP; available as `desktop.*` server commands, with capture denied on sensitive foreground windows.
 - `vision.locate`: guarded screen capture followed by grounded target selection through the configured local vision endpoint; returns strict coordinates, confidence, and bounds.
@@ -42,7 +42,7 @@ node plugins/arc-web-crawler/lib/archer-research-runner.mjs --watch
 
 ## Limits
 
-- Desktop OS adapters, shared-memory capture, and the full Archer panel live in the next Archer slice.
-- The `exploitarium-main.zip` source archive was zero bytes; it is listed in the toolpack as `invalid-archive` until re-downloaded.
+- Shared-memory capture and the full Archer panel live in a later Archer slice.
+- The thirteen security tool archives live in `plugins/arc-arxloit/data/security-tools/archives` under RedRoom scope; Exploitarium was replaced with a verified archive.
 - The Arc Donut fork is a submodule at `native/arc-donut`. Its AGPL-3.0 boundary and Wayfern/distribution terms must be preserved.
 - Vision inference is represented by the registry and validation layer here; model weights and llama.cpp runtime wiring follow in the next slice.

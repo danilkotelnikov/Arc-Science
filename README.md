@@ -10,7 +10,7 @@
 <p align="center">We build AI-driven computational biology and chemistry around advanced harness-gated approach where the environment make our results humanely acceptable, verifiable and reliable.</p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.6.1"><img alt="Release 0.6.1" src="https://img.shields.io/badge/release-0.7.0-54453c?style=flat-square"></a>
+  <a href="../../releases/tag/v0.6.1"><img alt="Release 0.6.1" src="https://img.shields.io/badge/release-0.8.0-alpha.1-54453c?style=flat-square"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="Checks" src="https://img.shields.io/badge/checks-Node%2024%20%2B%20Rust%20%2B%20Go-54453c?style=flat-square"></a>
   <a href="#plugins"><img alt="Plugins: 7" src="https://img.shields.io/badge/plugins-7%20built--in-54453c?style=flat-square"></a>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-54453c?style=flat-square"></a>
@@ -38,7 +38,7 @@
 
 Arc Harness checks scientific claims one at a time, and the model that built a claim never signs it. Models read and edit workspace files, run shell commands under explicit permission modes, retrieve web documents, and query shared memory, while every non-trivial change passes through an independent verification gate run by a separate model family or deterministic validator.
 
-This repository ships the **Arc Harness 0.6.1** build kit. It contains seven built-in plugins, the unified C2 console, the 1M Library memory index, and the tiered web crawler. It also includes the native Go loopback gateway, six zero-dependency Rust validators, headless benchmark runners, and Windows release packaging tools. Every package, plugin, binary, Electron archive, and release bundle shares one canonical version in [`VERSION`](VERSION), enforced in CI by [`scripts/version-sync.mjs`](scripts/version-sync.mjs).
+This repository ships the **Arc Harness 0.8.0-alpha.1** build kit. It contains ten built-in plugins, the unified C2 console, the 1M Library memory index, the tiered web crawler, Arc Donut and Archer native crates, and the A2API gateway. It also includes the native Go loopback gateway, Rust validators, headless research runners, and Windows release packaging tools. Every package, plugin, binary, Electron archive, and release bundle shares one canonical version in [`VERSION`](VERSION), enforced in CI by [`scripts/version-sync.mjs`](scripts/version-sync.mjs).
 
 <table>
   <tr>
@@ -118,13 +118,16 @@ Every built-in plugin ships at unified Arc Harness version **`0.6.1`**:
 
 | Plugin | Version | Role |
 |---|---|---|
-| [`plugins/arc-hoh`](plugins/arc-hoh/README.md) | `0.6.1` | Propose, freeze, and accept gate, held-out replay gate, hypothesis tree, claim graph, Dawid-Skene reliability, branch budgets, Intuition Router, and interactive Trace tab. |
-| [`plugins/arc-core`](plugins/arc-core/README.md) | `0.6.1` | C2 unified console, write-once SHA-256 1M Library index, seven MCP tools, 30-day consent dialog, Shelf search, Workshop toolpacks, and TOFU SSH memory deployment. |
-| [`plugins/arc-web-crawler`](plugins/arc-web-crawler/README.md) | `0.6.1` | Open-source keyless web search, 3-tier stealth TLS/Patchright fetcher, Cloudflare Turnstile and CAPTCHA verifier, PDF/Markdown analyzer, and bounded same-origin crawler. |
-| [`plugins/arc-molecullage`](plugins/arc-molecullage/README.md) | `0.6.1` | Interactive Molecullage studio with 231-source atlas filtering, pinned sources, five-gate figure check runner, and 3D structure/Blender pipeline controls. |
-| [`plugins/arc-mermaid`](plugins/arc-mermaid/README.md) | `0.6.1` | Deterministic Mermaid SVG/PNG renderer in chat code blocks gated by Molecullage layout, contrast, and colour-vision checks. |
-| [`plugins/arc-theme`](plugins/arc-theme/README.md) | `0.6.1` | Paper (`#faf9f6`), Dark (`#171614`), Black and white, and Radium themes, Geist fonts, 24 px menu blur, Settings copy map, and skippable 7.4 s intro. |
-| [`plugins/arc-mode`](plugins/arc-mode/README.md) | `0.6.1` | Advanced settings page with Arc Harness mode toggle, live rules/hooks/skills inventory, and measured benchmark tables. |
+| [`plugins/arc-hoh`](plugins/arc-hoh/README.md) | `0.8.0-alpha.1` | Propose, freeze, and accept gate, held-out replay gate, hypothesis tree, claim graph, Dawid-Skene reliability, branch budgets, Intuition Router, and interactive Trace tab. |
+| [`plugins/arc-core`](plugins/arc-core/README.md) | `0.8.0-alpha.1` | C2 unified console, Memory/Add-ons/Cammut UI, write-once SHA-256 1M Library index, seven MCP tools, 30-day consent dialog, Shelf search, Workshop toolpacks, TOFU SSH memory deployment, and workflow slash commands. |
+| [`plugins/arc-a2api`](plugins/arc-a2api/README.md) | `0.8.0-alpha.1` | Local A2API Gemini App quota bridge with multi-account store, cookie import, OpenAI-compatible gateway, and Carbon/Neon/Hydrogen model routes. |
+| [`plugins/arc-web-crawler`](plugins/arc-web-crawler/README.md) | `0.8.0-alpha.1` | Open-source keyless web search, tiered stealth TLS/Patchright fetcher, CAPTCHA verifier, PDF/Markdown analyzer, bounded crawler, and Archer research hook/worker. |
+| [`plugins/arc-arxloit`](plugins/arc-arxloit/README.md) | `0.8.0-alpha.1` | Defensive lookup and redaction core, R007 scrubbing, strict PAN/phone masking, IOC extraction, and thirteen RedRoom-scoped security tool records with embedded archives. |
+| [`plugins/arc-redroom`](plugins/arc-redroom/README.md) | `0.8.0-alpha.1` | Local guardrail door with domain/risk classification, secret shielding, quota routing, and refusal ladder continuation on a loopback port. |
+| [`plugins/arc-molecullage`](plugins/arc-molecullage/README.md) | `0.8.0-alpha.1` | Interactive Molecullage studio with 231-source atlas filtering, pinned sources, five-gate figure check runner, and 3D structure/Blender pipeline controls. |
+| [`plugins/arc-mermaid`](plugins/arc-mermaid/README.md) | `0.8.0-alpha.1` | Deterministic Mermaid SVG/PNG renderer in chat code blocks gated by Molecullage layout, contrast, and colour-vision checks. |
+| [`plugins/arc-theme`](plugins/arc-theme/README.md) | `0.8.0-alpha.1` | Paper, Dark, Black and white, and Radium themes, Geist fonts, menu blur, Settings copy map, and skippable intro. |
+| [`plugins/arc-mode`](plugins/arc-mode/README.md) | `0.8.0-alpha.1` | Advanced settings page with Arc Harness mode toggle and live rules/hooks/skills inventory. |
 
 ## Quick start
 

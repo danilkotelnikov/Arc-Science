@@ -240,7 +240,7 @@ mod tests {
         assert!(status_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(status_resp.contains("\"ok\":true"));
         assert!(status_resp.contains("\"name\":\"arc-ui\""));
-        assert!(status_resp.contains("\"version\":\"0.7.0\""));
+        assert!(status_resp.contains(&format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"))));
         assert!(status_resp.contains("\"views\":6"));
         assert!(status_resp.contains("\"introMs\":7400"));
 

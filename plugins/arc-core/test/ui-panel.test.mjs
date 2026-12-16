@@ -93,7 +93,7 @@ test('1. Built-in session read routes (head, timeline, tree, decisions) mount vi
   const srv = apply({
     tools: { register: () => {} },
     inject: (deps, fn) => {
-      injectedDeps = deps;
+      if (deps.includes('connection')) injectedDeps = deps;
       return fn({
         get: (serviceName) =>
           serviceName === 'connection'

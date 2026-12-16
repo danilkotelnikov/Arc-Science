@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "arc-cli"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "arc-hoh-core",
  "arc-validators",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "arc-gateway-rs"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "rustls",
  "serde_json",
@@ -21,14 +21,14 @@ dependencies = [
 
 [[package]]
 name = "arc-hoh-core"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "arc-validators",
 ]
 
 [[package]]
 name = "arc-kit-mcp"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "arc-validators",
  "getrandom",
@@ -37,25 +37,25 @@ dependencies = [
 
 [[package]]
 name = "arc-runtime"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "arc-ui"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "arc-validators"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 
 [[package]]
 name = "archer"
-version = "0.7.0"
+version = "0.8.0-alpha.1"
 dependencies = [
  "serde_json",
  "windows-sys 0.60.2",

@@ -1,0 +1,20 @@
+{
+  "schema": "arc.security-tools/1",
+  "scope": "redroom",
+  "owner": "arc-arxloit",
+  "tools": [
+    {"id":"vulnx","name":"Vulnx","language":"python","license":"GPL-3.0","role":"Web vulnerability discovery and information gathering","archive":"archives/vulnx-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python vulnx.py","scope":"redroom"},
+    {"id":"radamsa","name":"Radamsa","language":"c","license":"see LICENCE","role":"Mutation fuzzing and crash testing","archive":"archives/radamsa-develop.zip","status":"ready","build":"make","run":"./bin/radamsa","scope":"redroom"},
+    {"id":"rustbuster","name":"RustBuster","language":"rust","license":"GPL-3.0","role":"Web content and directory discovery","archive":"archives/rustbuster-master.zip","status":"ready","build":"cargo build --release","run":"target/release/rustbuster","scope":"redroom"},
+    {"id":"feroxbuster","name":"Feroxbuster","language":"rust","license":"MIT","role":"Recursive content discovery and fuzzing","archive":"archives/feroxbuster-main.zip","status":"ready","build":"cargo build --release","run":"target/release/feroxbuster","scope":"redroom"},
+    {"id":"gobuster","name":"Gobuster","language":"go","license":"see archive LICENSE","role":"Directory, DNS and virtual-host discovery","archive":"archives/gobuster-master.zip","status":"ready","build":"go build","run":"./gobuster","scope":"redroom"},
+    {"id":"ffuf","name":"ffuf","language":"go","license":"MIT","role":"High-speed web fuzzing","archive":"archives/ffuf-master.zip","status":"ready","build":"go build","run":"./ffuf","scope":"redroom"},
+    {"id":"dirsearch","name":"dirsearch","language":"python","license":"see archive LICENSE","role":"Web path and file brute forcing","archive":"archives/dirsearch-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python dirsearch.py","scope":"redroom"},
+    {"id":"exploitarium","name":"Exploitarium","language":"python","license":"see archive LICENSE","role":"Public exploit proof-of-concept archive and vulnerability research","archive":"archives/exploitarium-main.zip","status":"ready","source":"https://github.com/bikini/exploitarium","build":"python","run":"review source","scope":"redroom"},
+    {"id":"jaeles","name":"Jaeles","language":"go","license":"MIT","role":"Signature-based web vulnerability scanning","archive":"archives/jaeles-master.zip","status":"ready","build":"go build","run":"./jaeles","scope":"redroom"},
+    {"id":"Striker","name":"Striker","language":"python","license":"GPL-3.0","role":"Information gathering and vulnerability scanning","archive":"archives/Striker-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python striker.py","scope":"redroom"},
+    {"id":"tsunami-security-scanner","name":"Tsunami Security Scanner","language":"go/java","license":"see archive LICENSE","role":"Network service vulnerability scanning","archive":"archives/tsunami-security-scanner-master.zip","status":"ready","build":"go build ./...","run":"./tsunami","scope":"redroom"},
+    {"id":"clusterd","name":"clusterd","language":"python","license":"MIT","role":"Cluster and service vulnerability scanning","archive":"archives/clusterd-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"python clusterd.py","scope":"redroom"},
+    {"id":"droopescan","name":"droopescan","language":"python","license":"AGPL-3.0","role":"CMS vulnerability scanning","archive":"archives/droopescan-master.zip","status":"ready","build":"python -m pip install -r requirements.txt","run":"droopescan scan --help","scope":"redroom"}
+  ]
+}
