@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runDoctor } from '../tools/doctor.mjs';
@@ -16,6 +18,20 @@ test('enterprise Node doctor passes 100% across repository, roadmap Phases 0..8,
   );
   assert.equal(report.failed, 0);
   assert.ok(report.total >= 16);
+});
+
+test('runDoctor isolates per-check errors on an empty directory without throwing and fails D-REPO-03 when .git is missing', async () => {
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-doctor-empty-'));
+  try {
+    const report = await runDoctor({ repoRoot: emptyDir, checkSiblings: false, live: false });
+    assert.equal(report.ok, false);
+    assert.equal(report.total, 16, 'all 16 non-live checks must still report cleanly');
+    const gitCheck = report.checks.find((c) => c.id === 'D-REPO-03');
+    assert.equal(gitCheck?.status, 'fail');
+    assert.match(gitCheck?.detail || '', /missing \.git/);
+  } finally {
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
 });
 
 test('pure-Rust arc CLI doctor subcommand verifies workspace and Phase 8 invariants with zero DSH dependency', () => {

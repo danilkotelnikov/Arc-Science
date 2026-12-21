@@ -109,8 +109,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Verify version sync, doctor gates, and privacy scan
+      - name: Verify test suite, version sync, doctor gates, and privacy scan
         run: |
+          npm test
           node scripts/version-sync.mjs --check
           node tools/doctor.mjs
           node scripts/privacy-scan.mjs
@@ -128,7 +129,12 @@ jobs:
           Get-ChildItem build/cross-artifacts/arc-rust-* | ForEach-Object {
             Copy-Item $_.FullName (Join-Path "build/release" $_.Name) -Force
           }
-          $lines = Get-ChildItem build/release -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
+          $allow = '^(Arc-Harness-Kit-[0-9A-Za-z._-]+\.zip|arc-rust-[0-9A-Za-z._-]+\.(zip|tar\.gz))$'
+          $unexpected = Get-ChildItem build/release -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' -and $_.Name -notmatch $allow }
+          if ($unexpected) {
+            throw "Unexpected file(s) in build/release: $($unexpected.Name -join ', ')"
+          }
+          $lines = Get-ChildItem build/release -File | Where-Object { $_.Name -match $allow } | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
           }
@@ -156,7 +162,8 @@ jobs:
           if ($env:TAG_NAME -ne "v$ver") {
             throw "Tag $($env:TAG_NAME) does not match VERSION ($ver)"
           }
-          $assets = Get-ChildItem build/release -File | ForEach-Object { $_.FullName }
+          $allow = '^(Arc-Harness-Kit-[0-9A-Za-z._-]+\.zip|arc-rust-[0-9A-Za-z._-]+\.(zip|tar\.gz)|SHA256SUMS\.txt)$'
+          $assets = Get-ChildItem build/release -File | Where-Object { $_.Name -match $allow } | ForEach-Object { $_.FullName }
           gh release view $env:TAG_NAME --repo $env:REPO_FULL *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG_NAME @assets --clobber --repo $env:REPO_FULL

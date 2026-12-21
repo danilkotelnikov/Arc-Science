@@ -61,6 +61,38 @@ test('stripNonReviewDiffSections excludes lockfiles and generated benchmark payl
   }
 });
 
+test('pr-budget handles quoted paths with spaces, nested bun.lockb, raw binary patch bytes, and input validation', () => {
+  const header = Buffer.from(
+    [
+      'diff --git "a/apps/web client/bun.lockb" "b/apps/web client/bun.lockb"',
+      '--- "a/apps/web client/bun.lockb"',
+      '+++ "b/apps/web client/bun.lockb"',
+      '@@ -1 +1 @@',
+      '+locked',
+      'diff --git "a/src/my module.bin" "b/src/my module.bin"',
+      '--- "a/src/my module.bin"',
+      '+++ "b/src/my module.bin"',
+      'GIT binary patch',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  // Invalid UTF-8 byte sequence 0xff 0xfe 0xfd must survive with exact byte length
+  const rawBinaryPayload = Buffer.from([0xff, 0xfe, 0xfd, 0x00, 0x80, 0x0a]);
+  const combined = Buffer.concat([header, rawBinaryPayload]);
+  const stripped = stripNonReviewDiffSections(combined);
+  assert.equal(stripped.includes(Buffer.from('bun.lockb')), false);
+  assert.equal(stripped.includes(rawBinaryPayload), true, 'raw non-UTF8 bytes must be preserved byte-for-byte');
+
+  assert.throws(() => measureDiffBytes({ pr: '42' }), /must be supplied together/);
+  assert.throws(() => measureDiffBytes({ pr: 'not-a-num', repo: 'a/b' }), /Invalid --pr/);
+  assert.throws(() => measureDiffBytes({ pr: '42', repo: 'bad repo' }), /Invalid --repo/);
+  assert.throws(() => measureDiffBytes({ base: '--evil-flag' }), /Invalid git ref/);
+  assert.equal(evaluateDiffBudget(100, { maxBytes: -5 }).state, 'fail_invalid_input');
+  // Unrounded $10.00002 (> $10.00) must fail even if rounded to 2 decimal places
+  assert.equal(evaluateDiffBudget(166_667, { maxBytes: 200_000, maxUsd: 10.0 }).ok, false);
+});
+
 test('PR diff budget enforces $10/request Macroscope limit (~$0.06/KB)', () => {
   assert.equal(DEFAULT_MAX_BYTES, 160_000);
   assert.equal(DEFAULT_MAX_USD, 10.0);

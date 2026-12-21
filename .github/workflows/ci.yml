@@ -71,5 +71,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Rust workspace tests
         run: cargo test --manifest-path native/Cargo.toml --locked
+      - name: Compile target test binaries
+        run: cargo test --manifest-path native/Cargo.toml --locked --target ${{ matrix.target }} --no-run
       - name: Rust release build
         run: cargo build --manifest-path native/Cargo.toml --release --locked --target ${{ matrix.target }}

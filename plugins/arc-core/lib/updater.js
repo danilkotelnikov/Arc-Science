@@ -1,7 +1,7 @@
 // UPDATE-1: update the plugins and the two native programs of an installed Arc Harness from GitHub Releases.
 // Zero dependencies. It lives in arc-core because an installed plugin folder cannot reach the kit's lib/native.
 //
-// What an update replaces: the seven kit plugins, in ~/.arc/local-plugins AND in each profile's node_modules copy
+// What an update replaces: the ten kit plugins, in ~/.arc/local-plugins AND in each profile's node_modules copy
 // (pnpm copies them; the app loads the copy), plus bin/arc-gateway.exe (where it is installed) and bin/arc-validators.exe
 // (only where a copy already exists). It never touches ~/.arc data, the app archive, or any other plugin.
 //
@@ -32,6 +32,7 @@ const BINARIES = Object.freeze({
   'donut-browser-daemon.exe': 'rust-version',
   'donutbrowser.exe': 'rust-version',
 });
+export const UPDATE_BINARIES = BINARIES;
 const MODES = Object.freeze(['off', 'notify', 'auto']);
 const HOSTS = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com']);
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
