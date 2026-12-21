@@ -17,7 +17,7 @@ const goodGate = (candidate) => ({
   probes: [{ id: 'p1', description: 'empty input', result: 'pass' }],
   preservation: [{ id: 'k1', ok: true }], findings: [], requirements: [{ id: 'r1', state: 'verified' }],
 });
-const goodCtx = (candidate) => ({ freeze: { candidate, caller: 'lead' }, propose: { seq: 1 }, fileCheck: { ok: true }, caller: 'reviewer-1',
+const goodCtx = (candidate) => ({ freeze: { candidate, caller: 'lead', callerFamily: 'google' }, propose: { seq: 1 }, fileCheck: { ok: true }, caller: 'reviewer-1', callerFamily: 'anthropic',
   prose: { files: [], blocks: [], marks: 0 } });
 
 test('the prose gate reads the frozen text itself, and a block in author voice stops acceptance (D-20261122-50)', async () => {
@@ -73,7 +73,7 @@ test('the prose gate reads the frozen text itself, and a block in author voice s
 
   // end to end: the block is a reason, the ledger keeps the counts, a fixed and frozen-again file is accepted
   const [propose, freeze, gate, verify] = makeTools((def) => def, { ARC_HOME: d }, { retain: async () => true });
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   const readme = await put('README.md', 'The gate reads each frozen file.\n\nWe have not run the benchmark.\n');
   await propose.execute({ goal: 'prose', hypothesis: 'h', boundary: 'b', checks: ['node test.js'], probes: ['empty'] }, lead);
   const fr = await freeze.execute({ goal: 'prose', files: [readme] }, lead);
@@ -146,7 +146,12 @@ test('the gate accepts only complete evidence', () => {
     'no reviewer': [{ ...base, reviewer: '' }, goodCtx(c)],
     'the freezing agent asks for acceptance': [base, { ...goodCtx(c), caller: 'lead' }],
     'caller unknown': [base, { ...goodCtx(c), caller: null }],
-    'freeze caller unknown': [base, { ...goodCtx(c), freeze: { candidate: c, caller: null } }],
+    'freeze caller unknown': [base, { ...goodCtx(c), freeze: { candidate: c, caller: null, callerFamily: 'google' } }],
+    'same caller family': [base, { ...goodCtx(c), callerFamily: 'google' }],
+    'missing gate caller family': [base, { ...goodCtx(c), callerFamily: null }],
+    'missing freeze caller family': [base, { ...goodCtx(c), freeze: { candidate: c, caller: 'lead', callerFamily: null } }],
+    'empty frozen hash': [base, { ...goodCtx(''), freeze: { candidate: '', caller: 'lead', callerFamily: 'google' } }],
+    'idless preservation': [{ ...base, preservation: [{ ok: true }] }, goodCtx(c)],
     'cycle zero': [{ ...base, cycle: 0 }, goodCtx(c)],
     'cycle negative': [{ ...base, cycle: -1 }, goodCtx(c)],
     'preservation false': [{ ...base, preservation: [{ id: 'k1', ok: false }] }, goodCtx(c)],
@@ -192,7 +197,7 @@ test('a shortened hash is refused, and the message shows that it is short', () =
 test('through the tools, the hash check and the file check each report their own fault', async () => {
   const d = await tmp();
   const [propose, freeze, gate] = makeTools((def) => def, { ARC_HOME: d }, { retain: async () => true });
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   const f = path.join(d, 'work.txt'); await writeFile(f, 'candidate one');
   await propose.execute({ goal: 'demo', hypothesis: 'h', boundary: 'b', checks: ['node test.js'], probes: ['empty'] }, lead);
   const fr = await freeze.execute({ goal: 'demo', files: [f] }, lead);
@@ -268,7 +273,7 @@ test('the gate ties reported checks to the proposal and refuses a timeout', () =
 test('a proposal after the freeze cannot drop a proposed check', async () => {
   const d = await tmp();
   const [propose, freeze, gate] = makeTools((def) => def, { ARC_HOME: d, ARC_HOH_RETAIN: '0' });
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   const f = path.join(d, 'a.txt'); await writeFile(f, 'one');
   const plan = (checks) => ({ goal: 'demo', hypothesis: 'h', boundary: 'b', checks, probes: ['p'] });
   await propose.execute(plan(['npm test']), lead);
@@ -286,7 +291,7 @@ test('a proposal written before the digests still binds its checks', async () =>
   const d = await tmp();
   const env = { ARC_HOME: d, ARC_HOH_RETAIN: '0' };
   const [, freeze, gate] = makeTools((def) => def, env);
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   await appendLedger(ledgerFile(env), { type: 'propose', goal: 'old', caller: 'lead-1', checks: ['npm test'], probes: ['p'] });
   const f = path.join(d, 'a.txt'); await writeFile(f, 'one');
   const fr = await freeze.execute({ goal: 'old', files: [f] }, lead);
@@ -300,7 +305,7 @@ test('a long check in an old proposal still binds the gate by its kept start', a
   const d = await tmp();
   const env = { ARC_HOME: d, ARC_HOH_RETAIN: '0' };
   const [, freeze, gate] = makeTools((def) => def, env);
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   const long = 'npm test ' + 'x'.repeat(400);
   await appendLedger(ledgerFile(env), { type: 'propose', goal: 'old', caller: 'lead-1', checks: [long.slice(0, 300) + '...'], probes: ['p'] });
   const f = path.join(d, 'a.txt'); await writeFile(f, 'one');
@@ -317,9 +322,9 @@ test('propose, freeze and gate work end to end, with runtime agent ids', async (
   const env = { ARC_HOME: d };
   const notes = [];
   const tools = makeTools((def) => def, env, { retain: async (n) => { notes.push(n); return true; } });
-  assert.deepEqual(tools.map((t) => t.name), ['hoh_propose', 'hoh_freeze', 'hoh_gate', 'hoh_verify_ledger', 'hoh_decide']);
+  assert.deepEqual(tools.map((t) => t.name), ['hoh_propose', 'hoh_freeze', 'hoh_gate', 'hoh_verify_ledger', 'hoh_decide', 'hoh_research']);
   const [propose, freeze, gate, verify, decide] = tools;
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   const f = path.join(d, 'work.txt'); await writeFile(f, 'candidate one');
 
   await assert.rejects(() => freeze.execute({ goal: 'demo', files: [f] }, lead), /no proposal/);
@@ -457,30 +462,48 @@ test('propose, freeze and gate work end to end, with runtime agent ids', async (
   assert.equal(afterDecideVerify.ok, true);
   assert.ok(afterDecideVerify.entries > v.entries);
 
-  // Unknown-family builder/reviewer on gate allows clean exit via checksPassed, but blocks untrusted_web exit.
+  // Unknown-family builder/reviewer on legacy accepted gate allows clean exit via checksPassed, while hoh_gate now directly rejects unknown-family calls and hoh_decide blocks untrusted_web exit.
+  const legacyFile = path.join(d, 'legacy-uf.txt');
+  await writeFile(legacyFile, 'legacy unknown family candidate');
+  const legacyHash = (await hashFiles([legacyFile])).candidate;
+  await appendLedger(ledgerFile(env), { type: 'propose', goal: 'legacy-uf', caller: 'lead-uf', checks: ['node test.js'], probes: ['empty'] });
+  await appendLedger(ledgerFile(env), { type: 'freeze', goal: 'legacy-uf', caller: 'lead-uf', candidate: legacyHash, files: 1, paths: [legacyFile] });
+  await appendLedger(ledgerFile(env), { type: 'gate', goal: 'legacy-uf', candidate: legacyHash, cycle: 1, verdict: 'accepted', reasons: [], caller: 'rev-uf', builder: 'agent-a', reviewer: 'agent-b', checks: ['c1'] });
+  const unknownFamCleanAllowed = await decide.execute({
+    goal: 'legacy-uf',
+    probability: 0.95,
+    minTier: 'T1',
+    taint: 'clean',
+    citations: ['file:legacy-uf.txt'],
+    checksPassed: true,
+  }, { agent: { id: 'rev-uf' } });
+  assert.equal(unknownFamCleanAllowed.packet.allowExit, true);
   const unknownFamWebBlocked = await decide.execute({
-    goal: 'demo',
+    goal: 'legacy-uf',
     probability: 0.95,
     minTier: 'T1',
     taint: 'untrusted_web',
     citations: ['url:probe'],
     checksPassed: true,
     crossFamilyVerified: true,
-  }, reviewer);
+  }, { agent: { id: 'rev-uf' } });
   assert.equal(unknownFamWebBlocked.packet.allowExit, false);
   assert.equal(unknownFamWebBlocked.packet.action, 'block_tainted');
 
-  // Free-text builder/reviewer strings cannot spoof cross-family when runtime exec lacks distinct known families.
+  // Free-text builder/reviewer strings cannot spoof cross-family when runtime exec lacks distinct known families (and hoh_gate rejects unattested runtime family).
+  const spoofLead = { agent: { id: 'lead-spoof' } };
+  const spoofRev = { agent: { id: 'rev-spoof' } };
   const spoofFile = path.join(d, 'spoof.txt');
   await writeFile(spoofFile, 'spoof candidate');
-  await propose.execute({ goal: 'spoof', hypothesis: 'h', boundary: 'b', checks: ['node test.js'], probes: ['empty'] }, lead);
-  const spFr = await freeze.execute({ goal: 'spoof', files: [spoofFile] }, lead);
-  await gate.execute({
+  await propose.execute({ goal: 'spoof', hypothesis: 'h', boundary: 'b', checks: ['node test.js'], probes: ['empty'] }, spoofLead);
+  const spFr = await freeze.execute({ goal: 'spoof', files: [spoofFile] }, spoofLead);
+  const spGate = await gate.execute({
     goal: 'spoof',
     ...goodGate(spFr.candidate),
     builder: 'gemini-4-argon',
     reviewer: 'claude_sonnet_5_5',
-  }, reviewer);
+  }, spoofRev);
+  assert.equal(spGate.verdict, 'unmet');
   const spoofWebBlocked = await decide.execute({
     goal: 'spoof',
     probability: 0.95,
@@ -489,7 +512,7 @@ test('propose, freeze and gate work end to end, with runtime agent ids', async (
     citations: ['url:probe'],
     checksPassed: true,
     crossFamilyVerified: true,
-  }, reviewer);
+  }, spoofRev);
   assert.equal(spoofWebBlocked.packet.allowExit, false);
   assert.equal(spoofWebBlocked.packet.action, 'block_tainted');
 
@@ -789,7 +812,7 @@ test('an opt-out set under the old name still counts', async () => {
   await writeFile(f, 'one');
   const never = { retain: async () => { throw new Error('must not be called'); } };
   const [propose, freeze, gate] = makeTools((def) => def, { ARC_HOME: d, DSH_HOH_RETAIN: '0' }, never);
-  const lead = { agent: { id: 'lead-1' } }, reviewer = { agent: { id: 'rev-1' } };
+  const lead = { agent: { id: 'lead-1', family: 'google' } }, reviewer = { agent: { id: 'rev-1', family: 'anthropic' } };
   await propose.execute({ goal: 'demo', hypothesis: 'h', boundary: 'b', checks: ['node test.js'], probes: ['empty'] }, lead);
   const fr = await freeze.execute({ goal: 'demo', files: [f] }, lead);
   const r = await gate.execute({ goal: 'demo', ...goodGate(fr.candidate) }, reviewer);

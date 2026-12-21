@@ -1,0 +1,165 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rust-binaries:
+    name: Release Rust ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            musl: true
+            ext: ''
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+            ext: ''
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            musl: false
+            ext: '.exe'
+            archive: zip
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            musl: false
+            ext: '.exe'
+            archive: zip
+          - os: macos-15
+            target: aarch64-apple-darwin
+            musl: false
+            ext: ''
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install musl tools
+        if: ${{ matrix.musl }}
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build locked Rust release binaries
+        run: cargo build --manifest-path native/Cargo.toml --release --locked --target ${{ matrix.target }}
+      - name: Package target binaries (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER=$(tr -d ' \r\n' < VERSION)
+          STAGE="arc-rust-${VER}-${{ matrix.target }}"
+          mkdir -p "dist/${STAGE}"
+          for stem in arc arc-validators arc-runtime arc-ui arc-gateway-rs arc-kit-mcp archer donut-browser-daemon donutbrowser; do
+            cp "native/target/${{ matrix.target }}/release/${stem}" "dist/${STAGE}/${stem}"
+          done
+          cp "dist/${STAGE}/arc-gateway-rs" "dist/${STAGE}/arc-gateway"
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+          rm -rf "dist/${STAGE}"
+      - name: Package target binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content VERSION -Raw).Trim()
+          $stage = "arc-rust-$ver-${{ matrix.target }}"
+          $stageDir = Join-Path "dist" $stage
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          $stems = @('arc','arc-validators','arc-runtime','arc-ui','arc-gateway-rs','arc-kit-mcp','archer','donut-browser-daemon','donutbrowser')
+          foreach ($s in $stems) {
+            Copy-Item "native/target/${{ matrix.target }}/release/$s.exe" (Join-Path $stageDir "$s.exe") -Force
+          }
+          Copy-Item (Join-Path $stageDir "arc-gateway-rs.exe") (Join-Path $stageDir "arc-gateway.exe") -Force
+          Compress-Archive -Path $stageDir -DestinationPath "dist/$stage.zip" -Force
+          Remove-Item -Recurse -Force $stageDir
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-${{ matrix.target }}
+          path: dist/arc-rust-*
+          if-no-files-found: error
+
+  kit-bundle:
+    name: Build and publish Arc Harness Kit
+    needs: rust-binaries
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Verify version sync, doctor gates, and privacy scan
+        run: |
+          node scripts/version-sync.mjs --check
+          node tools/doctor.mjs
+          node scripts/privacy-scan.mjs
+      - name: Build Windows x64 release kit bundle
+        run: node tools/release-bundle.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: build/cross-artifacts
+          pattern: rust-*
+          merge-multiple: true
+      - name: Assemble unified release assets and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem build/cross-artifacts/arc-rust-* | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path "build/release" $_.Name) -Force
+          }
+          $lines = Get-ChildItem build/release -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          Set-Content -Path "build/release/SHA256SUMS.txt" -Value ($lines -join "`n") -NoNewline
+          Add-Content -Path "build/release/SHA256SUMS.txt" -Value ""
+          Get-Content "build/release/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arc-harness-release-assets
+          path: |
+            build/release/*.zip
+            build/release/*.tar.gz
+            build/release/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish assets to GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content VERSION -Raw).Trim()
+          if ($env:TAG_NAME -ne "v$ver") {
+            throw "Tag $($env:TAG_NAME) does not match VERSION ($ver)"
+          }
+          $assets = Get-ChildItem build/release -File | ForEach-Object { $_.FullName }
+          gh release view $env:TAG_NAME --repo $env:REPO_FULL *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG_NAME @assets --clobber --repo $env:REPO_FULL
+          } else {
+            gh release create $env:TAG_NAME @assets --title "Arc Harness $ver" --generate-notes --repo $env:REPO_FULL
+          }

@@ -1,3 +1,4 @@
+use crate::gates::infer_known_family;
 use std::collections::HashMap;
 
 pub const ROLES: [&str; 8] = [
@@ -11,11 +12,15 @@ pub const ROLES: [&str; 8] = [
     "archivist",
 ];
 
+pub const WRITABLE_ROLES: [&str; 4] = ["lead", "builder", "lean-prover", "integrator"];
+pub const READONLY_ROLES: [&str; 5] = ["framer", "scout", "checker", "red-team", "archivist"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseState {
     Pass,
     FailLeaseConflict,
     FailNotHolder,
+    FailReadonlyRole,
     FailBadLeaseArgs,
 }
 
@@ -25,6 +30,7 @@ impl LeaseState {
             LeaseState::Pass => "pass",
             LeaseState::FailLeaseConflict => "fail_lease_conflict",
             LeaseState::FailNotHolder => "fail_not_holder",
+            LeaseState::FailReadonlyRole => "fail_readonly_role_lease",
             LeaseState::FailBadLeaseArgs => "fail_bad_lease_args",
         }
     }
@@ -78,12 +84,19 @@ pub fn normalize_lease_path(raw: &str) -> Option<String> {
         return None;
     }
 
-    Some(stack.join("/"))
+    Some(stack.join("/").to_ascii_lowercase())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseEntry {
+    pub holder: String,
+    pub role: String,
+    pub expires_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct FileLeaseTable {
-    holders: HashMap<String, String>,
+    holders: HashMap<String, LeaseEntry>,
 }
 
 impl FileLeaseTable {
@@ -91,10 +104,34 @@ impl FileLeaseTable {
         Self::default()
     }
 
+    pub fn sweep_expired(&mut self, now_ms: u64) -> usize {
+        let before = self.holders.len();
+        self.holders
+            .retain(|_, entry| entry.expires_at_ms.is_none_or(|exp| now_ms <= exp));
+        before.saturating_sub(self.holders.len())
+    }
+
     pub fn acquire(&mut self, path: &str, role: &str, agent: &str) -> LeaseOutcome {
-        let role_trim = role.trim();
+        self.acquire_with_ttl(path, role, agent, 0, None)
+    }
+
+    pub fn acquire_with_ttl(
+        &mut self,
+        path: &str,
+        role: &str,
+        agent: &str,
+        now_ms: u64,
+        ttl_ms: Option<u64>,
+    ) -> LeaseOutcome {
+        let role_trim = role.trim().to_ascii_lowercase();
         let agent_trim = agent.trim();
-        if !ROLES.contains(&role_trim) || agent_trim.is_empty() {
+        if agent_trim.is_empty() || role_trim.is_empty() {
+            return LeaseOutcome::from_state(LeaseState::FailBadLeaseArgs, false, false);
+        }
+        if READONLY_ROLES.contains(&role_trim.as_str()) {
+            return LeaseOutcome::from_state(LeaseState::FailReadonlyRole, false, false);
+        }
+        if !WRITABLE_ROLES.contains(&role_trim.as_str()) {
             return LeaseOutcome::from_state(LeaseState::FailBadLeaseArgs, false, false);
         }
 
@@ -102,14 +139,23 @@ impl FileLeaseTable {
             return LeaseOutcome::from_state(LeaseState::FailBadLeaseArgs, false, false);
         };
 
-        if let Some(current_holder) = self.holders.get(&norm_path) {
-            if current_holder == agent_trim {
-                return LeaseOutcome::from_state(LeaseState::Pass, true, false);
+        self.sweep_expired(now_ms);
+
+        if let Some(current) = self.holders.get(&norm_path) {
+            if current.holder != agent_trim {
+                return LeaseOutcome::from_state(LeaseState::FailLeaseConflict, false, false);
             }
-            return LeaseOutcome::from_state(LeaseState::FailLeaseConflict, false, false);
         }
 
-        self.holders.insert(norm_path, agent_trim.to_string());
+        let expires_at_ms = ttl_ms.filter(|&t| t > 0).map(|t| now_ms.saturating_add(t));
+        self.holders.insert(
+            norm_path,
+            LeaseEntry {
+                holder: agent_trim.to_string(),
+                role: role_trim,
+                expires_at_ms,
+            },
+        );
         LeaseOutcome::from_state(LeaseState::Pass, true, false)
     }
 
@@ -124,12 +170,22 @@ impl FileLeaseTable {
         }
 
         match self.holders.get(&norm_path) {
-            Some(holder) if holder == agent_trim => {
+            Some(entry) if entry.holder == agent_trim => {
                 self.holders.remove(&norm_path);
                 LeaseOutcome::from_state(LeaseState::Pass, true, true)
             }
             _ => LeaseOutcome::from_state(LeaseState::FailNotHolder, false, false),
         }
+    }
+
+    pub fn release_all_for_agent(&mut self, agent: &str) -> usize {
+        let agent_trim = agent.trim();
+        if agent_trim.is_empty() {
+            return 0;
+        }
+        let before = self.holders.len();
+        self.holders.retain(|_, entry| entry.holder != agent_trim);
+        before.saturating_sub(self.holders.len())
     }
 }
 
@@ -164,17 +220,19 @@ pub fn check_cross_family_verdict(
     builder_id: &str,
     checker_id: &str,
 ) -> String {
-    let bf = builder_family.trim().to_ascii_lowercase();
-    let cf = checker_family.trim().to_ascii_lowercase();
+    let raw_bf = builder_family.trim().to_ascii_lowercase();
+    let raw_cf = checker_family.trim().to_ascii_lowercase();
     let bi = builder_id.trim();
     let ci = checker_id.trim();
 
-    if bf.is_empty() || cf.is_empty() {
+    if raw_bf.is_empty() || raw_cf.is_empty() {
         return "fail_missing_family".to_string();
     }
     if !bi.is_empty() && bi == ci {
         return "fail_self_review".to_string();
     }
+    let bf = infer_known_family(&raw_bf).unwrap_or(raw_bf.as_str());
+    let cf = infer_known_family(&raw_cf).unwrap_or(raw_cf.as_str());
     if bf == cf {
         return "fail_same_family_verdict".to_string();
     }
@@ -205,7 +263,8 @@ pub struct TokenRow {
 }
 
 pub fn enforce_subagent_call(call: &SubagentCall) -> (String, Option<TokenRow>) {
-    if call.role.trim().is_empty() {
+    let role_trim = call.role.trim();
+    if role_trim.is_empty() || (!ROLES.contains(&role_trim) && role_trim != "integrator") {
         return ("fail_bad_role".to_string(), None);
     }
 
@@ -282,6 +341,26 @@ mod tests {
         assert!(ok_rel.released);
         assert_eq!(ok_rel.state, "pass");
 
+        // Read-only roles cannot acquire exclusive write leases
+        let ro = table.acquire("src/lib.rs", "scout", "agent-scout");
+        assert!(!ro.ok);
+        assert_eq!(ro.state, "fail_readonly_role_lease");
+
+        // Case-insensitive conflict + TTL expiry + orphan agent cleanup
+        assert!(table
+            .acquire_with_ttl("src/Engine.rs", "builder", "agent-ttl-1", 1_000, Some(5_000))
+            .ok);
+        assert_eq!(
+            table
+                .acquire_with_ttl("src/engine.rs", "builder", "agent-ttl-2", 4_000, Some(5_000))
+                .state,
+            "fail_lease_conflict"
+        );
+        assert!(table
+            .acquire_with_ttl("src/engine.rs", "builder", "agent-ttl-2", 6_001, Some(5_000))
+            .ok);
+        assert_eq!(table.release_all_for_agent("agent-ttl-2"), 1);
+
         assert!(integrator_commit("integrator").ok);
         assert!(!integrator_commit("builder").ok);
     }
@@ -295,6 +374,18 @@ mod tests {
         assert_eq!(
             check_cross_family_verdict("OpenAI", "openai", "b1", "c1"),
             "fail_same_family_verdict"
+        );
+        assert_eq!(
+            check_cross_family_verdict("anthropic", "claude-sonnet-5-5", "b1", "c1"),
+            "fail_same_family_verdict"
+        );
+        assert_eq!(
+            check_cross_family_verdict("meta-muse", "muse-wonder-full-1.0", "b1", "c1"),
+            "fail_same_family_verdict"
+        );
+        assert_eq!(
+            check_cross_family_verdict("muse-wonder-full-1.0", "gpt-6.3-astra", "b1", "c1"),
+            "pass"
         );
         assert_eq!(
             check_cross_family_verdict("openai", "anthropic", "same-id", "same-id"),

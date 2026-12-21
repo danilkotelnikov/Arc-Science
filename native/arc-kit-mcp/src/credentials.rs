@@ -1,7 +1,88 @@
 #![forbid(unsafe_code)]
 
+use std::io::Read;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 const MAX_NAME_LEN: usize = 128;
 const MAX_SECRET_BYTES: usize = 2560;
+pub const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_SUBPROCESS_OUTPUT_BYTES: u64 = 65_536;
+
+fn terminate_child_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let mut tk = Command::new("taskkill");
+        tk.args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000);
+        let _ = tk.status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub(crate) fn wait_child_with_timeout(
+    mut child: Child,
+    timeout: Duration,
+    err_context: &str,
+) -> Result<Output, String> {
+    let stdout_handle = child.stdout.take().map(|out| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.take(MAX_SUBPROCESS_OUTPUT_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|err| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.take(MAX_SUBPROCESS_OUTPUT_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_child_tree(&mut child);
+                    return Err(format!(
+                        "{err_context}: credential subprocess timed out after {}ms",
+                        timeout.as_millis()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(err) => {
+                terminate_child_tree(&mut child);
+                return Err(format!("{err_context}: failed polling subprocess: {err}"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
 
 pub fn backend_name() -> &'static str {
     #[cfg(windows)]
@@ -20,6 +101,15 @@ pub fn backend_name() -> &'static str {
     {
         "memory"
     }
+}
+
+pub fn validate_inputs(service: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+    validate_name("service", service)?;
+    validate_name("key", key)?;
+    if let Some(secret) = value {
+        validate_secret(secret)?;
+    }
+    Ok(())
 }
 
 pub fn set_secret(service: &str, key: &str, value: &str) -> Result<(), String> {
@@ -128,10 +218,13 @@ fn hex_nibble(byte: u8) -> Result<u8, String> {
 
 #[cfg(windows)]
 mod platform {
-    use super::target_name;
+    use super::{target_name, wait_child_with_timeout, SUBPROCESS_TIMEOUT};
     use std::io::Write;
+    use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     const CRED_TYPE_CSHARP: &str = r#"
 Add-Type -TypeDefinition @"
@@ -259,6 +352,7 @@ public static class ArcCredNative {
     ) -> Result<String, String> {
         let mut command = Command::new(powershell_path());
         command
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("ARC_CRED_TARGET", target)
             .stdout(Stdio::piped())
@@ -279,9 +373,7 @@ public static class ArcCredNative {
                 let _ = stdin.write_all(text.as_bytes());
             }
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|err| format!("{err_context}: failed waiting on powershell: {err}"))?;
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, err_context)?;
         if !output.status.success() {
             return Err(format!(
                 "{err_context}: credential operation failed with exit code {}",
@@ -374,6 +466,7 @@ public static class ArcCredNative {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use super::{wait_child_with_timeout, SUBPROCESS_TIMEOUT};
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -398,9 +491,7 @@ mod platform {
         } else {
             Ok(())
         };
-        let output = child
-            .wait_with_output()
-            .map_err(|err| format!("Linux Secret Service: failed waiting on secret-tool: {err}"))?;
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, "Linux Secret Service")?;
         if !output.status.success() {
             return Err(
                 "Linux Secret Service: secret-tool store failed".to_string(),
@@ -411,10 +502,14 @@ mod platform {
     }
 
     pub fn get_secret(service: &str, key: &str) -> Result<Option<String>, String> {
-        let output = Command::new("secret-tool")
+        let child = Command::new("secret-tool")
             .args(["lookup", "--", "service", service, "key", key])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| format!("Linux Secret Service: failed to spawn secret-tool: {err}"))?;
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, "Linux Secret Service")?;
         if output.status.success() {
             let mut text = String::from_utf8(output.stdout)
                 .map_err(|_| "Linux Secret Service: invalid UTF-8 hex output".to_string())?;
@@ -436,12 +531,14 @@ mod platform {
     }
 
     pub fn delete_secret(service: &str, key: &str) -> Result<bool, String> {
-        let output = Command::new("secret-tool")
+        let child = Command::new("secret-tool")
             .args(["clear", "--", "service", service, "key", key])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|err| format!("Linux Secret Service: failed to spawn secret-tool: {err}"))?;
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, "Linux Secret Service")?;
         if output.status.success() {
             return Ok(true);
         }
@@ -457,6 +554,7 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use super::{wait_child_with_timeout, SUBPROCESS_TIMEOUT};
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -476,10 +574,8 @@ mod platform {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(command_line.as_bytes());
         }
-        let status = child
-            .wait()
-            .map_err(|err| format!("macOS Keychain: failed waiting on security: {err}"))?;
-        if status.success() {
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, "macOS Keychain")?;
+        if output.status.success() {
             Ok(())
         } else {
             Err("macOS Keychain: add-generic-password failed".to_string())
@@ -487,10 +583,14 @@ mod platform {
     }
 
     pub fn get_secret(service: &str, key: &str) -> Result<Option<String>, String> {
-        let output = Command::new("security")
+        let child = Command::new("security")
             .args(["find-generic-password", "-a", key, "-s", service, "-w"])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| format!("macOS Keychain: failed to spawn security: {err}"))?;
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, "macOS Keychain")?;
         if output.status.success() {
             let mut text = String::from_utf8(output.stdout)
                 .map_err(|_| "macOS Keychain: invalid UTF-8 hex output".to_string())?;
@@ -509,12 +609,14 @@ mod platform {
     }
 
     pub fn delete_secret(service: &str, key: &str) -> Result<bool, String> {
-        let output = Command::new("security")
+        let child = Command::new("security")
             .args(["delete-generic-password", "-a", key, "-s", service])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|err| format!("macOS Keychain: failed to spawn security: {err}"))?;
+        let output = wait_child_with_timeout(child, SUBPROCESS_TIMEOUT, "macOS Keychain")?;
         if output.status.success() {
             return Ok(true);
         }
@@ -613,6 +715,35 @@ mod tests {
         assert!(set_secret("svc", "key", &"a".repeat(MAX_SECRET_BYTES + 1)).is_err());
         assert!(get_secret(" svc", "key").is_err());
         assert!(delete_secret("svc", "").is_err());
+    }
+
+    #[test]
+    fn subprocess_wall_clock_timeout_kills_hanging_child() {
+        use std::process::{Command, Stdio};
+        #[cfg(windows)]
+        let child = {
+            use std::os::windows::process::CommandExt;
+            Command::new("cmd.exe")
+                .creation_flags(0x0800_0000)
+                .args(["/C", "ping", "-n", "6", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn ping")
+        };
+        #[cfg(not(windows))]
+        let child = Command::new("sleep")
+            .arg("5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sleep");
+
+        let err = wait_child_with_timeout(child, Duration::from_millis(80), "test-timeout")
+            .expect_err("expected subprocess timeout");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
     }
 
     #[test]

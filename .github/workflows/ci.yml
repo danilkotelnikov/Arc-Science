@@ -2,33 +2,48 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Node suite (syntax, kit, all six plugins, benchmarks, privacy self-test)
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Node and Python test suite (syntax, 10 plugins, HoH, crawler, benchmarks)
         run: npm test
+      - name: Enterprise repository doctor (roadmap, frontend, backend, compaction)
+        run: npm run doctor
       - name: Rust clean-room workspace (locked tests, release build, manifest)
         run: node tools/rust-dist.mjs --check && node tools/rust-dist.mjs --release && node tools/rust-dist.mjs --manifest-check
-      - name: Prose gate for clean-room docs
-        run: node tools/prose-gate.mjs check docs/rust-rebuild/PLAN.md docs/hoh/index.md wiki/Clean-room-Rust-rebuild.md native/arc-kit-mcp/README.md
+      - name: Prose gate for clean-room and roadmap docs
+        run: node tools/prose-gate.mjs check docs/rust-rebuild/PLAN.md docs/hoh/index.md wiki/Clean-room-Rust-rebuild.md docs/ROADMAP.md wiki/Roadmap.md native/arc-kit-mcp/README.md
       - name: Privacy scan, generic patterns
         run: node scripts/privacy-scan.mjs
 
   rust-matrix:
     name: Rust ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -45,11 +60,13 @@ jobs:
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             musl: false
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             musl: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install musl tools
         if: ${{ matrix.musl }}
         run: sudo apt-get update && sudo apt-get install -y musl-tools

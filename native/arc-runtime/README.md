@@ -1,7 +1,9 @@
 # arc-runtime
 
-Clean-room Rust runtime crate (`arc-runtime` v0.7.0) for the Arc Harness.
+The arc-runtime crate (0.8.0) provides the pure-Rust session, routing, and gate runtime for Arc Harness.
 
-## Limits (R4a)
-- **Included:** Crew scheduler and file leases, cross-family verdict checks, subagent token budget enforcement, sandbox profile inspection and command validation, headless benchmark runner (`--self-test`), minimal ACP JSON-RPC stdio skeleton, and model adapter routing registry.
-- **Deferred:** Live provider HTTP streaming, OS kernel sandbox enforcement (Landlock/seccomp/Seatbelt/Job Objects at runtime), and full Zed/JetBrains ACP protocol methods remain for later milestones.
+## Scope
+
+Includes a persisted session engine and live HTTP and HTTPS SSE provider adapters for Muse Code, Astra, A2API, Ultra, Anthropic, Google, and Cammut.
+Provides Browser-OAuth provider routing, in-process MCP tool dispatch, and 19 monochrome SVG slash commands with dual model fan-out.
+Enforces deterministic prose and cross-family HoH gates, hidden-window sandboxed subprocess execution, crew file leases, and an ACP stdio server.

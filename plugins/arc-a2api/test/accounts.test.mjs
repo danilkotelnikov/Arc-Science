@@ -60,3 +60,62 @@ test('cURL parser extracts cookie and auth user', async () => {
   const ps = `curl.exe "https://gemini.google.com/app" -H "Cookie: SID=abc; SAPISID=s"`;
   assert.equal(parseCurlInput(ps).cookie, 'SID=abc; SAPISID=s');
 });
+
+test('store lock cleans up stale locks and import guards block arbitrary dbPath and remote CDP', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-a2api-lock-'));
+  const previous = process.env.ARC_HOME;
+  process.env.ARC_HOME = home;
+  try {
+    const accounts = await import(`../lib/accounts.mjs?t=${Date.now()}`);
+    const importer = await import(`../lib/account-import.mjs?t=${Date.now()}`);
+    fs.mkdirSync(accounts.dataDir(), { recursive: true });
+    fs.writeFileSync(accounts.storeLockPath(), JSON.stringify({ pid: 99999999, at: Date.now() - 60000 }), 'utf8');
+    const val = accounts.withStoreLock(() => {
+      assert.equal(fs.existsSync(accounts.storeLockPath()), true);
+      const s = accounts.emptyStore();
+      accounts.ensureGatewayKey(s);
+      accounts.saveStore(s);
+      return s.gateway.key;
+    });
+    assert.ok(val.startsWith('sk-a2api-'));
+    assert.equal(fs.existsSync(accounts.storeLockPath()), false);
+
+    assert.throws(() => importer.readElectronCookieRows({ dbPath: path.join(home, 'arbitrary.sqlite') }), /disabled/);
+    assert.throws(() => importer.assertLoopbackCdpUrl('http://10.0.0.5:9222'), /loopback/);
+    assert.throws(() => importer.assertLoopbackCdpUrl('https://evil.example/cdp'), /loopback/);
+    assert.equal(importer.assertLoopbackCdpUrl('http://127.0.0.1:9222/'), 'http://127.0.0.1:9222');
+  } finally {
+    if (previous === undefined) delete process.env.ARC_HOME; else process.env.ARC_HOME = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('accountLabel and addOrUpdateAccount prioritize trimmed custom labels and ignore whitespace-only names', async () => {
+  const accounts = await import(`../lib/accounts.mjs?t=${Date.now()}`);
+  const store = accounts.emptyStore();
+  const pool = accounts.addOrUpdateAccount(store, {
+    name: '  Gemini App Quota Pool  ',
+    email: 'shared-pool@example.com',
+    authUser: 0,
+    cookies: '__Secure-1PSID=x; SAPISID=y',
+    models: [{ id: '1', title: 'Carbon' }],
+  }, { makeDefault: true });
+  assert.equal(pool.name, 'Gemini App Quota Pool');
+
+  // Whitespace-only name update during cookie refresh must not clobber custom name
+  accounts.addOrUpdateAccount(store, {
+    name: '   ',
+    email: 'shared-pool@example.com',
+    authUser: 0,
+    cookies: '__Secure-1PSID=x2; SAPISID=y2',
+  });
+  assert.equal(pool.name, 'Gemini App Quota Pool');
+  assert.equal(accounts.accountLabel(pool), 'Gemini App Quota Pool');
+  assert.equal(accounts.accountLabel({ id: 'ws-u1', name: '   ', email: 'fallback@example.com' }), 'fallback@example.com');
+  assert.equal(accounts.accountLabel({ id: 'same-u2', name: 'same@example.com', email: 'same@example.com' }), 'same@example.com');
+  assert.equal(accounts.accountLabel({ id: '   ', name: '   ', email: '   ' }), 'Account');
+
+  const pub = accounts.publicStore(store);
+  assert.equal(pub.defaultAccount, 'Gemini App Quota Pool');
+  assert.equal(pub.defaultEmail, 'Gemini App Quota Pool');
+});

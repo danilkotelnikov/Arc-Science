@@ -4,6 +4,7 @@ pub mod arc_scan;
 pub mod grants_net;
 pub mod prose_gate;
 pub mod seal_guard;
+pub mod security;
 pub mod sha256;
 pub mod vector_assets;
 

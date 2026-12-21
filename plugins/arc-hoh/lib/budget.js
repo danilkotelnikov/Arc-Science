@@ -5,6 +5,10 @@
 // stays inside the budget whoever the operator keeps. A share a branch leaves unspent is not carried over.
 import path from 'node:path';
 import { ACTIVE } from './tree.js';
+import { inferKnownFamily } from './gates.js';
+
+export const WRITABLE_LEASE_ROLES = Object.freeze(new Set(['lead', 'builder', 'lean-prover', 'integrator']));
+export const READONLY_LEASE_ROLES = Object.freeze(new Set(['scout', 'checker', 'archivist', 'framer', 'red-team']));
 
 /** The stages for n branches. Each stage has { stage, branches, perBranch, keep }. */
 export function plan(n, budget, eta = 2) {
@@ -60,23 +64,57 @@ function normalizeFileKey(file) {
   return norm;
 }
 
-/** Exclusive per-file write lease table and integrator-only commit guard (G2.5). */
+/** Exclusive per-file write lease table, TTL expiry, orphan recovery, and integrator-only commit guard (G2.5 & G2.8). */
 export class FileLeaseTable {
-  constructor() {
+  constructor({ defaultTtlMs = null } = {}) {
     this.leases = new Map();
+    this.defaultTtlMs = typeof defaultTtlMs === 'number' && Number.isFinite(defaultTtlMs) && defaultTtlMs > 0 ? defaultTtlMs : null;
   }
 
-  acquire(file, role, agentId) {
+  sweepExpired(nowMs = Date.now()) {
+    const expired = [];
+    for (const [key, lease] of this.leases.entries()) {
+      if (lease.expiresAtMs !== null && nowMs > lease.expiresAtMs) {
+        this.leases.delete(key);
+        expired.push(key);
+      }
+    }
+    return expired;
+  }
+
+  acquire(file, role, agentId, options = {}) {
     const key = normalizeFileKey(file);
     const id = typeof agentId === 'string' ? agentId.trim() : '';
-    if (!key || typeof role !== 'string' || !role.trim() || !id) {
+    const cleanRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
+    if (!key || !cleanRole || !id) {
       return { ok: false, state: 'fail_bad_lease_args', error: 'file, role, and agentId are required' };
     }
+    if (READONLY_LEASE_ROLES.has(cleanRole) || !WRITABLE_LEASE_ROLES.has(cleanRole)) {
+      return {
+        ok: false,
+        state: READONLY_LEASE_ROLES.has(cleanRole) ? 'fail_readonly_role_lease' : 'fail_bad_lease_args',
+        role: cleanRole,
+        error: `role ${cleanRole} cannot acquire exclusive write leases`,
+      };
+    }
+    const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+    this.sweepExpired(nowMs);
     const existing = this.leases.get(key);
     if (existing && existing.agentId !== id) {
       return { ok: false, state: 'fail_lease_conflict', file: key, holder: existing };
     }
-    const lease = { file: key, role: role.trim(), agentId: id, acquiredAt: new Date().toISOString() };
+    const ttlMs = typeof options.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? options.ttlMs
+      : this.defaultTtlMs;
+    const expiresAtMs = ttlMs !== null ? nowMs + ttlMs : null;
+    const lease = {
+      file: key,
+      role: cleanRole,
+      agentId: id,
+      acquiredAt: new Date(nowMs).toISOString(),
+      acquiredAtMs: nowMs,
+      expiresAtMs,
+    };
     this.leases.set(key, lease);
     return { ok: true, state: 'pass', lease };
   }
@@ -96,8 +134,29 @@ export class FileLeaseTable {
     return { ok: true, state: 'pass', released: true };
   }
 
-  holderOf(file) {
-    return this.leases.get(normalizeFileKey(file)) || null;
+  releaseAllForAgent(agentId) {
+    const id = typeof agentId === 'string' ? agentId.trim() : '';
+    if (!id) return { ok: false, state: 'fail_bad_lease_args', releasedCount: 0, files: [] };
+    const files = [];
+    for (const [key, lease] of this.leases.entries()) {
+      if (lease.agentId === id) {
+        this.leases.delete(key);
+        files.push(key);
+      }
+    }
+    return { ok: true, state: 'pass', releasedCount: files.length, files };
+  }
+
+  holderOf(file, nowMs = Date.now()) {
+    const key = normalizeFileKey(file);
+    if (!key) return null;
+    const existing = this.leases.get(key);
+    if (!existing) return null;
+    if (existing.expiresAtMs !== null && nowMs > existing.expiresAtMs) {
+      this.leases.delete(key);
+      return null;
+    }
+    return existing;
   }
 
   assertIntegratorCommit(role) {
@@ -109,10 +168,12 @@ export class FileLeaseTable {
   }
 }
 
-/** Enforce cross-family builder/checker separation and prohibit self-review under R006 (G2.6). */
+/** Enforce cross-family builder/checker separation and prohibit self-review under R006 (G2.6 & G2.9). */
 export function checkCrossFamilyVerdict({ builderFamily, checkerFamily, builderId, checkerId, verdict } = {}) {
-  const bFam = typeof builderFamily === 'string' ? builderFamily.trim().toLowerCase() : '';
-  const cFam = typeof checkerFamily === 'string' ? checkerFamily.trim().toLowerCase() : '';
+  const rawBuilder = typeof builderFamily === 'string' ? builderFamily.trim().toLowerCase() : '';
+  const rawChecker = typeof checkerFamily === 'string' ? checkerFamily.trim().toLowerCase() : '';
+  const bFam = inferKnownFamily(rawBuilder) || rawBuilder;
+  const cFam = inferKnownFamily(rawChecker) || rawChecker;
   const bId = typeof builderId === 'string' ? builderId.trim() : '';
   const cId = typeof checkerId === 'string' ? checkerId.trim() : '';
 
@@ -167,5 +228,61 @@ export function enforceSubagentCall({ role, route, maxTokens, usage = {} } = {})
       totalTokens: inputTokens + outputTokens,
       recordedAt: new Date().toISOString(),
     },
+  };
+}
+
+/**
+ * PACE Compute-Parity & Whole-System Efficiency Gate (arXiv:2611.17610, arXiv:2612.13801, arXiv:2612.02442).
+ * Rejects multi-agent fan-out when token spend exceeds single-agent equal-compute baseline without strict score gain,
+ * or when human attention turns exceed the operator attention tax cap.
+ */
+export function evaluateComputeParity({
+  singleAgentScore,
+  multiAgentScore,
+  singleAgentTokens,
+  multiAgentTokens,
+  attentionTurns = 1,
+  maxAttentionTurns = 3,
+} = {}) {
+  if (![singleAgentScore, multiAgentScore, singleAgentTokens, multiAgentTokens].every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+    return { ok: false, state: 'fail_invalid_parity_inputs' };
+  }
+  if (!Number.isFinite(attentionTurns) || attentionTurns < 0 || !Number.isFinite(maxAttentionTurns) || maxAttentionTurns < 0) {
+    return { ok: false, state: 'fail_invalid_parity_inputs' };
+  }
+  if (attentionTurns > maxAttentionTurns) {
+    return {
+      ok: false,
+      state: 'fail_attention_tax',
+      attentionTurns,
+      maxAttentionTurns,
+    };
+  }
+  const scoreDelta = Number((multiAgentScore - singleAgentScore).toFixed(6));
+  const tokenRatio = singleAgentTokens > 0 ? Number((multiAgentTokens / singleAgentTokens).toFixed(4)) : (multiAgentTokens > 0 ? Infinity : 1);
+  if (multiAgentTokens > singleAgentTokens && !(scoreDelta > 1e-6)) {
+    return {
+      ok: false,
+      state: 'fail_compute_parity',
+      scoreDelta,
+      tokenRatio,
+      reason: 'multi-agent spend exceeds single-agent baseline without strict quality gain',
+    };
+  }
+  if (scoreDelta < -1e-6) {
+    return {
+      ok: false,
+      state: 'fail_compute_parity',
+      scoreDelta,
+      tokenRatio,
+      reason: 'multi-agent score degraded below single-agent baseline',
+    };
+  }
+  return {
+    ok: true,
+    state: 'pass',
+    scoreDelta,
+    tokenRatio,
+    attentionTurns,
   };
 }

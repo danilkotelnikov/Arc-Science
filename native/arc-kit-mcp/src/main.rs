@@ -66,6 +66,12 @@ fn write_response<W: Write>(writer: &mut W, response: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    if let Some(arg) = std::env::args().nth(1) {
+        if arg == "version" || arg == "--version" {
+            println!("arc-kit-mcp {}", arc_kit_mcp::SERVER_VERSION);
+            return ExitCode::SUCCESS;
+        }
+    }
     let server = ArcKitServer::new();
     let stdin = io::stdin();
     let stdout = io::stdout();

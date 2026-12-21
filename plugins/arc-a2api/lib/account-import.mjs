@@ -97,46 +97,73 @@ function readCookieDatabase(target) {
   }));
 }
 
-function findGeminiExe() {
-  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  const root = path.join(local, 'Google', 'Gemini');
-  if (!fs.existsSync(root)) return null;
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms) {
+  Atomics.wait(SLEEP_ARRAY, 0, 0, Math.max(1, ms));
+}
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+}
+
+export function assertLoopbackCdpUrl(rawUrl) {
+  let parsed;
   try {
-    for (const dir of fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith('app-')).map((d) => d.name).sort().reverse()) {
-      const candidate = path.join(root, dir, 'Gemini.exe');
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  } catch { /* ignore */ }
-  const fallback = path.join(root, 'Gemini.exe');
-  return fs.existsSync(fallback) ? fallback : null;
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    throw Object.assign(new Error('CDP URL is not a valid URL.'), { status: 400 });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('CDP URL must use http: or https:.'), { status: 400 });
+  }
+  if (parsed.username || parsed.password || !isLoopbackHost(parsed.hostname)) {
+    throw Object.assign(new Error('CDP URL must target a local loopback address (127.0.0.1, localhost, or ::1).'), { status: 400 });
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
 
-function restartGemini() {
-  const exe = findGeminiExe();
-  if (!exe) return;
-  try { spawnSync(exe, [], { stdio: 'ignore', windowsHide: false, timeout: 5000 }); } catch { /* ignore */ }
+function assertLoopbackWsUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    throw Object.assign(new Error('CDP WebSocket target URL is invalid.'), { status: 400 });
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    throw Object.assign(new Error('CDP WebSocket target must use ws: or wss:.'), { status: 400 });
+  }
+  if (parsed.username || parsed.password || !isLoopbackHost(parsed.hostname)) {
+    throw Object.assign(new Error('CDP WebSocket target must remain on loopback.'), { status: 400 });
+  }
+  return parsed.toString();
 }
 
-export function readElectronCookieRows({ dbPath } = {}) {
+export function readElectronCookieRows({ dbPath, allowCustomDbPath = false } = {}) {
+  if (dbPath !== undefined && allowCustomDbPath !== true) {
+    throw Object.assign(new Error('Custom cookie database paths are disabled.'), { status: 400 });
+  }
   const paths = electronPaths();
-  const source = dbPath || paths.cookies;
+  const source = allowCustomDbPath && dbPath ? dbPath : paths.cookies;
   if (!fs.existsSync(source)) throw new Error(`Gemini app cookie DB not found at ${source}. Open the Gemini desktop app once.`);
-  try { return readCookieDatabase(source); } catch { /* the Gemini app holds the DB; copy it below */ }
-  const temp = path.join(os.tmpdir(), `arc-a2api-cookies-${process.pid}-${Date.now()}.db`);
+  try { return readCookieDatabase(source); } catch { /* the Gemini app may hold a lock; try a non-destructive snapshot copy */ }
+  const temp = path.join(os.tmpdir(), `arc-a2api-cookies-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
   try {
-    try {
-      fs.copyFileSync(source, temp);
-    } catch (error) {
-      if (process.platform !== 'win32') throw error;
-      // The Gemini desktop app keeps an exclusive lock on Cookies. Close it briefly, copy, then reopen it.
-      spawnSync('taskkill', ['/IM', 'Gemini.exe', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
-      const deadline = Date.now() + 4000;
-      let copied = false;
-      while (Date.now() < deadline) {
-        try { fs.copyFileSync(source, temp); copied = true; break; } catch { spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'sh', process.platform === 'win32' ? ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 150'] : ['-c', 'sleep 0.15'], { stdio: 'ignore', windowsHide: true, timeout: 3000 }); }
+    let copied = false;
+    let lastError = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.copyFileSync(source, temp);
+        copied = true;
+        break;
+      } catch (error) {
+        lastError = error;
+        sleepMs(80);
       }
-      restartGemini();
-      if (!copied) throw error;
+    }
+    if (!copied) {
+      throw new Error(`Gemini desktop cookie database is locked (${lastError?.code || 'EBUSY'}). Close the Gemini desktop app or import via Copy as cURL.`);
     }
     return readCookieDatabase(temp);
   } finally {
@@ -144,9 +171,12 @@ export function readElectronCookieRows({ dbPath } = {}) {
   }
 }
 
-export function decryptElectronCookies(rows, { localStatePath } = {}) {
+export function decryptElectronCookies(rows, { localStatePath, allowCustomDbPath = false } = {}) {
+  if (localStatePath !== undefined && allowCustomDbPath !== true) {
+    throw Object.assign(new Error('Custom Local State paths are disabled.'), { status: 400 });
+  }
   const paths = electronPaths();
-  const state = JSON.parse(fs.readFileSync(localStatePath || paths.localState, 'utf8'));
+  const state = JSON.parse(fs.readFileSync(allowCustomDbPath && localStatePath ? localStatePath : paths.localState, 'utf8'));
   const encryptedKey = state?.os_crypt?.encrypted_key;
   if (!encryptedKey) throw new Error('Gemini Local State has no os_crypt.encrypted_key.');
   const key = dpapiUnprotect(encryptedKey);
@@ -180,13 +210,14 @@ export function readElectronCookieHeader(options = {}) {
 }
 
 export async function readCookiesFromCdp(cdpUrl = 'http://127.0.0.1:9222') {
-  const base = String(cdpUrl).replace(/\/+$/, '');
-  const listRes = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(8000) });
+  const base = assertLoopbackCdpUrl(cdpUrl);
+  const listRes = await fetch(`${base}/json/list`, { redirect: 'error', signal: AbortSignal.timeout(8000) });
   if (!listRes.ok) throw new Error(`CDP /json/list returned HTTP ${listRes.status}`);
   const targets = await listRes.json();
   const page = targets.find((t) => t.type === 'page' && /gemini\.google\.com/.test(t.url || '')) || targets.find((t) => t.type === 'page') || targets[0];
   if (!page?.webSocketDebuggerUrl) throw new Error('No CDP page target found.');
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  const wsUrl = assertLoopbackWsUrl(page.webSocketDebuggerUrl);
+  const ws = new WebSocket(wsUrl);
   const cookies = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => { try { ws.close(); } catch { /* ignore */ } reject(new Error('CDP cookie read timed out')); }, 12000);
     ws.addEventListener('open', () => {

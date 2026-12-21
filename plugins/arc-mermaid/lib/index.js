@@ -12,7 +12,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const name = 'arc-mermaid';
-export const version = '0.2.0';
+export const version = '0.8.0';
 
 const KEEP = 12;
 const MAX_BYTES = 6 * 1024 * 1024;

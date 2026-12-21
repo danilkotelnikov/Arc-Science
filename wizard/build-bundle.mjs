@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const wizardDir = path.dirname(fileURLToPath(import.meta.url));
-const version = '0.7.0';
+const version = '0.8.0';
 const bundleName = `Arc-Harness-Wizard-${version}`;
 const buildRoot = path.join(root, 'build');
 const stageDir = path.join(buildRoot, bundleName);
@@ -59,7 +59,7 @@ fs.writeFileSync(path.join(stageDir, 'SHA256SUMS.txt'), lines.join('\n') + '\n',
 fs.chmodSync(path.join(stageDir, 'start.sh'), 0o755);
 const tar = spawnSync('tar.exe', ['-a', '-c', '-f', zipPath, '-C', buildRoot, bundleName], { encoding: 'utf8', windowsHide: true });
 if (tar.status !== 0) {
-  const zip = spawnSync('zip', ['-qr', zipPath, bundleName], { cwd: buildRoot, encoding: 'utf8' });
+  const zip = spawnSync('zip', ['-qr', zipPath, bundleName], { cwd: buildRoot, encoding: 'utf8', windowsHide: true });
   if (zip.status !== 0) {
     console.error('zip failed:', tar.stderr || tar.error || zip.stderr || zip.error);
     process.exit(1);

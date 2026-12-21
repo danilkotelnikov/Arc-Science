@@ -1,6 +1,6 @@
 {
   "name": "arc-a2api",
-  "version": "0.8.0-alpha.1",
+  "version": "0.8.0",
   "description": "A2API: Gemini App quota bridge for Arc Harness with multi-account management, tool calling and an English-only headless workflow.",
   "icon": "icon.svg",
   "type": "module",
@@ -29,7 +29,11 @@
       "patch": "./cordis.patch.yml"
     }
   },
+  "peerDependencies": {
+    "@arc-harness/arc-web": "*"
+  },
   "engines": {
-    "node": ">=22.19"
+    "node": ">=22.19",
+    "arc": ">=0.2.1-rc.2 <0.3.0"
   }
 }

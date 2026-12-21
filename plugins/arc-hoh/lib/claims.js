@@ -77,13 +77,15 @@ function update(g, start) {
   return [...changed];
 }
 
+const PUBLISHED_ID_RE = /^(?:(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)?10\.\d{4,9}\/\S+|arxiv:\s*\d{4}\.\d{4,5}(?:v\d+)?|pmid:\s*\d{4,10})$/i;
+
 function checkNode(g, ev) {
   if (!name(ev.id)) return 'a node needs a text id';
   if (g.nodes.has(ev.id)) return 'this node already exists';
   if (!KINDS.has(ev.kind)) return `unknown kind: ${ev.kind}`;
   if (ev.kind === 'evidence') {
     if (!LEVELS.includes(ev.level)) return 'evidence needs a level: machine-checked, measured, published, simulated, architecture or target';
-    if (ev.level === 'published' && !(name(ev.doi) && /^10\.\d{4,9}\/\S+$/.test(ev.doi))) return 'published evidence needs a DOI';
+    if (ev.level === 'published' && !(name(ev.doi) && PUBLISHED_ID_RE.test(ev.doi.trim()))) return 'published evidence needs a DOI, arXiv ID, or PMID';
   } else if (ev.level !== undefined || ev.doi !== undefined) return 'only evidence has a level or a DOI';
   if (ev.group !== undefined && !name(ev.group)) return 'a group must be a text name';
   if (ev.numbers !== undefined && !(Array.isArray(ev.numbers) && ev.numbers.every(name))) return 'numbers must be a list of texts';
@@ -228,6 +230,25 @@ export function recordToolpackEvidence(g, record = {}) {
   return { ok: true, id, sourceId: srcNodeId, touched: [...touchedSet].sort() };
 }
 
+function collectRetractedAncestors(g, startId) {
+  const retracted = [];
+  const visited = new Set();
+  const queue = [startId];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const node = g.nodes.get(cur);
+    if (node && node.status === 'retracted') retracted.push(node.id);
+    for (const dep of inputsOf(g, cur)) {
+      if (dep.rel === 'depends_on' && !visited.has(dep.from)) {
+        queue.push(dep.from);
+      }
+    }
+  }
+  return retracted;
+}
+
 export function evaluateEvidenceEngine(g, claimId, opts = {}) {
   const card = claimCard(g, claimId);
   if (!card) return { ok: false, error: `Unknown claim: ${String(claimId)}` };
@@ -238,14 +259,13 @@ export function evaluateEvidenceEngine(g, claimId, opts = {}) {
     .map((l) => g.nodes.get(l.from))
     .filter(Boolean);
 
-  const retractedSources = [];
+  const retractedSet = new Set(collectRetractedAncestors(g, claimId));
   for (const evNode of supportNodes) {
-    if (evNode.status === 'retracted') retractedSources.push(evNode.id);
-    for (const dep of inputsOf(g, evNode.id)) {
-      const up = g.nodes.get(dep.from);
-      if (up && up.status === 'retracted') retractedSources.push(up.id);
+    for (const rid of collectRetractedAncestors(g, evNode.id)) {
+      retractedSet.add(rid);
     }
   }
+  const retractedSources = [...retractedSet];
 
   const unverifiedFormal = supportNodes
     .filter((n) => n.level === 'machine-checked' && n.leanReceipt?.state !== 'pass')
@@ -256,7 +276,7 @@ export function evaluateEvidenceEngine(g, claimId, opts = {}) {
       n.trust > 0 &&
       (n.level !== 'machine-checked' || n.leanReceipt?.state === 'pass'),
   );
-  const passedL1 = activeSupports.length > 0 && retractedSources.length === 0 && unverifiedFormal.length === 0 && card.q > 0.5;
+  const passedL1 = card.status !== 'retracted' && card.trust > 0 && activeSupports.length > 0 && retractedSources.length === 0 && unverifiedFormal.length === 0 && card.q > 0.5;
 
   const evidenceNumbers = new Set();
   for (const evNode of activeSupports) {

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({ id: 'arc-hoh', factory: (require) => {
     'ledger.title': 'HoH ledger', 'ledger.loading': 'Loading trace…', 'ledger.ok': 'Chain intact, {n} entries',
     'ledger.broken': 'Chain broken at entry {n}', 'ledger.empty': 'No entries yet. Agents record proposals, freezes and gates here.',
     'ledger.filteredEmpty': 'No entries match the active filter.', 'ledger.error': 'Could not read the ledger.',
-    'type.propose': 'Proposal', 'type.freeze': 'Frozen', 'type.gate': 'Gate', 'type.decide': 'Decision', 'type.review': 'Review',
+    'type.propose': 'Proposal', 'type.freeze': 'Frozen', 'type.gate': 'Gate', 'type.decide': 'Decision', 'type.review': 'Review', 'type.research': 'Research',
     'verdict.accepted': 'Accepted', 'verdict.rejected': 'Rejected', 'verdict.unmet': 'Unmet', 'verdict.blocked': 'Blocked',
     'verdict.exit-ready': 'Exit ready', 'verdict.hold': 'Hold', 'verdict.approve': 'Approve', 'verdict.revise': 'Revise',
     'filter.all': 'All', 'filter.decisions': 'Decisions', 'filter.blocked': 'Blocked', 'filter.needsReview': 'Needs review',

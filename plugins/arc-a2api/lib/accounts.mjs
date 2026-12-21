@@ -21,6 +21,95 @@ export function storePath() {
   return path.join(dataDir(), 'accounts.json');
 }
 
+export function storeLockPath() {
+  return `${storePath()}.lock`;
+}
+
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+let lockDepth = 0;
+
+function sleepMs(ms) {
+  Atomics.wait(SLEEP_ARRAY, 0, 0, Math.max(1, ms));
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export function acquireStoreLock({ timeoutMs = 4000, staleMs = 15000 } = {}) {
+  if (lockDepth > 0) {
+    lockDepth += 1;
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        lockDepth = Math.max(0, lockDepth - 1);
+      }
+    };
+  }
+  fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+  const lockFile = storeLockPath();
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockFile, 'wx', 0o600);
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8');
+      fs.closeSync(fd);
+      lockDepth = 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        lockDepth = Math.max(0, lockDepth - 1);
+        try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+      };
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+      try {
+        const raw = fs.readFileSync(lockFile, 'utf8');
+        const info = JSON.parse(raw);
+        const age = Date.now() - (Number(info?.at) || 0);
+        if (age > staleMs || (info?.pid && !isPidAlive(Number(info.pid)))) {
+          try { fs.unlinkSync(lockFile); continue; } catch { /* retry */ }
+        }
+      } catch {
+        try {
+          const stat = fs.statSync(lockFile);
+          if (Date.now() - stat.mtimeMs > staleMs) {
+            fs.unlinkSync(lockFile);
+            continue;
+          }
+        } catch { /* retry */ }
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out acquiring A2API store lock at ${lockFile}.`);
+      }
+      sleepMs(15);
+    }
+  }
+}
+
+export function withStoreLock(fn, options) {
+  const release = acquireStoreLock(options);
+  let isAsync = false;
+  try {
+    const out = fn();
+    if (out && typeof out.then === 'function') {
+      isAsync = true;
+      return out.finally(release);
+    }
+    return out;
+  } finally {
+    if (!isAsync) release();
+  }
+}
+
 export function emptyStore() {
   return {
     version: STORE_VERSION,
@@ -52,13 +141,15 @@ export function loadStore() {
 }
 
 export function saveStore(store) {
-  fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
-  const file = storePath();
-  const temp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(temp, `${JSON.stringify(store, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(temp, file);
-  try { fs.chmodSync(file, 0o600); } catch { /* Windows accepts mode on create */ }
-  return file;
+  return withStoreLock(() => {
+    fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+    const file = storePath();
+    const temp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    fs.writeFileSync(temp, `${JSON.stringify(store, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temp, file);
+    try { fs.chmodSync(file, 0o600); } catch { /* Windows accepts mode on create */ }
+    return file;
+  });
 }
 
 export function accountIdFor(email, authUser) {
@@ -66,16 +157,25 @@ export function accountIdFor(email, authUser) {
   return `${safe || 'account'}-u${Number(authUser) || 0}`;
 }
 
+export function accountLabel(account) {
+  if (!account || typeof account !== 'object') return 'Account';
+  const cleanName = typeof account.name === 'string' ? account.name.trim() : '';
+  const cleanEmail = typeof account.email === 'string' ? account.email.trim() : '';
+  const cleanId = typeof account.id === 'string' ? account.id.trim() : '';
+  return ((cleanName && cleanName !== cleanEmail) ? cleanName : (cleanEmail || cleanName)) || cleanId || 'Account';
+}
+
 export function addOrUpdateAccount(store, input, { makeDefault = false } = {}) {
   const authUser = Number.isInteger(input.authUser) ? input.authUser : 0;
   const email = String(input.email || '').trim();
+  const customName = typeof input.name === 'string' ? input.name.trim() : '';
   const id = input.id || accountIdFor(email, authUser);
   const existing = store.accounts.find((a) => a.id === id) ||
     store.accounts.find((a) => a.email && email && a.email.toLowerCase() === email.toLowerCase() && a.authUser === authUser);
   const now = new Date().toISOString();
   const record = existing || {
     id,
-    name: input.name || email || `Account ${authUser + 1}`,
+    name: customName || email || `Account ${authUser + 1}`,
     email,
     authUser,
     cookies: '',
@@ -87,7 +187,7 @@ export function addOrUpdateAccount(store, input, { makeDefault = false } = {}) {
     cooldownUntil: null,
     models: [],
   };
-  if (input.name) record.name = input.name;
+  if (customName) record.name = customName;
   if (email) record.email = email;
   record.authUser = authUser;
   if (input.cookies) record.cookies = input.cookies;
@@ -212,10 +312,13 @@ export function publicAccounts(store) {
 }
 
 export function publicStore(store) {
+  const def = store.accounts.find((a) => a.id === store.defaultAccountId);
+  const label = def ? accountLabel(def) : null;
   return {
     version: STORE_VERSION,
     defaultAccountId: store.defaultAccountId,
-    defaultEmail: store.accounts.find((a) => a.id === store.defaultAccountId)?.email || null,
+    defaultAccount: label,
+    defaultEmail: label,
     gateway: { host: store.gateway.host, port: store.gateway.port, keyConfigured: Boolean(store.gateway.key) },
     accounts: publicAccounts(store),
   };

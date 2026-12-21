@@ -30,6 +30,10 @@ fn parse_server_name(host: &str) -> Result<ServerName<'static>, String> {
         .map_err(|e| format!("invalid TLS server name '{host}': {e}"))
 }
 
+pub fn server_name_for_host(host: &str) -> Result<ServerName<'static>, String> {
+    parse_server_name(host)
+}
+
 pub fn validate_host(host: &str) -> Result<(), String> {
     parse_server_name(host).map(|_| ())
 }
@@ -49,18 +53,59 @@ fn shared_config() -> Arc<ClientConfig> {
         .clone()
 }
 
-fn ip_allowed(ip: IpAddr) -> bool {
+pub(crate) fn ip_allowed(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_zero_net = o[0] == 0;
+            let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+            let is_benchmark = o[0] == 198 && (o[1] & 0xfe) == 18;
+            let is_doc = (o[0] == 192 && o[1] == 0 && o[2] == 2)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 113);
+            let is_reserved = o[0] >= 240;
             !(v4.is_loopback()
                 || v4.is_unspecified()
                 || v4.is_link_local()
                 || v4.is_multicast()
-                || v4.is_private())
+                || v4.is_private()
+                || is_zero_net
+                || is_cgnat
+                || is_benchmark
+                || is_doc
+                || is_reserved)
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return ip_allowed(IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
+            // IPv4-compatible ::w.x.y.z or NAT64 64:ff9b::/96 or 64:ff9b:1::/48
+            if segs[..6] == [0; 6]
+                || segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+                || segs[..3] == [0x0064, 0xff9b, 0x0001]
+            {
+                let v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                return ip_allowed(IpAddr::V4(v4));
+            }
+            // 6to4 2002::/16 embeds IPv4 in segments 1..=2
+            if segs[0] == 0x2002 {
+                let v4 = std::net::Ipv4Addr::new(
+                    (segs[1] >> 8) as u8,
+                    (segs[1] & 0xff) as u8,
+                    (segs[2] >> 8) as u8,
+                    (segs[2] & 0xff) as u8,
+                );
+                return ip_allowed(IpAddr::V4(v4));
+            }
+            // Teredo 2001:0000::/32 and documentation 2001:db8::/32
+            if segs[0] == 0x2001 && (segs[1] == 0x0000 || segs[1] == 0x0db8) {
+                return false;
             }
             !(v6.is_loopback()
                 || v6.is_unspecified()
@@ -83,12 +128,12 @@ pub fn connect_tls(host: &str, port: u16, timeout: Duration) -> Result<Box<dyn S
         .to_socket_addrs()
         .map_err(|e| format!("DNS resolution failed for {host}:{port}: {e}"))?;
 
-    let literal_ip = host.parse::<IpAddr>().is_ok();
+    let allow_local = host.parse::<IpAddr>().is_ok() || host.eq_ignore_ascii_case("localhost");
     let mut connected_tcp: Option<TcpStream> = None;
     let mut last_err: Option<String> = None;
 
     for addr in addrs {
-        if !literal_ip && !ip_allowed(addr.ip()) {
+        if !allow_local && !ip_allowed(addr.ip()) {
             last_err = Some(format!(
                 "upstream resolved to disallowed address {}",
                 addr.ip()
@@ -148,6 +193,7 @@ pub fn connect_tls(host: &str, port: u16, timeout: Duration) -> Result<Box<dyn S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn validate_host_accepts_dns_and_ip_literals() {
@@ -192,5 +238,22 @@ mod tests {
             Err(err) => err,
         };
         assert!(zero_timeout.contains("timeout"));
+
+        // DNS-rebinding SSRF ranges (0.0.0.0/8, CGNAT, NAT64, 6to4, Teredo) must be rejected
+        for blocked in [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(0, 1, 2, 3)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1)),
+            "::1".parse().unwrap(),
+            "::ffff:127.0.0.1".parse().unwrap(),
+            "64:ff9b::7f00:1".parse().unwrap(),
+            "2002:7f00:1::1".parse().unwrap(),
+            "2001:0::1".parse().unwrap(),
+        ] {
+            assert!(!ip_allowed(blocked), "expected ip_allowed to block {blocked}");
+        }
+        assert!(ip_allowed(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
     }
 }

@@ -1,83 +1,36 @@
 # Roadmap
 
-Status: Partly. Phases 0, 1, 1b, 2, 3, and 4 run in version 0.5.0; Phase 5 benchmark runners and Phase 6 native and installer modules are built, while the public benchmark run and upstream source fork remain planned.
+Status: Active at version `0.8.0` (`21.XII.2026`). Phases 0 through 8 ship in a single repository directory (`ArcHarnessApp`) with ten built-in plugins and eight pure-Rust workspace crates. Legacy Go gateway sources, external AGPL browser submodules, and retired worktree layouts are omitted.
 
 ## Order
 
-The app works first, then claims, then proof. Nothing new goes in unless the app opens, Settings works and a real model replies. `test/desktop-journey.mjs` checks that.
+The desktop shell and pure-Rust binaries start cleanly first, followed by calibrated claiming, independent cross-family verification, and reproducible release bundles. `npm test`, `cargo test --manifest-path native/Cargo.toml --workspace --locked`, and `npm run doctor` check every phase before a release lands.
 
-| Phase | What | State | Proof |
+| Phase | Scope | State in 0.8.0 | Verification |
 |---|---|---|---|
-| 0. Working basics | The gateway restarts itself and passes long requests. Google Vertex replies with `thought_signature` replay. Choreographed 7.4 s startup intro with `Skip intro`. Running labels shine from one gradient. | Built | `build-check.mjs` and `desktop-journey.mjs` |
-| 1. Lean Arc Harness | Coding view row removed, Trace tab, crawl in three phases, install with undo. | Built | Crawl and gate reports |
-| 1b. App look | Built-in plugins leave Settings. One unified C2 console joins Research, Memory, Molecullage and Prose with Servers, Keys, Apps and Audit. | Built (`arc-core` 0.2.0) | `plugins/arc-core/test/ui-panel.test.mjs` |
-| 2. Memory upgrade | Five-label note policy, secret rejection, near-twin supersede, fail-open Cammut breaker, and TOFU SSH server deploy. | Built (`arc-core` 0.2.0) | `plugins/arc-core/test/core.test.mjs` |
-| 3. Claims and rating | Held-out patch replay gate, Bayesian hypothesis tree, claim graph, Dawid-Skene source reliability, branch budgets, decision checkpoints, and Brier-calibrated Intuition Router. | Built (`arc-hoh` 0.4.0) | `plugins/arc-hoh/test/*.test.mjs` |
-| 4. Research session, Arc Kit, Shelf and Workshop | Shared `arc-core` MCP and skills, built-in read routes, three panes, decision map, 30-day consent dialog, Shelf reference library, Workshop toolpacks, `arc-molecullage` studio, and `arc-mermaid` chat diagram renderer. | Built (`0.5.0`) | `npm test` across all six plugins |
-| 5. Benchmark proof | Startup speed baseline (`tools/measure-start.mjs`) and headless benchmark runner (`tools/bench-runner.mjs`) built; public benchmark campaign open. | Runners built; public run planned | Score against published agents, same budget |
-| 6. Native and public | Windows installer (`tools/package.mjs`, `installer/arc-harness.iss`), vendored bundle license audit, loopback `127.0.0.1` Cammut gateway, settings-only profile pruner, and Rust `native/arc-validators` built; upstream source fork open. | Core slices N0–N9 built; source fork planned | `native-transition.test.mjs` and `cargo test` |
+| Phase 0. Working basics | Pure-Rust loopback gateway (`127.0.0.1:7424`) with `run` keeper (`127.0.0.1:7423`), live SSE chunk streaming, 240 s reasoning timeout, `thought_signature` continuity, 5x 429/503 retry, and 7.4 s skippable AS cube intro. | Built | `cargo test -p arc-gateway-rs` and `test/build-check.mjs` |
+| Phase 1. Lean workbench | Unused screens disabled, interactive Trace sidebar tab, reversible `~/.arc` data folder, two-generation rollback updater covering all ten plugins and ten native binaries, and unified `0.8.0` version sync. | Built | `scripts/version-sync.mjs` and `plugins/arc-core/test/updater.test.mjs` |
+| Phase 1b. Unified C2 console | Five Console views (`Research`, `Memory`, `Figures`, `Prose`, `Status`), standalone `Releases`, and `Settings` pages (`General`, `Models`, `Memory`, `Connections`, `Access`, `Add-ons`, `Updates`, `Advanced`) with Browser-OAuth for Muse Code, Google AI Ultra, A2API, and Cammut. | Built | `plugins/arc-core/test/ui-panel.test.mjs` and `cargo test -p arc-ui` |
+| Phase 2. Memory and 1M index | Five-label note policy, fail-closed `R007` secret and `6+4` PAN redaction, write-once SHA-256 1M Library index, Jaccard write-time supersession, Cammut failover breaker, and TOFU SSH deployment state. | Built | `plugins/arc-core/test/library-index.test.mjs` and `cargo test -p arc-kit-mcp` |
+| Phase 3. Verification and claiming | Harness-of-Harness `hoh_propose`, `hoh_freeze`, `hoh_gate`, `hoh_verify_ledger`, `hoh_decide`, and `hoh_research` tools; Change Tree `P1` to `P10`; Bayesian hypothesis tree; transitive `depends_on` claim graph; Dawid-Skene source reliability; 13-state validated task graph; and two-fold Platt VOI router. | Built | `plugins/arc-hoh/test/*.test.mjs` and `cargo test -p arc-hoh-core` |
+| Phase 4. Studios, web, and security | `arc-molecullage` five-gate studio (`overplate = 0`), deterministic `arc-mermaid` chat renderer, `arc-a2api` quota bridge, tiered `arc-web-crawler`, `arc-arxloit` defensive lookup core, `arc-redroom` guardrail door, and two-band prose gate. | Built | `npm test` across all ten plugins |
+| Phase 5. Benchmark proof | Startup speed meter (`tools/measure-start.mjs`), deterministic headless harness (`tools/bench-runner.mjs`), and calibrated cross-family science benchmark (`tools/science-bench.mjs`). | Built | `test/science-bench.test.mjs` and `cargo test -p arc-runtime` |
+| Phase 6. Pure-Rust workspace and release | Eight pure-Rust MIT crates (`arc-validators`, `arc-hoh-core`, `arc-cli`, `arc-kit-mcp`, `arc-gateway-rs`, `arc-runtime`, `arc-ui`, `archer` with `donut-browser-daemon` and `donutbrowser`), five-target CI matrix, Companion Wizard, and GitHub Release bundler. | Built | `test/rust-workspace.test.mjs` and `tools/rust-dist.mjs --manifest-check` |
+| Phase 7. Formal kernel and Crew safety | Lean 4 `v4.34.1` specifications (`lean/ArcValidators.lean`, `lean/ArcCheckers.lean`), banned-axiom gate (`tools/lean-gate.mjs`), eight Crew role contracts, and integrator-only commit guard. | Built | `plugins/arc-hoh/test/formal.test.mjs` and `tools/lean-gate.mjs` |
+| Phase 8. Agentic research upgrades (`Nov-Dec 2026`) | PACE compute-parity and attention-tax meter, leakage-aware finite-sample conformal bands, `untrusted_subagent` taint lattice, TTL-expiring writable-role file leases with orphan crash recovery, `/muse` and `/gpt` `T3` cross-family routing, and `arc doctor` enterprise audit. | Built | `npm run doctor` and `arc doctor` |
 
-## Arc Kit, Shelf and Workshop
+## Agentic research synthesis (`Oct-Dec 2026`)
 
-Arc Harness shares its core across hosts through **Arc Kit**: rule files at Depth 0, Agent Skills and the `arc-core` MCP server at Depth 1, hooks and a plugin bundle at Depth 2, and the headless `arc` command and ACP agent at Depth 3. Even when a host has no hook system, `arc-core` enforces two rules in code: only a checker other than the builder can record an accepted verdict, and every side-effecting tool call requires a consent token issued by the window or terminal.
+Nineteen primary preprints from October through December 2026 were verified against full text and distilled into Phase 8 mechanisms and upcoming `0.9.0` milestones:
 
-Agent work uses four typed layers. The **Thought** layer summarises one step and drops the raw trace. The **Intuition** layer runs a small fast model to return probabilities for routing, risk and effort, checked by Brier score. The **Decision** layer writes a YAML record of options, choice, evidence, reversibility and check. The **Claim** layer records a statement with its evidence level and traced numbers in the claim graph.
+1. **Compute parity and whole-system efficiency (`arXiv:2612.13801`, `arXiv:2612.02442`, `arXiv:2611.17610`, `arXiv:2611.33098`)**: Running one fixed checkpoint across eight harnesses on 230 tasks exposes a nearly threefold token-cost spread (`arXiv:2612.13801`), while `PACE` (`arXiv:2611.17610`) shows that multi-agent fan-out must beat an equal-compute single-agent baseline to justify coordination overhead. `Freehand` (`arXiv:2612.02442`) and `Delegent` (`arXiv:2611.33098`) confirm that minimal shell access, agent-owned memory, explicit budget meters, and bounded subtask delegation cut cost without losing accuracy. Arc Harness enforces `evaluateComputeParity` and `enforceSubagentCall` in both Node and Rust.
+2. **Leakage-free conformal claiming and deterministic verification (`arXiv:2612.27189`, `arXiv:2610.34577`, `arXiv:2611.17440`)**: Across 48 fine-tuned checkpoints, calibration examples encountered during training break conformal coverage guarantees (`arXiv:2612.27189`). Trajectory parsing across 143,209 agent runs (`arXiv:2611.17440`) and verification boundary analysis (`arXiv:2610.34577`) show that harnesses must separate deterministic execution checks from correlated self-grading. Arc Harness strips leaked splits in `conformalPredictionBand`, pairs two-fold out-of-fold Platt scaling with ten-family cross-family isolation, and walks transitive `depends_on` retractions in `claims.js`.
+3. **Inspectable orchestration and subagent taint isolation (`arXiv:2612.03504`, `arXiv:2611.38998`, `arXiv:2611.17883`, `arXiv:2611.15754`, `arXiv:2612.10899`)**: Executable coordination scripts (`COS`, `arXiv:2612.03504`), node-edge-graph harness constraints (`MASH`, `arXiv:2611.38998`), interaction-level protocol tuning (`MultiLoop`, `arXiv:2611.15754`), and flexible stage invocation (`Mathes`, `arXiv:2612.10899`) outperform rigid static pipelines, while `ReMA` and `SecMAS` (`arXiv:2611.17883`) demonstrate that compromised subagents can skew aggregation rules. Arc Harness tracks `untrusted_subagent` in its monotone taint lattice and blocks exit until cross-family verification holds.
+4. **Asynchronous persistent leases and role boundaries (`arXiv:2611.31205`, `arXiv:2611.20218`)**: Asynchronous persistent group agents (`ACAP`, `arXiv:2611.31205`) and organizational repository benchmarks across 101 codebases and 26 bounded roles (`SWE-CoWork`, `arXiv:2611.20218`) highlight shared-file deadlocks and specification drift. Arc Harness restricts `FileLeaseTable` write leases to `lead`, `builder`, `lean-prover`, and `integrator`, normalizes paths across operating systems, expires stale leases by TTL, and reclaims orphan leases when a subagent stops.
+5. **Continual self-improvement memory and legacy-vulnerability pruning (`arXiv:2612.00604`, `arXiv:2611.18856`, `arXiv:2611.14009`, `arXiv:2611.21056`, `arXiv:2611.11455`)**: `CLEA` (`arXiv:2612.00604`), `SIM` (`arXiv:2611.18856`), `CAMP-II` (`arXiv:2611.14009`), and `Elite` (`arXiv:2611.21056`) show that continual memory must record edit rationales and invalidate stale rules when upstream policies shift. `arXiv:2611.11455` demonstrates that vulnerable or obsolete neighbor files in a repository cause coding agents to replicate matching security flaws. Compacting Arc Harness into one directory and deleting retired Go, AGPL, and unused helper scripts removes stale neighbor patterns directly.
 
-The **Shelf** is a local, version-pinned reference corpus searched before a task. The **Workshop** loads software and MCP toolpacks on a task signal (Structure, CAD, 3D, 2D, App, Science compute, and the scope-gated `Inspect` reverse-engineering pack). The Molecullage 231-source library, eight-domain software and model atlas, and 56-rule anti-overplating grammar (`overplate = 0`) form the first verified Shelf and toolpack vertical for the Molecullage workspace (`arc-molecullage`).
+## Planned for 0.9.0
 
-The **Memory server deploy tab** deploys Hindsight, the Cammut gateway and a reverse proxy to a user's Linux server over SSH. A native main-process password dialog holds the one-time password in memory for the first login so that no password enters the WebView, URLs, storage or logs.
-
-## The goal
-
-Arc Harness should stop being a package-based system. It should start with one fixed set of features and keep the upstream code compatible.
-It should also have a place for a memory server and for its client. Rust is used only where it saves measured time or removes a dependency.
-
-The chosen path is option A on the page [Plugins and why the package model goes away](Plugins-and-why-the-package-model-goes-away).
-Keep the module system inside the app. Freeze one composition. Remove pnpm and the registry. First patch the current kit, then fork the upstream source.
-For the zero-DSH full-Rust successor architecture and precompiled Windows, ARM, and Linux binaries, see [Clean-room Rust rebuild](Clean-room-Rust-rebuild).
-
-## Phase 6 in detail
-
-Each item is small and has a proof. Each goes through the review checklist on the page [A review checklist](How-we-check-our-work).
-
-| Work item | State in 0.5.0 | Proof |
-|---|---|---|
-| Pin the upstream release | Built in `lib/native/upstream-diff.mjs` and `brandtext/upstream-manifest.json`; building upstream from source remains planned. | Manifest hash report in `native-transition.test.mjs` |
-| Close the plugin manager | Lean core switches off the Plugins page, and `lib/native/runtime-guard.mjs` blocks `pnpm` and registry probes in tests. Removing `pnpm` from the upstream archive awaits the source fork. | `ui-crawl.mjs --lean` and `native-transition.test.mjs` |
-| Fold in the kept plugins | All six Arc plugins live in `plugins/`, and `lib/native/vendor-bundler.mjs` stages them with a license audit. Folding them into a single unpatched archive awaits the source fork. | `native-transition.test.mjs` |
-| Memory gateway | `lib/native/cammut-gateway.mjs` implements the loopback `127.0.0.1` Bearer-authenticated Cammut gateway, and `plugins/arc-core/lib/deploy.js` deploys Hindsight and Cammut over TOFU SSH. System credential-store storage remains planned. | `native-transition.test.mjs` and `plugins/arc-core/test/core.test.mjs` |
-| Cammut client tab | `plugins/arc-core` provides the C2 console (Memory and Servers panels) plus TOFU SSH server deployment; system credential-store storage remains planned. | `plugins/arc-core/test/ui-panel.test.mjs` |
-| Memory policy | Built in `plugins/arc-core` (five-label note policy, secret rejection, near-twin supersede, and fail-open Cammut breaker) alongside the `arc-hoh` prompt contract. | `plugins/arc-core/test/core.test.mjs` |
-| Vendor the kept plugins | Built in `brandtext/upstream-manifest.json` and `lib/native/vendor-bundler.mjs`, generating `THIRD_PARTY_NOTICES`. | `native-transition.test.mjs` |
-| Settings-only profile | `lib/native/settings-profile.mjs` implements the settings-only profile pruner; removing `node_modules` at boot awaits the source fork. | `native-transition.test.mjs` |
-| Source fork | `lib/native/module-table.mjs` generates deterministic Cordis module tables; the full upstream source fork remains planned. | Same hash twice (`native-transition.test.mjs`) |
-| Rust parts | Built in `native/arc-validators` (zero-dependency Rust crate for SHA-256, prose rules, secret scans, hook guards, SVG bounds, network grants and seal guards). | `cargo test --manifest-path native/arc-validators/Cargo.toml` |
-| Public release | Windows installer staging (`tools/package.mjs`, `installer/arc-harness.iss`), releases `0.1.0` to `0.5.0`, and SHA-pinned Node + Rust CI are built; upstream source fork and first-run wizard remain planned. | `test/package.test.mjs` and `npm run scan` |
-
-Cammut is a separate memory server that users run themselves. Arc Harness connects through `arc-hoh`, the `arc-core` MCP tools and C2 console, and the loopback gateway module in `lib/native/cammut-gateway.mjs`. See [Connect your Cammut server](Connect-your-Cammut-server).
-
-## Order
-
-The first three items come first, because they remove the packages. The memory gateway, the client tab, the memory policy and vendoring the plugins follow.
-The settings-only profile and the source fork finish the package story. Rust parts come after that, where their files do not overlap.
-The public release comes last, because it needs the source fork, the client tab and a decided license for the merged work.
-
-## What a public release needs
-
-- Credit to the original, with the upstream license text and copyright line. This repository already has it. See [Credits and licenses](Credits-and-licenses).
-- No binary of the upstream app in the repository. Today the kit rebuilds from your own copy of the original archive. A release would build from source or fetch the upstream release at build time.
-- No personal data. The repository holds a scan for it, and CI runs it with generic patterns. Run it yourself with `npm run scan`.
-- A first run for any user. A wizard asks for the address of your memory server and your API keys.
-- A default memory policy, shipped as a documented file.
-
-## Built in 0.5.0
-
-- The archive build kit (`tools/build.mjs`) with patches 1 to 17, including Google `thought_signature` tool continuity and the 7.4-second choreographed AS cube intro. See [Build from source](Build-from-source).
-- The clean-room rename: packages `@arc-harness/arc-*`, the runtime folder `arc/`, the command `arc`, the data folder `~/.arc` and the variable `ARC_HOME`.
-- Six built-in Arc plugins: `arc-hoh` (`0.4.0`), `arc-core` (`0.2.0`), `arc-theme` (`0.6.0`), `arc-mode` (`0.2.0`), `arc-molecullage` (`0.1.0`), and `arc-mermaid` (`0.2.0`).
-- Windows installer staging (`tools/package.mjs`, `installer/arc-harness.iss`), benchmark runners (`tools/measure-start.mjs`, `tools/bench-runner.mjs`), Phase 6 native transition modules (`lib/native/`), and zero-dependency Rust validators (`native/arc-validators`).
-- This repository, with the wiki, privacy scan, changelog, citation file and SHA-pinned Node + Rust CI in `.github/workflows/ci.yml`.
-
-## What is not decided
-
-The license of the merged work in a final release. The interface is English only today.
+- **Signed multi-OS desktop installers**: Authenticode signing on Windows and Apple notarization on macOS once operator signing certificates are provisioned in GitHub Actions secrets.
+- **Public equal-compute benchmark publication**: Full cross-family public leaderboard run under `PACE` (`arXiv:2611.17610`) six-dimensional resource vectors using `tools/bench-runner.mjs` and `tools/science-bench.mjs`.
+- **Executable orchestration scripts (`COS` / `MASH`)**: First-class typed orchestration transcripts inside `arc-runtime` recording node, edge, and graph topology diffs into Cammut `SIM` cards (`arXiv:2612.03504`, `arXiv:2611.38998`, `arXiv:2611.18856`).

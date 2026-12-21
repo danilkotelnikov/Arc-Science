@@ -254,7 +254,7 @@ mod tests {
     fn temp_dir(name: &str) -> PathBuf {
         static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
         let n = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join(format!(
             "arc_gateway_vertex_{name}_{}_{n}",
             std::process::id()
         ));

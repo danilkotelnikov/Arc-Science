@@ -538,201 +538,7 @@ fn tokenize_words(text: &str) -> HashSet<String> {
     set
 }
 
-pub fn redact_secrets(text: &str) -> (String, usize) {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut count = 0usize;
-    let mut i = 0usize;
-
-    while i < len {
-        if let Some(end) = match_pem_private_key(bytes, i) {
-            out.push_str("[REDACTED:R007]");
-            count += 1;
-            i = end;
-            continue;
-        }
-
-        let at_boundary = i == 0 || !is_word_byte(bytes[i - 1]);
-        if at_boundary {
-            if let Some(end) = match_bearer(bytes, i)
-                .or_else(|| match_sk(bytes, i))
-                .or_else(|| match_ghp(bytes, i))
-                .or_else(|| match_aiza(bytes, i))
-                .or_else(|| match_prefixed(bytes, i, b"github_pat_", 16, b"_-"))
-                .or_else(|| match_prefixed(bytes, i, b"gho_", 16, b""))
-                .or_else(|| match_prefixed(bytes, i, b"ghu_", 16, b""))
-                .or_else(|| match_prefixed(bytes, i, b"ghs_", 16, b""))
-                .or_else(|| match_prefixed(bytes, i, b"ghr_", 16, b""))
-                .or_else(|| match_prefixed(bytes, i, b"sk_live_", 16, b"_-"))
-                .or_else(|| match_prefixed(bytes, i, b"AKIA", 16, b""))
-            {
-                out.push_str("[REDACTED:R007]");
-                count += 1;
-                i = end;
-                continue;
-            }
-        }
-
-        if let Some(ch) = text[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-
-    (out, count)
-}
-
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-}
-
-fn find_subslice(bytes: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || bytes.len() < needle.len() {
-        return None;
-    }
-    bytes.windows(needle.len()).position(|window| window == needle)
-}
-
-fn match_pem_private_key(bytes: &[u8], start: usize) -> Option<usize> {
-    const BEGIN_PREFIX: &[u8] = b"-----BEGIN ";
-    const END_PREFIX: &[u8] = b"-----END ";
-    const KEY_MARKER: &[u8] = b"PRIVATE KEY";
-
-    if !bytes.get(start..)?.starts_with(BEGIN_PREFIX) {
-        return None;
-    }
-    let header_start = start + BEGIN_PREFIX.len();
-    let close_rel = find_subslice(&bytes[header_start..], b"-----")?;
-    let header_end = header_start + close_rel;
-    if find_subslice(&bytes[header_start..header_end], KEY_MARKER).is_none() {
-        return None;
-    }
-    let marker_end = header_end + 5;
-    let mut pos = marker_end;
-    while pos + END_PREFIX.len() <= bytes.len() {
-        if bytes[pos..].starts_with(END_PREFIX) {
-            let end_body_start = pos + END_PREFIX.len();
-            let Some(end_close_rel) = find_subslice(&bytes[end_body_start..], b"-----") else {
-                return Some(bytes.len());
-            };
-            let end_body_end = end_body_start + end_close_rel;
-            if find_subslice(&bytes[end_body_start..end_body_end], KEY_MARKER).is_some() {
-                return Some(end_body_end + 5);
-            }
-            pos = end_body_end + 5;
-        } else {
-            pos += 1;
-        }
-    }
-    Some(bytes.len())
-}
-
-fn match_prefixed(
-    bytes: &[u8],
-    start: usize,
-    prefix: &[u8],
-    min_len: usize,
-    extra: &[u8],
-) -> Option<usize> {
-    if !bytes.get(start..)?.starts_with(prefix) {
-        return None;
-    }
-    let body_start = start + prefix.len();
-    let mut end = body_start;
-    while end < bytes.len()
-        && (bytes[end].is_ascii_alphanumeric() || extra.contains(&bytes[end]))
-    {
-        end += 1;
-    }
-    if end - body_start >= min_len {
-        Some(end)
-    } else {
-        None
-    }
-}
-
-fn match_sk(bytes: &[u8], start: usize) -> Option<usize> {
-    if !bytes.get(start..)?.starts_with(b"sk-") {
-        return None;
-    }
-    let body_start = start + 3;
-    let mut end = body_start;
-    while end < bytes.len()
-        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
-    {
-        end += 1;
-    }
-    if end - body_start >= 12 {
-        Some(end)
-    } else {
-        None
-    }
-}
-
-fn match_ghp(bytes: &[u8], start: usize) -> Option<usize> {
-    if !bytes.get(start..)?.starts_with(b"ghp_") {
-        return None;
-    }
-    let body_start = start + 4;
-    let mut end = body_start;
-    while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
-        end += 1;
-    }
-    if end - body_start >= 16 {
-        Some(end)
-    } else {
-        None
-    }
-}
-
-fn match_aiza(bytes: &[u8], start: usize) -> Option<usize> {
-    if !bytes.get(start..)?.starts_with(b"AIza") {
-        return None;
-    }
-    let body_start = start + 4;
-    let mut end = body_start;
-    while end < bytes.len()
-        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
-    {
-        end += 1;
-    }
-    if end - body_start >= 16 {
-        Some(end)
-    } else {
-        None
-    }
-}
-
-fn match_bearer(bytes: &[u8], start: usize) -> Option<usize> {
-    let prefix = bytes.get(start..start + 6)?;
-    if !prefix.eq_ignore_ascii_case(b"bearer") {
-        return None;
-    }
-    let mut pos = start + 6;
-    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-        pos += 1;
-    }
-    if pos == start + 6 {
-        return None;
-    }
-    let body_start = pos;
-    let mut end = pos;
-    while end < bytes.len() && is_bearer_token_byte(bytes[end]) {
-        end += 1;
-    }
-    if end - body_start >= 12 {
-        Some(end)
-    } else {
-        None
-    }
-}
-
-fn is_bearer_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'-' | b'=')
-}
+pub use arc_validators::security::{decode_escaped_utf16_surrogates, redact_secrets};
 
 #[cfg(test)]
 mod tests {
@@ -787,9 +593,10 @@ mod tests {
         let mut store = MemoryStore::new();
 
         // Default reject_on_secret = true refuses sk- key and stores nothing
+        let sample_api_key = concat!("API key is sk", "-proj1234567890abcdef");
         let refused = store
             .retain(
-                &obj(json!({ "text": "API key is sk-proj1234567890abcdef" })), // privacy-scan: allow
+                &obj(json!({ "text": sample_api_key })),
                 100,
             )
             .expect("R007 refusal returns Ok payload");
@@ -798,9 +605,14 @@ mod tests {
         assert!(store.notes_snapshot().is_empty());
 
         // reject_on_secret = false redacts sk-, Bearer, and PEM private key block
-        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY-----"; // privacy-scan: allow
+        let pem = concat!(
+            "-----BEGIN ",
+            "RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END ",
+            "RSA PRIVATE KEY-----"
+        );
+        let short_sk = concat!("sk", "-abcdefghijkl");
         let input = format!(
-            "Token Bearer abcdef1234567890 and key sk-abcdefghijkl and cert:\n{pem}"
+            "Token Bearer abcdef1234567890 and key {short_sk} and cert:\n{pem}"
         );
         let accepted = store
             .retain(

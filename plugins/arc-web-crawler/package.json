@@ -1,7 +1,7 @@
 {
   "name": "arc-web-crawler",
-  "version": "0.8.0-alpha.1",
-  "description": "Open-source tiered web search, stealth fetcher, anti-bot/CAPTCHA verifier, and structured content analyzer for Arc Harness (Scrapling + Patchright + Trafilatura + DDGS + PyMuPDF).",
+  "version": "0.8.0",
+  "description": "Managed research crawler with native search/fetch providers, browser instrumentation, source indexing and a packaged native engine.",
   "icon": "icon.svg",
   "type": "module",
   "license": "MIT",
@@ -16,12 +16,15 @@
   "files": [
     "lib",
     "py",
+    "bin",
+    "mcp",
     "cordis.patch.yml",
     "README.md",
     "icon.svg",
     "locale"
   ],
   "scripts": {
+    "build:engine": "python tools/build_engine.py",
     "test": "node --test test/crawler.test.mjs"
   },
   "arc": {

@@ -7,9 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { check as proseGateCheck, repair as proseGateRepair, verifyRewrite as proseGateVerify } from './prose-gate.js';
+import { evaluateHookify, extractLatestUserPrompt, extractStopText, hookifyPolicyText, loadHookifyRules } from './hookify.js';
+import { redactSecrets } from './memory-policy.js';
 
 export const name = 'arc-core';
-export const version = '0.8.0-alpha.1';
+export const version = '0.8.0';
 export const inject = ['tools'];
 
 export const DEFAULT_SHELF = Object.freeze([
@@ -443,17 +445,19 @@ export function createArcCoreServer(opts = {}) {
     if (!tagCheck.ok) {
       return { ok: false, error: tagCheck.error };
     }
+    const cleanText = redactSecrets(text).clean;
+    const cleanContext = typeof context === 'string' ? redactSecrets(context).clean.trim() : '';
     // The prose gate at retain time. A note tagged voice:public speaks for the author and is refused on an error, with
     // the place, the sentence and an allowed sentence. Any other note reports to the owner and is kept with a tag.
     const isPublic = tagCheck.tags.includes('voice:public');
-    const prose = proseCheck({ text, zone: isPublic ? 'public' : 'report' });
+    const prose = proseCheck({ text: cleanText, zone: isPublic ? 'public' : 'report' });
     if (isPublic && !prose.ok) return { ok: false, error: 'The prose gate refused this public note', prose };
     const noted = prose.findings.some((f) => f.rule === 'SELF_UNDERCUT') ? ['prose:undercut'] : [];
 
     const entry = {
       id: `mem-${memoryStore.length + 1}`,
-      text: text.trim(),
-      context: typeof context === 'string' ? context.trim() : '',
+      text: cleanText.trim(),
+      context: cleanContext,
       tags: [...tagCheck.tags, ...noted.filter((t) => !tagCheck.tags.includes(t))],
       createdAt: new Date().toISOString(),
     };
@@ -588,11 +592,17 @@ const HOST_TOOL_SPECS = {
   },
   'toolpack.load': {
     safeName: 'toolpack_load',
+    alwaysAdapt: true,
     description: 'Load an authorized Arc Harness toolpack.',
     parameters: obj({ pack: s('Toolpack id.'), target: s('Target path.') }, ['pack']),
     outputSchema: obj({ ok: bool(), rule: s(), error: s(), pack: s(), name: s(), domain: s(), tools: arr(s()), target: s() }, ['ok']),
     adaptExecute: (fn, { hostScope }) => (args) => {
-      const out = normalizeJson(fn({ ...(args && typeof args === 'object' ? args : {}), scope: hostScope }));
+      if (!hostScope || hostScope.authorized !== true) {
+        return { ok: false, rule: 'R009', error: 'Toolpack loading requires an authorized host scope' };
+      }
+      const cleanArgs = args && typeof args === 'object' ? { ...args } : {};
+      delete cleanArgs.scope;
+      const out = normalizeJson(fn({ ...cleanArgs, scope: hostScope }));
       if (out && out.target === null) delete out.target;
       return out;
     },
@@ -668,8 +678,8 @@ function createCammutMemoryBridge(server, opts = {}) {
         if (rawItems) {
           const items = rawItems.slice(0, max).map((item, idx) => ({
             id: String(item?.id || `cammut-${idx + 1}`),
-            text: String(item?.text || item?.content || item?.summary || ''),
-            context: String(item?.context || item?.type || item?.fact_type || 'cammut'),
+            text: redactSecrets(String(item?.text || item?.content || item?.summary || '')).clean,
+            context: redactSecrets(String(item?.context || item?.type || item?.fact_type || 'cammut')).clean,
             tags: Array.isArray(item?.tags) ? item.tags.map(String) : [],
             createdAt: String(item?.createdAt || item?.mentioned_at || item?.date || ''),
           }));
@@ -694,7 +704,13 @@ export function buildHostToolDefinitions(server, providerSafeNames = false, opts
       return { name: providerSafeNames ? toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) : toolName, description: toolName, parameters: obj({}, undefined, true), output: { schema: {}, render: jsonRender }, execute: rawExecute };
     }
     const exec = spec.adaptExecute ? spec.adaptExecute(rawExecute, { hostScope, cammutMemory }) : (args) => normalizeJson(rawExecute(args));
-    return { name: providerSafeNames ? spec.safeName : toolName, description: spec.description, parameters: spec.parameters, output: { schema: providerSafeNames ? spec.outputSchema : {}, render: jsonRender }, execute: providerSafeNames ? exec : rawExecute };
+    return {
+      name: providerSafeNames ? spec.safeName : toolName,
+      description: spec.description,
+      parameters: spec.parameters,
+      output: { schema: providerSafeNames ? spec.outputSchema : {}, render: jsonRender },
+      execute: (providerSafeNames || spec.alwaysAdapt) ? exec : rawExecute,
+    };
   });
 }
 
@@ -722,13 +738,83 @@ export function apply(ctx, opts = {}) {
     },
   });
   server.components = components;
-  if (ctx && ctx.tools && typeof ctx.tools.register === 'function') {
+  const readOptionalCtxProp = (target, key) => {
+    if (!target || typeof target !== 'object') return undefined;
+    try {
+      const getFn = target.get;
+      if (typeof getFn === 'function') {
+        const viaGet = getFn.call(target, key, true);
+        if (viaGet !== undefined) return viaGet;
+      }
+    } catch { /* fall through */ }
+    try {
+      return target[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const toolsSvc = readOptionalCtxProp(ctx, 'tools');
+  if (toolsSvc && typeof toolsSvc.register === 'function') {
     const providerSafeNames = opts.providerSafeNames !== undefined
       ? Boolean(opts.providerSafeNames)
-      : (typeof ctx.tools.schemas === 'function' || typeof ctx.tools.restrict === 'function' || (ctx.tools.layers !== null && typeof ctx.tools.layers === 'object'));
+      : (typeof toolsSvc.schemas === 'function' || typeof toolsSvc.restrict === 'function' || (toolsSvc.layers !== null && typeof toolsSvc.layers === 'object'));
     for (const definition of buildHostToolDefinitions(server, providerSafeNames, { ...opts, enableCammutBridge: opts.cammut !== false })) {
-      ctx.tools.register(definition);
+      toolsSvc.register(definition);
     }
+  }
+  server.hookifyWarnings = [];
+  const recordWarnings = (event, res, payload) => {
+    if (!res || !Array.isArray(res.warnings) || res.warnings.length === 0) return;
+    for (const w of res.warnings) {
+      const entry = { event, name: w.name, message: w.message, matches: res.warnings, atMs: Date.now() };
+      server.hookifyWarnings.push(entry);
+      if (server.hookifyWarnings.length > 100) server.hookifyWarnings.splice(0, server.hookifyWarnings.length - 100);
+      if (payload && Array.isArray(payload.warnings)) payload.warnings.push(entry);
+    }
+    const emitFn = readOptionalCtxProp(ctx, 'emit');
+    if (typeof emitFn === 'function') {
+      try { emitFn.call(ctx, 'arc-hookify/warn', { event, warnings: res.warnings }); } catch { /* ignore */ }
+    }
+  };
+  const resolveRules = () => {
+    if (opts.hookify && typeof opts.hookify === 'object') {
+      return loadHookifyRules(opts.hookify);
+    }
+    const dirs = readOptionalCtxProp(ctx, 'hookifyDirs');
+    const trustedDirs = readOptionalCtxProp(ctx, 'hookifyTrustedDirs');
+    return loadHookifyRules(dirs || trustedDirs ? { dirs, trustedDirs } : {});
+  };
+  if (ctx && typeof ctx.on === 'function') {
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+      const latestPrompt = extractLatestUserPrompt(messages);
+      const res = evaluateHookify({ event: 'prompt', text: latestPrompt, rules: resolveRules() });
+      recordWarnings('prompt', res, payload);
+      if (res.action === 'block' && res.blocked) {
+        return { kind: 'reject', reason: `Hookify policy ${res.blocked.name}: ${res.blocked.message}` };
+      }
+      return typeof next === 'function' ? next() : undefined;
+    });
+    ctx.on('agent/pre-tool', async (payload, next) => {
+      const tool = String(payload?.tool || payload?.toolName || payload?.name || '');
+      const rawArgs = payload?.args ?? payload?.input ?? '';
+      const text = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
+      const res = evaluateHookify({ event: 'tool', tool, text, rules: resolveRules() });
+      recordWarnings('tool', res, payload);
+      if (res.action === 'block' && res.blocked) {
+        return { kind: 'reject', reason: `Hookify policy ${res.blocked.name}: ${res.blocked.message}` };
+      }
+      return typeof next === 'function' ? next() : undefined;
+    });
+    ctx.on('agent/stop', async (payload, next) => {
+      const stopText = extractStopText(payload);
+      const res = evaluateHookify({ event: 'stop', text: stopText, rules: resolveRules() });
+      recordWarnings('stop', res, payload);
+      if (res.action === 'block' && res.blocked) {
+        return { kind: 'reject', reason: `Hookify policy ${res.blocked.name}: ${res.blocked.message}` };
+      }
+      return typeof next === 'function' ? next() : undefined;
+    });
   }
   if (ctx && typeof ctx.inject === 'function') {
     registerConsoleRoutes(ctx, consoleStore, { updater, cammut: (req) => serveCammutRoute(req, components) });
@@ -737,6 +823,8 @@ export function apply(ctx, opts = {}) {
       if (!c?.systemPrompt || typeof c.systemPrompt.variable !== 'function' || typeof c.systemPrompt.section !== 'function') return;
       c.systemPrompt.variable('arc_workflow_rules', () => activeWorkflowPrompt(workflowStateFile));
       c.systemPrompt.section({ name: 'arc-workflow:policy', order: 9450, text: '{{arc_workflow_rules}}' });
+      c.systemPrompt.variable('arc_hookify_rules', () => hookifyPolicyText(resolveRules()));
+      c.systemPrompt.section({ name: 'arc-hookify:policy', order: 9440, text: '{{arc_hookify_rules}}' });
     });
     ctx.inject(['commands'], (c) => {
       const service = c?.commands || c?.get?.('commands');

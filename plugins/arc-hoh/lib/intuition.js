@@ -3,6 +3,7 @@
 // enforces R009 (never grants permissions or overrides deterministic checks), and computes Brier score.
 import { loss, voi } from './tree.js';
 import { checkCrossFamilyVerdict } from './budget.js';
+import { inferKnownFamily } from './gates.js';
 
 export const INTUITION_OUTCOMES = Object.freeze([
   'answer_now',
@@ -177,7 +178,8 @@ export function routeTaskStage0(task = {}) {
     else if (kind === 'check' || kind === 'review') role = 'checker';
   }
 
-  const builderFamily = typeof task.builderFamily === 'string' ? task.builderFamily.trim().toLowerCase() : '';
+  const rawBuilderFam = typeof task.builderFamily === 'string' ? task.builderFamily.trim().toLowerCase() : '';
+  const builderFamily = inferKnownFamily(rawBuilderFam) || rawBuilderFam;
   let spec = STAGE0_ROLE_TABLE.roles[role];
   if (builderFamily && spec.family === builderFamily && (kind === 'check' || kind === 'review' || role === 'checker')) {
     role = builderFamily === 'anthropic' ? 'builder' : 'checker';
@@ -604,6 +606,59 @@ export function crossFitPlatt2Fold(records = [], options = {}) {
   };
 }
 
+const LEAKED_SPLITS = new Set(['train', 'fine_tune', 'finetune', 'sft', 'rl', 'pretrain']);
+
+/**
+ * Leakage-Aware Finite-Sample Conformal Prediction Band (Kulavil et al., Dec 2026, arXiv:2612.27189).
+ * Strips calibration records exposed to fine-tuning or training splits before computing the
+ * finite-sample quantile ceil((n + 1) * (1 - alpha)) / n over nonconformity scores |y - p|.
+ */
+export function conformalPredictionBand(records = [], candidateProbability = 0.5, options = {}) {
+  const alpha = typeof options.alpha === 'number' && Number.isFinite(options.alpha) && options.alpha > 0 && options.alpha < 1
+    ? options.alpha
+    : 0.1;
+  let droppedLeakedCount = 0;
+  const clean = [];
+  for (const r of Array.isArray(records) ? records : []) {
+    if (!r || typeof r.probability !== 'number' || !Number.isFinite(r.probability) || (r.actual !== 0 && r.actual !== 1)) {
+      continue;
+    }
+    const split = typeof r.split === 'string' ? r.split.trim().toLowerCase() : 'held_out';
+    if (r.leaked === true || LEAKED_SPLITS.has(split)) {
+      droppedLeakedCount += 1;
+      continue;
+    }
+    clean.push(r);
+  }
+  if (clean.length < 4) {
+    return {
+      ok: false,
+      state: 'fail_insufficient_heldout_calibration',
+      sampleCount: clean.length,
+      droppedLeakedCount,
+      leakageDetected: droppedLeakedCount > 0,
+      alpha,
+      qHat: null,
+    };
+  }
+  const scores = clean.map((r) => Math.abs(r.actual - clampProb(r.probability))).sort((a, b) => a - b);
+  const n = scores.length;
+  const rank = Math.min(n, Math.max(1, Math.ceil((n + 1) * (1 - alpha))));
+  const qHat = scores[rank - 1];
+  const p = clampProb(candidateProbability);
+  return {
+    ok: true,
+    state: 'pass',
+    sampleCount: n,
+    droppedLeakedCount,
+    leakageDetected: droppedLeakedCount > 0,
+    alpha,
+    qHat: Number(qHat.toFixed(6)),
+    lowerBound: Number(Math.max(0, p - qHat).toFixed(6)),
+    upperBound: Number(Math.min(1, p + qHat).toFixed(6)),
+  };
+}
+
 /**
  * Bayes-optimal decision router maximizing net VOI and scale-invariant positive-action loss (spec 13.15).
  * Check costs must use the same loss units as cfp and cfn; positiveLoss and check cost are normalized by
@@ -710,8 +765,11 @@ const ROUTE_SPECS = Object.freeze([
   Object.freeze({ route: 'gemini-4-argon', family: 'google', tier: 'T1', tierRank: 1, cost: 3, formal: false, legacy: false }),
   Object.freeze({ route: 'claude-sonnet-5-5', family: 'anthropic', tier: 'T1', tierRank: 1, cost: 4, formal: false, legacy: false }),
   Object.freeze({ route: 'gemini-4-carbon', family: 'google', tier: 'T2', tierRank: 2, cost: 8, formal: true, legacy: false }),
+  Object.freeze({ route: 'deepseek-r2', family: 'deepseek', tier: 'T2', tierRank: 2, cost: 9.5, formal: true, legacy: false }),
   Object.freeze({ route: 'claude-opus-5-5', family: 'anthropic', tier: 'T2', tierRank: 2, cost: 10, formal: true, legacy: false }),
   Object.freeze({ route: 'claude-fable-5-2', family: 'anthropic', tier: 'T3', tierRank: 3, cost: 12, formal: true, legacy: false }),
+  Object.freeze({ route: 'muse-wonder-full-1.0', family: 'meta', tier: 'T3', tierRank: 3, cost: 13, formal: true, legacy: false }),
+  Object.freeze({ route: 'gpt-6.3-astra', family: 'openai', tier: 'T3', tierRank: 3, cost: 14, formal: true, legacy: false }),
   Object.freeze({ route: 'gemini-3.8-flash', family: 'google', tier: 'T0', tierRank: 0, cost: 0.8, formal: false, legacy: true, year: 2026, legacyReason: '2026 legacy fallback' }),
 ]);
 
@@ -733,9 +791,12 @@ export function pairBuilderAndChecker(input = {}) {
   const minCheckerRank = input.minCheckerTier !== undefined ? TIER_RANK[input.minCheckerTier] : (input.needsFormal ? 2 : 1);
   const allowLegacy = input.allowLegacy === true;
   const needsFormal = Boolean(input.needsFormal);
+  const allowedFamilies = Array.isArray(input.allowedFamilies) && input.allowedFamilies.length > 0
+    ? new Set(input.allowedFamilies.map((f) => inferKnownFamily(f) || String(f).trim().toLowerCase()))
+    : null;
 
   const eligible = (spec, minRank, reqFormal) =>
-    spec.tierRank >= minRank && (!reqFormal || spec.formal) && (allowLegacy || !spec.legacy);
+    spec.tierRank >= minRank && (!reqFormal || spec.formal) && (allowLegacy || !spec.legacy) && (!allowedFamilies || allowedFamilies.has(spec.family));
 
   const hasExplicitBuilder = typeof input.builderRoute === 'string' && input.builderRoute.trim().length > 0;
   let builders;
@@ -829,7 +890,7 @@ export function pairBuilderAndChecker(input = {}) {
   };
 }
 
-export const TAINT_LEVELS = Object.freeze(['clean', 'tool_output', 'untrusted_web', 'secret_risk']);
+export const TAINT_LEVELS = Object.freeze(['clean', 'tool_output', 'untrusted_subagent', 'untrusted_web', 'secret_risk']);
 
 function resolveKnownRouteSpec(route) {
   if (typeof route !== 'string') return null;
@@ -928,13 +989,13 @@ export function decideExitAction(input = {}) {
         || 'builder/checker pairing failed',
     };
   }
-  if (effectiveTaint === 'untrusted_web' && !(crossFamilyVerified && pairValid)) {
+  if ((effectiveTaint === 'untrusted_web' || effectiveTaint === 'untrusted_subagent') && !(crossFamilyVerified && pairValid)) {
     return {
       ok: false,
       action: 'block_tainted',
       effectiveTaint,
       allowExit: false,
-      reason: 'untrusted_web requires cross-family verification and valid cross-family pair',
+      reason: `${effectiveTaint} requires cross-family verification and valid cross-family pair`,
     };
   }
   if (!checksPassed || !(citationCount >= 1)) {
@@ -1095,13 +1156,13 @@ export function validateDecisionPacket(packet) {
       if (packet.effectiveTaint === 'secret_risk') errors.push('allowExit=true forbidden under secret_risk');
       if (!validCitations || packet.citations.length < 1) errors.push('allowExit=true requires >= 1 valid citation');
       if (!packet.checkEvidence || packet.checkEvidence.ok !== true) errors.push('allowExit=true requires passing checkEvidence');
-      if (packet.effectiveTaint === 'untrusted_web') {
-        if (packet.pairOk !== true) errors.push('allowExit=true under untrusted_web requires pairOk=true');
+      if (packet.effectiveTaint === 'untrusted_web' || packet.effectiveTaint === 'untrusted_subagent') {
+        if (packet.pairOk !== true) errors.push(`allowExit=true under ${packet.effectiveTaint} requires pairOk=true`);
         if (packet.checkEvidence?.crossFamilyOk !== true) {
-          errors.push('allowExit=true under untrusted_web requires crossFamilyOk');
+          errors.push(`allowExit=true under ${packet.effectiveTaint} requires crossFamilyOk`);
         }
         if (!bSpec || !cSpec || bSpec.family === cSpec.family) {
-          errors.push('allowExit=true under untrusted_web requires known routes from distinct model families');
+          errors.push(`allowExit=true under ${packet.effectiveTaint} requires known routes from distinct model families`);
         }
       }
       if (packet.pairOk === true && (!bSpec || !cSpec || bSpec.family === cSpec.family)) {

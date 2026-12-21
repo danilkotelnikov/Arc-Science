@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeArcCopy } from '../lib/arcunpacked.mjs';
-import { migrateHome } from '../tools/install.mjs';
+import { migrateHome, syncInstalledProfilePlugins } from '../tools/install.mjs';
 
 const posix = { skip: process.platform === 'win32' && 'Windows has no POSIX modes' };
 const mode = (p) => fs.statSync(p).mode & 0o777;
@@ -92,4 +92,24 @@ test('the install copies the data before it replaces the app', () => {
   const s = fs.readFileSync(new URL('../tools/install.mjs', import.meta.url), 'utf8');
   const copy = s.search(/^  migrateHome\(\);/m);
   assert.ok(copy > 0 && copy < s.indexOf("swap(built, live('app.asar'))"));
+});
+
+test('syncInstalledProfilePlugins refreshes pre-existing profile plugin copies without touching unrelated packages', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-prof-sync-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const a2Dir = path.join(home, 'profiles', 'desktop', 'node_modules', 'arc-a2api', 'lib');
+  const thirdPartyFile = path.join(home, 'profiles', 'desktop', 'node_modules', 'third-party-pkg', 'index.js');
+  fs.mkdirSync(a2Dir, { recursive: true });
+  fs.mkdirSync(path.dirname(thirdPartyFile), { recursive: true });
+  fs.writeFileSync(path.join(a2Dir, 'server.mjs'), '// stale copy\n');
+  fs.writeFileSync(thirdPartyFile, '// keep me\n');
+
+  const refreshed = syncInstalledProfilePlugins(home);
+  assert.equal(refreshed, 11, '10 local-plugins seeded plus 1 pre-existing profile copy refreshed');
+  const repoServer = fs.readFileSync(new URL('../plugins/arc-a2api/lib/server.mjs', import.meta.url), 'utf8');
+  assert.equal(fs.readFileSync(path.join(a2Dir, 'server.mjs'), 'utf8'), repoServer);
+  assert.equal(fs.existsSync(path.join(home, 'local-plugins', 'arc-core', 'package.json')), true);
+  assert.equal(fs.existsSync(path.join(home, 'profiles', 'desktop', 'node_modules', 'arc-core')), false);
+  assert.equal(fs.existsSync(path.join(home, 'profiles', 'desktop', 'node_modules', 'arc-a2api', 'test')), false);
+  assert.equal(fs.readFileSync(thirdPartyFile, 'utf8'), '// keep me\n');
 });

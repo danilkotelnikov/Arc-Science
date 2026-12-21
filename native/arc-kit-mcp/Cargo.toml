@@ -1,11 +1,10 @@
 [package]
 name = "arc-kit-mcp"
-version = "0.8.0-alpha.1"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 description = "Clean-room Model Context Protocol (MCP) server for Arc Harness prose linting, claim recording, and consent tokens"
 
 [dependencies]
-arc-validators = { path = "../arc-validators" }
-getrandom = "0.2"
+arc-validators = { path = "../arc-validators", features = ["csprng"] }
 serde_json = "1"

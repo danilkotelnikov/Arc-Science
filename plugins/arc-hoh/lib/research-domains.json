@@ -1,0 +1,194 @@
+{
+  "version": 1,
+  "defaults": {
+    "perDomain": 5,
+    "probes": { "standard": 24, "deep": 40 },
+    "rounds": 3,
+    "added": 6,
+    "maxDomains": { "standard": 6, "deep": 9 },
+    "maxTerms": 8
+  },
+  "domains": [
+    {
+      "id": "prior-art",
+      "title": "existing instances of the thing itself",
+      "always": true,
+      "cues": ["existing", "alternative", "library", "framework", "instance", "reuse", "open source", "prior art", "package", "off the shelf"],
+      "accept": ["code", "web", "catalog", "installed", "registry"],
+      "templates": {
+        "plain": "{t} tool",
+        "technical": "{t} github implementation",
+        "against": "{t} limitations failure cases",
+        "existing": "{t} open source alternative already built"
+      }
+    },
+    {
+      "id": "agent-tooling",
+      "title": "agent harnesses, hooks, plugins, skills, MCP",
+      "cues": ["agent", "agents", "hook", "hooks", "mcp", "skill", "skills", "plugin", "plugins", "harness", "subagent", "claude", "codex", "gemini", "antigravity", "zcode", "cursor", "cli", "workflow", "orchestration", "prompt", "llm"],
+      "accept": ["installed", "catalog", "code", "web", "registry"],
+      "templates": {
+        "plain": "{t} setup",
+        "technical": "{t} api reference docs",
+        "against": "{t} known problems bypass",
+        "existing": "{t} plugin marketplace existing extension"
+      }
+    },
+    {
+      "id": "web-frontend",
+      "title": "web pages, interface and front-end code",
+      "cues": ["html", "css", "javascript", "react", "svg", "canvas", "page", "website", "frontend", "ui", "layout", "responsive", "component", "browser", "dom", "animation", "dashboard", "viewer", "vanilla", "interface"],
+      "accept": ["installed", "catalog", "code", "web", "registry"],
+      "templates": {
+        "plain": "{t} example",
+        "technical": "{t} browser api support",
+        "against": "{t} common mistakes broken layout",
+        "existing": "{t} existing component library template"
+      }
+    },
+    {
+      "id": "narrative-copy",
+      "title": "slides, captions, README and other prose",
+      "cues": ["copy", "text", "slide", "slides", "caption", "readme", "proposal", "abstract", "talk", "pitch", "story", "header", "headline", "voice", "prose", "writing", "wording", "narrative", "storyboard"],
+      "accept": ["web", "installed", "catalog", "papers"],
+      "templates": {
+        "plain": "{t} guide",
+        "technical": "{t} style guide rules",
+        "against": "{t} criticism common mistakes bad examples",
+        "existing": "{t} good examples to follow"
+      }
+    },
+    {
+      "id": "scientific-claims",
+      "title": "scientific claims, evidence and literature",
+      "cues": ["claim", "evidence", "study", "paper", "doi", "citation", "trial", "hypothesis", "mechanism", "reproducibility", "novelty", "literature", "measured", "validated", "peer", "science", "scientific", "clinical"],
+      "accept": ["papers", "web", "catalog", "installed", "code"],
+      "templates": {
+        "plain": "{t} study",
+        "technical": "{t} methods results review",
+        "against": "{t} replication failure criticism",
+        "existing": "{t} existing evidence published data"
+      }
+    },
+    {
+      "id": "structural-biology",
+      "title": "protein and molecular structure work",
+      "cues": ["protein", "structure", "pdb", "alphafold", "cryo-em", "docking", "antibody", "nanobody", "capsid", "molecular", "folding", "cofolding", "rna", "residue", "ligand", "openmm", "rosetta", "epitope", "cdr"],
+      "accept": ["papers", "code", "web", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} structure",
+        "technical": "{t} pdb benchmark method",
+        "against": "{t} prediction failure limits",
+        "existing": "{t} existing published structures tools"
+      }
+    },
+    {
+      "id": "bioinformatics-ml",
+      "title": "sequence data and machine learning for biology",
+      "cues": ["sequence", "genome", "omics", "embedding", "transformer", "model", "training", "dataset", "classifier", "neural", "fine-tune", "genomics", "bioinformatics", "pytorch", "diffusion", "language model", "tokenizer", "weights"],
+      "accept": ["papers", "code", "web", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} model",
+        "technical": "{t} github pretrained weights",
+        "against": "{t} benchmark leakage failure",
+        "existing": "{t} existing published model dataset"
+      }
+    },
+    {
+      "id": "figures-visual",
+      "title": "figures, diagrams, renders and film",
+      "cues": ["figure", "figures", "plot", "chart", "diagram", "render", "palette", "color", "colour", "image", "graphic", "illustration", "poster", "infographic", "visual", "scene", "film", "video", "mp4", "picture", "schematic"],
+      "accept": ["installed", "catalog", "code", "web", "papers"],
+      "templates": {
+        "plain": "{t} examples",
+        "technical": "{t} rendering library vector",
+        "against": "{t} design mistakes unreadable",
+        "existing": "{t} published figure examples exemplar"
+      }
+    },
+    {
+      "id": "deploy-infra",
+      "title": "hosting, runtimes and compute",
+      "cues": ["deploy", "hosting", "server", "docker", "vercel", "cloud", "gpu", "sandbox", "pipeline", "container", "kubernetes", "install", "release", "wsl", "runtime", "infrastructure", "cloudflare", "github actions"],
+      "accept": ["web", "code", "registry", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} setup",
+        "technical": "{t} configuration pricing limits",
+        "against": "{t} outage problems gotchas",
+        "existing": "{t} existing action template managed service"
+      }
+    },
+    {
+      "id": "security-privacy",
+      "title": "security, secrets and privacy",
+      "cues": ["security", "secret", "token", "credential", "privacy", "permission", "vulnerability", "bypass", "fail-closed", "injection", "encryption", "auth", "signing", "audit", "private", "leak"],
+      "accept": ["web", "papers", "code", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} threat",
+        "technical": "{t} attack surface mitigation",
+        "against": "{t} bypass vulnerability exploit",
+        "existing": "{t} existing hardening standard checklist"
+      }
+    },
+    {
+      "id": "accessibility-perf",
+      "title": "accessibility and speed",
+      "cues": ["accessibility", "a11y", "contrast", "performance", "speed", "latency", "keyboard", "screen reader", "bundle", "fast", "optimize", "wcag", "slow", "memory"],
+      "accept": ["web", "code", "papers", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} guidelines",
+        "technical": "{t} measure audit tool",
+        "against": "{t} common failures regressions",
+        "existing": "{t} existing checker lint automated"
+      }
+    },
+    {
+      "id": "documents-typeset",
+      "title": "documents, typesetting and fonts",
+      "cues": ["latex", "pdf", "docx", "word", "typeset", "manuscript", "thesis", "font", "fonts", "typography", "bibtex", "template", "report", "document", "pptx", "deck", "journal"],
+      "accept": ["web", "code", "registry", "catalog", "installed", "papers"],
+      "templates": {
+        "plain": "{t} template",
+        "technical": "{t} package class options",
+        "against": "{t} build errors problems",
+        "existing": "{t} existing official template journal"
+      }
+    },
+    {
+      "id": "licensing-reuse",
+      "title": "licences and reuse terms",
+      "cues": ["licence", "license", "licences", "licenses", "copyright", "spdx", "mit", "gpl", "apache", "attribution", "redistribute", "terms", "fork", "permissive"],
+      "accept": ["web", "code", "registry", "catalog"],
+      "templates": {
+        "plain": "{t} licence",
+        "technical": "{t} spdx terms compatibility",
+        "against": "{t} licence conflict restrictions",
+        "existing": "{t} existing licence file attribution requirements"
+      }
+    },
+    {
+      "id": "data-schema",
+      "title": "data formats, storage and schemas",
+      "cues": ["schema", "json", "jsonl", "database", "sql", "ledger", "format", "parser", "csv", "ndjson", "store", "hash", "serialization", "migration", "index", "sqlite"],
+      "accept": ["web", "code", "registry", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} format",
+        "technical": "{t} specification schema validation",
+        "against": "{t} corruption race problems",
+        "existing": "{t} existing standard format reference"
+      }
+    },
+    {
+      "id": "testing-verification",
+      "title": "tests, checks and verification",
+      "cues": ["test", "tests", "testing", "verify", "verification", "mutation", "mutants", "property", "fuzz", "coverage", "assert", "regression", "check", "checks", "qa", "model-check", "tla", "benchmark"],
+      "accept": ["web", "code", "papers", "registry", "catalog", "installed"],
+      "templates": {
+        "plain": "{t} tests",
+        "technical": "{t} property based framework",
+        "against": "{t} false pass blind spots",
+        "existing": "{t} existing test harness suite"
+      }
+    }
+  ]
+}

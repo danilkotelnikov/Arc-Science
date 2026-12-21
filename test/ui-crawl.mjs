@@ -23,8 +23,13 @@ const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
 const asar = path.resolve(opt('--asar', path.join(root, 'build', 'app.asar')));
 const outDir = path.resolve(opt('--out', path.join(root, '_scratch', 'crawl')));
-const APP_DIR = process.env.ARC_APP_DIR || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeek Harness');
-const EXE = opt('--exe', path.join(APP_DIR, 'DeepSeek Harness.exe'));
+const defaultAppDir = () => {
+  const programs = path.join(process.env.LOCALAPPDATA || '', 'Programs');
+  return ['Arc Harness', 'DeepSeek Harness'].map((n) => path.join(programs, n)).find((d) => fs.existsSync(d)) || path.join(programs, 'Arc Harness');
+};
+const APP_DIR = process.env.ARC_APP_DIR || defaultAppDir();
+const defaultExe = () => ['Arc Harness.exe', 'DeepSeek Harness.exe'].map((n) => path.join(APP_DIR, n)).find((p) => fs.existsSync(p)) || path.join(APP_DIR, 'Arc Harness.exe');
+const EXE = opt('--exe', defaultExe());
 const phase = opt('--phase', null);
 if (!phase) {
   const reports = [];

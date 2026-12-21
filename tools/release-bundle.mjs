@@ -6,9 +6,8 @@
  *
  * Includes:
  * - VERSION, LICENSE, NOTICE.md, THIRD_PARTY_LICENSES/, CHANGELOG.md, README.md, install.cmd
- * - All 9 built-in Arc plugins (arc-arxloit, arc-core, arc-hoh, arc-mermaid, arc-mode, arc-molecullage, arc-redroom, arc-theme, arc-web-crawler)
- * - Compiled native/arc-gateway binary (arc-gateway.exe) when Go is installed
- * - Compiled native/arc-validators binary (arc-validators.exe) when Cargo is installed
+ * - All 10 built-in Arc plugins (arc-a2api, arc-arxloit, arc-core, arc-hoh, arc-mermaid, arc-mode, arc-molecullage, arc-redroom, arc-theme, arc-web-crawler)
+ * - All pure-Rust workspace binaries (arc, arc-validators, arc-runtime, arc-ui, arc-gateway-rs + arc-gateway drop-in keeper alias, arc-kit-mcp, archer, donut-browser-daemon, donutbrowser)
  * - Build kit scripts (tools/, lib/, brand/, brandtext/, theme/, policies/, scripts/, installer/)
  * - Release manifest (RELEASE-MANIFEST.json) with Arc Harness version, git commit, binary digests and a `files` map
  *   (SHA-256 of every file under plugins/ and bin/); the installed app's updater checks each file against it
@@ -23,6 +22,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readArcVersion } from '../scripts/version-sync.mjs';
+import { stageRelease } from './rust-dist.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -108,36 +108,50 @@ export function buildReleaseBundle({ repoRoot = root, outDir, skipNative = false
   if (!skipNative) {
     const binDir = path.join(stageDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
-
-    const gwSrc = path.join(repoRoot, 'native', 'arc-gateway');
-    if (fs.existsSync(path.join(gwSrc, 'main.go'))) {
-      const gwOut = path.join(binDir, process.platform === 'win32' ? 'arc-gateway.exe' : 'arc-gateway');
-      runCmd('go', ['build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=', '-o', gwOut, '.'], gwSrc);
-      binaries.push({ name: path.basename(gwOut), bytes: fs.statSync(gwOut).size, sha256: sha256File(gwOut) });
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    const rustReleaseDir = path.join(repoRoot, 'build', 'rust');
+    const manifestFile = path.join(rustReleaseDir, 'RELEASE-MANIFEST.json');
+    let ready = false;
+    if (fs.existsSync(manifestFile)) {
+      try {
+        const curMan = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+        ready = curMan.version === version
+          && Array.isArray(curMan.binaries)
+          && curMan.binaries.every((b) => fs.existsSync(path.join(rustReleaseDir, b.file)));
+      } catch {
+        ready = false;
+      }
     }
-
-    const valSrc = path.join(repoRoot, 'native', 'arc-validators');
-    if (fs.existsSync(path.join(valSrc, 'Cargo.toml'))) {
-      const home = os.homedir();
-      const cargoHome = process.env.CARGO_HOME || path.join(home, '.cargo');
-      const rustupHome = process.env.RUSTUP_HOME || path.join(home, '.rustup');
-      const remapFlags = [
-        `--remap-path-prefix=${repoRoot}=/workspace`,
-        `--remap-path-prefix=${cargoHome}=/cargo`,
-        `--remap-path-prefix=${rustupHome}=/rustup`,
-        `--remap-path-prefix=${home}=/user`,
-      ].join(' ');
-      const cargoEnv = {
-        ...process.env,
-        RUSTFLAGS: [process.env.RUSTFLAGS, remapFlags].filter(Boolean).join(' '),
-      };
-      runCmd('cargo', ['build', '--release', '--manifest-path', path.join(valSrc, 'Cargo.toml')], repoRoot, cargoEnv);
-      const exeName = process.platform === 'win32' ? 'arc-validators.exe' : 'arc-validators';
-      const builtVal = path.join(valSrc, 'target', 'release', exeName);
-      if (fs.existsSync(builtVal)) {
-        const valOut = path.join(binDir, exeName);
-        fs.copyFileSync(builtVal, valOut);
-        binaries.push({ name: exeName, bytes: fs.statSync(valOut).size, sha256: sha256File(valOut) });
+    if (!ready && fs.existsSync(path.join(repoRoot, 'native', 'Cargo.toml'))) {
+      const staged = stageRelease();
+      if (!staged.ok) {
+        throw new Error(`Rust workspace release staging failed at ${staged.stage}: ${staged.reason || staged.stderr || 'unknown'}`);
+      }
+    }
+    const stems = [
+      'arc',
+      'arc-validators',
+      'arc-runtime',
+      'arc-ui',
+      'arc-gateway-rs',
+      'arc-kit-mcp',
+      'archer',
+      'donut-browser-daemon',
+      'donutbrowser',
+    ];
+    for (const stem of stems) {
+      const file = `${stem}${ext}`;
+      const src = path.join(rustReleaseDir, file);
+      if (fs.existsSync(src)) {
+        const dst = path.join(binDir, file);
+        fs.copyFileSync(src, dst);
+        binaries.push({ name: file, bytes: fs.statSync(dst).size, sha256: sha256File(dst) });
+        if (stem === 'arc-gateway-rs') {
+          const aliasName = `arc-gateway${ext}`;
+          const aliasDst = path.join(binDir, aliasName);
+          fs.copyFileSync(src, aliasDst);
+          binaries.push({ name: aliasName, bytes: fs.statSync(aliasDst).size, sha256: sha256File(aliasDst) });
+        }
       }
     }
   }

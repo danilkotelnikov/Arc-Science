@@ -26,12 +26,24 @@ test('redactAndMask enforces fail-closed R007 secret scrubbing and strict 6+4 Lu
   assert.equal(luhnValid(pan), true);
   assert.equal(maskPAN64(pan), '411111******1111');
 
-  const res = redactAndMask(`Authorization: Bearer ${tok} card=${pan}`);
+  const res = redactAndMask(`Authorization: Bearer ${tok} card=${pan} Cookie: __Secure-1PSID=abc123xyz dpapi=AQAAANCMnd8BFdERjHoAwECl+sBAAAA1234567890`);
   assert.ok(!res.text.includes(tok), 'secret token leaked');
   assert.ok(!res.text.includes(pan), 'raw PAN leaked');
+  assert.ok(!res.text.includes('abc123xyz'), 'cookie leaked');
+  assert.ok(!res.text.includes('AQAAANCMnd8BFdERjHoAwE'), 'DPAPI leaked');
   assert.ok(res.text.includes('411111******1111'), '6+4 masked PAN missing');
-  assert.ok(res.secretsRedacted >= 1);
+  assert.ok(res.secretsRedacted >= 3);
   assert.equal(res.pansMasked, 1);
+
+  const arrRes = redactAndMask([
+    { type: 'text', text: `card ${pan} and ${tok}` },
+    { type: 'tool_result', content: [{ type: 'text', text: `nested ${tok}` }] },
+    { type: 'image', url: 'x' },
+  ]);
+  assert.equal(arrRes.pansMasked, 1);
+  assert.equal(arrRes.content[0].text.includes('411111******1111'), true);
+  assert.equal(arrRes.content[0].text.includes(tok), false);
+  assert.equal(arrRes.content[1].content[0].text.includes(tok), false);
 });
 
 test('lookupBin, lookupPhone, lookupDialPlan, and extractIOCs work deterministically', () => {
@@ -57,4 +69,25 @@ test('lookupBin, lookupPhone, lookupDialPlan, and extractIOCs work deterministic
   apply({ tools: { register: (t) => tools.push(t) } });
   assert.equal(tools.length, 3);
   assert.ok(tools.some((t) => t.name === 'arxloit_security_tools'));
+
+  // Cordis strict Proxy context throws if ctx.tools is touched without ctx.inject(['tools'], ...)
+  const strictTools = [];
+  const strictCtx = new Proxy(
+    {
+      inject(deps, fn) {
+        assert.deepEqual(deps, ['tools']);
+        fn({ tools: { register: (t) => strictTools.push(t) } });
+      },
+    },
+    {
+      get(target, prop, receiver) {
+        if (prop === 'tools') {
+          throw new Error('cannot get property "tools" without inject');
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    },
+  );
+  apply(strictCtx);
+  assert.equal(strictTools.length, 3);
 });

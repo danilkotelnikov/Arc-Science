@@ -1,0 +1,4 @@
+# arc-arxloit bundle patch: mounts defensive ArXloit Core redaction, 6+4 BIN/PAN lookup, E.164 dial-plan, and IOC tools.
+- insert:
+    - id: arc-arxloit
+      name: arc-arxloit

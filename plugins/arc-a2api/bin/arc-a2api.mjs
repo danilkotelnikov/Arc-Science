@@ -9,7 +9,7 @@ import { stdin as input, stdout as output } from 'node:process';
 import {
   loadStore, saveStore, ensureGatewayKey, storePath, publicAccounts, publicAccount,
   modelCatalog, pickAccount, markAccountSuccess, markAccountFailure, updateAccountCookies,
-  setDefaultAccount, findAccount, accountSupportsModel,
+  setDefaultAccount, findAccount, accountSupportsModel, accountLabel,
 } from '../lib/accounts.mjs';
 import {
   importCookiesIntoStore, parseCurlInput, probeAccount, readCookiesFromCdp, readElectronCookieHeader,
@@ -37,7 +37,7 @@ function publicLine(account) {
   const status = account.enabled ? 'on ' : 'off';
   const models = account.models.map((m) => m.title).join(', ') || '(no models cached)';
   const err = account.lastError ? ` | last error: ${account.lastError}` : '';
-  return `${star} ${status} ${account.email || '(no email)'} u/${account.authUser} [${account.id}] | ${models}${err}`;
+  return `${star} ${status} ${accountLabel(account)} u/${account.authUser} [${account.id}] | ${models}${err}`;
 }
 
 function printAccounts(store) {
@@ -108,7 +108,7 @@ async function commandImport(flags) {
   }
   for (const error of result.errors) console.log(`skipped u/${error.authUser}: ${error.message}`);
   const defaultAccount = store.accounts.find((a) => a.id === store.defaultAccountId);
-  console.log(`default account: ${defaultAccount ? defaultAccount.email : '(none)'}`);
+  console.log(`default account: ${defaultAccount ? accountLabel(defaultAccount) : '(none)'}`);
 }
 
 async function commandServe(flags) {
@@ -131,24 +131,25 @@ async function commandAccounts(flags) {
   if (action === 'list') {
     printAccounts(store);
     const defaultAccount = store.accounts.find((a) => a.id === store.defaultAccountId);
-    console.log(`default: ${defaultAccount ? defaultAccount.email : '(none)'} | store: ${storePath()}`);
+    console.log(`default: ${defaultAccount ? accountLabel(defaultAccount) : '(none)'} | store: ${storePath()}`);
     return;
   }
   if (action === 'default') {
     const account = setDefaultAccount(store, id);
     saveStore(store);
-    console.log(`default account is now ${account.email} u/${account.authUser}.`);
+    console.log(`default account is now ${accountLabel(account)} u/${account.authUser}.`);
     return;
   }
   const account = findAccount(store, id);
   if (!account) throw new Error(`No account matches "${id || ''}".`);
-  if (action === 'enable') { account.enabled = true; saveStore(store); console.log(`enabled ${account.email}`); }
-  else if (action === 'disable') { account.enabled = false; saveStore(store); console.log(`disabled ${account.email}`); }
+  if (action === 'enable') { account.enabled = true; saveStore(store); console.log(`enabled ${accountLabel(account)}`); }
+  else if (action === 'disable') { account.enabled = false; saveStore(store); console.log(`disabled ${accountLabel(account)}`); }
   else if (action === 'remove') {
     store.accounts = store.accounts.filter((a) => a.id !== account.id);
     if (store.defaultAccountId === account.id) store.defaultAccountId = store.accounts[0]?.id || null;
     saveStore(store);
-    console.log(`removed ${account.email}; default: ${store.accounts.find((a) => a.id === store.defaultAccountId)?.email || '(none)'}`);
+    const nextDef = store.accounts.find((a) => a.id === store.defaultAccountId);
+    console.log(`removed ${accountLabel(account)}; default: ${nextDef ? accountLabel(nextDef) : '(none)'}`);
   } else {
     throw new Error(`Unknown accounts action "${action}". Use list, default, enable, disable, or remove.`);
   }
@@ -197,7 +198,7 @@ async function commandChat(flags) {
   saveStore(store);
   if (flags.stream) process.stdout.write('\n');
   else console.log(result.text || '');
-  if (result.model) console.log(`[${account.email} | ${result.model} | ${result.spec.id}]`);
+  if (result.model) console.log(`[${accountLabel(account)} | ${result.model} | ${result.spec.id}]`);
 }
 
 async function commandDoctor(flags) {
@@ -214,16 +215,16 @@ async function commandDoctor(flags) {
   }
   printAccounts(store);
   const defaultAccount = store.accounts.find((a) => a.id === store.defaultAccountId);
-  console.log(`default: ${defaultAccount ? `${defaultAccount.email} u/${defaultAccount.authUser}` : '(none)'}`);
+  console.log(`default: ${defaultAccount ? `${accountLabel(defaultAccount)} u/${defaultAccount.authUser}` : '(none)'}`);
   if (!flags.live) return;
   for (const account of store.accounts) {
     if (!account.cookies || account.enabled === false) continue;
     const started = Date.now();
     try {
       const found = await probeAccount(account.cookies, account.authUser);
-      console.log(`live ${account.email} u/${account.authUser}: ok ${Date.now() - started} ms | ${found.models.map((m) => m.title).join(', ')}`);
+      console.log(`live ${accountLabel(account)} u/${account.authUser}: ok ${Date.now() - started} ms | ${found.models.map((m) => m.title).join(', ')}`);
     } catch (error) {
-      console.log(`live ${account.email} u/${account.authUser}: FAILED after ${Date.now() - started} ms | ${error.message}`);
+      console.log(`live ${accountLabel(account)} u/${account.authUser}: FAILED after ${Date.now() - started} ms | ${error.message}`);
     }
   }
 }
@@ -264,7 +265,7 @@ async function commandLogin(flags) {
     `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1',
     `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check',
     'https://gemini.google.com/app',
-  ], { stdio: 'ignore', detached: false });
+  ], { stdio: 'ignore', detached: false, windowsHide: true });
   console.log(`Chrome opened with A2API profile. Sign in as the Google account, then press Enter here.`);
   const rl = readline.createInterface({ input, output });
   await rl.question('');
@@ -277,7 +278,7 @@ async function commandLogin(flags) {
   ensureGatewayKey(store); saveStore(store);
   for (const item of result.imported) console.log(`imported ${item.email} u/${item.authUser} -> ${item.models.map((m) => m.title).join(', ')}`);
   const defaultAccount = store.accounts.find((a) => a.id === store.defaultAccountId);
-  console.log(`default account: ${defaultAccount ? defaultAccount.email : '(none)'}`);
+  console.log(`default account: ${defaultAccount ? accountLabel(defaultAccount) : '(none)'}`);
   try { chrome.kill(); } catch { /* ignore */ }
 }
 

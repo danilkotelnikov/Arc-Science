@@ -7,11 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CHANNELS as UPDATE_CHANNELS, parseVersion } from './updater.js';
-
+import { redactSecrets } from './memory-policy.js';
 import { check as proseGateCheck } from './prose-gate.js';
 
 export const WORKSPACES = Object.freeze(['Research', 'Memory', 'Molecullage', 'Prose']);
-export const CONNECTORS = Object.freeze(['Servers', 'Keys', 'Apps', 'Audit', 'Cammut', 'Updates']);
+export const CONNECTORS = Object.freeze(['Servers', 'Keys', 'Apps', 'Audit', 'Updates']);
 export const SEATS = Object.freeze(['Planner', 'Reviewer', 'Falsifier', 'Vision', 'Prose']);
 export const RESEARCH_PANES = Object.freeze(['Map', 'Claims', 'Evidence']);
 export const RESEARCH_VIEWS = Object.freeze(['Map', 'Claims', 'Evidence', 'Release']);
@@ -98,10 +98,16 @@ export function createConsentGrant({ appId, scopes = [], grantedAtMs = Date.now(
 }
 
 const CONTRAST_PATTERNS = [
-  /\bnot\s+(?:[a-z]+\s+){0,3}[a-z]+,\s+but\s+(?:[a-z]+\s+){0,3}[a-z]+\b/i,
-  /\brather\s+than\b/i,
-  /\bне\s+(?:[а-яё]+\s+){0,3}[а-яё]+,\s+а\s+(?:[а-яё]+\s+){0,3}[а-яё]+\b/iu,
+  /\b(?:(?:is|are|was|were)\s+)?not\s+(?:[a-z]+\s+){0,4}[a-z]+,\s*(?:but|it is|it's)\s+(?:[a-z]+\s+){0,3}[a-z]+\b/i,
+  /\b(?:rather\s+than|instead\s+of)\b/i,
+  /\bnot\s+(?:just|merely|simply)\b|,\s*not\s+(?:a|an|the)\b/i,
+  /(?<![\u0430-\u044f\u0451\w-])\u043d\u0435\s+[^,.;:!?\n]{1,50},\s*\u0430\s|,\s*\u0430\s+\u043d\u0435\s+/iu,
 ];
+
+const RU_INANIM_PASSIVE_RE = /\b(?:\u043c\u043e\u0434\u0435\u043b\u044c\u044e|\u0441\u0435\u0442\u044c\u044e|\u043d\u0435\u0439\u0440\u043e\u0441\u0435\u0442\u044c\u044e|\u0430\u043b\u0433\u043e\u0440\u0438\u0442\u043c\u043e\u043c|\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u043e\u0439|\u043c\u043e\u0434\u0443\u043b\u0435\u043c|\u043f\u043b\u0430\u0442\u0444\u043e\u0440\u043c\u043e\u0439|\u0431\u043b\u043e\u043a\u043e\u043c|\u0433\u0435\u043d\u0435\u0440\u0430\u0442\u043e\u0440\u043e\u043c|\u0440\u043e\u0443\u0442\u0435\u0440\u043e\u043c|\u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0430\u0442\u043e\u0440\u043e\u043c|\u043a\u043e\u0434\u0438\u0440\u043e\u0432\u0449\u0438\u043a\u043e\u043c|\u0441\u043b\u043e\u0435\u043c|\u0434\u0435\u043a\u043e\u0434\u0435\u0440\u043e\u043c|\u0440\u0435\u0448\u0430\u0442\u0435\u043b\u0435\u043c)\s+[\u0430-\u044f\u0451]+(?:\u0435\u0442\u0441\u044f|\u044e\u0442\u0441\u044f|\u0430\u0435\u0442\u0441\u044f|\u044f\u0435\u0442\u0441\u044f|\u0443\u0435\u0442\u0441\u044f|\u0430\u043d\u044b|\u0435\u043d\u044b|\u043e\u043d\u044b|\u0430\u0442\u044b)\b/iu;
+const RU_PARTICIPIAL_TAIL_RE = /,\s*(?:\u043e\u0431\u0435\u0441\u043f\u0435\u0447\u0438\u0432\u0430\u044f|\u043f\u043e\u0437\u0432\u043e\u043b\u044f\u044f|\u0434\u0435\u043c\u043e\u043d\u0441\u0442\u0440\u0438\u0440\u0443\u044f|\u0433\u0430\u0440\u0430\u043d\u0442\u0438\u0440\u0443\u044f|\u043e\u0442\u043a\u0440\u044b\u0432\u0430\u044f|\u0444\u043e\u0440\u043c\u0438\u0440\u0443\u044f)\b/iu;
+const CLIP_VERDICT_RE = /^(?:and |but |so |all )?(?:[\w'-]+ ){0,3}(?:check|checks|test|tests|gate|gates|scan|scans|build|builds|run|runs)\s+(?:pass|passes|passed|fail|fails|failed|work|works|is green|are green)[.!]$/i;
+const GOST_STRUCT_DASH_RE = /^\s*(?:#{1,6}\s+|\d+[.)]\s+|[-*+]\s+)?[*_]{0,2}(?:\u0420\u0438\u0441\u0443\u043d\u043e\u043a|\u0422\u0430\u0431\u043b\u0438\u0446\u0430|\u041f\u0440\u0438\u043c\u0435\u0447\u0430\u043d\u0438\u0435|\u0421\u043b\u0430\u0439\u0434|\u042d\u0442\u0430\u043f|\u0412\u0435\u0445\u0430|\u0426\u0435\u043b\u044c\s+\u0440\u0430\u0431\u043e\u0442\u044b)\b/i;
 
 const FORMULAIC_OPENERS = [
   /\bdelve\s+into\b/i,
@@ -111,30 +117,41 @@ const FORMULAIC_OPENERS = [
   /\bholistic\b/i,
 ];
 
-let cachedLexiconPath = null;
+let cachedLexiconKey = null;
 let cachedRefusedEntries = null;
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function loadRefusedLexicon(lexiconPath = path.join(os.homedir(), 'arc-harness', 'shared', 'lexicon', 'refused.en.txt')) {
-  if (cachedRefusedEntries && cachedLexiconPath === lexiconPath) return cachedRefusedEntries;
+function loadRefusedLexicon(lexiconPath) {
+  const defaultDir = path.join(os.homedir(), 'arc-harness', 'shared', 'lexicon');
+  const files = typeof lexiconPath === 'string' && lexiconPath.trim()
+    ? [lexiconPath.trim()]
+    : [path.join(defaultDir, 'refused.en.txt'), path.join(defaultDir, 'refused.ru.txt')];
+  const key = files.join('||');
+  if (cachedRefusedEntries && cachedLexiconKey === key) return cachedRefusedEntries;
   const entries = [];
-  try {
-    if (fs.existsSync(lexiconPath)) {
-      const raw = fs.readFileSync(lexiconPath, 'utf8');
-      for (const line of raw.split(/\r?\n/)) {
-        const phrase = line.trim();
-        if (!phrase || phrase.startsWith('#')) continue;
-        const pattern = new RegExp(`\\b${escapeRegex(phrase).replace(/\s+/g, '\\s+')}\\b`, 'i');
-        entries.push({ phrase, pattern });
+  for (const file of files) {
+    try {
+      if (fs.existsSync(file)) {
+        const raw = fs.readFileSync(file, 'utf8');
+        const isRu = file.endsWith('.ru.txt');
+        for (const line of raw.split(/\r?\n/)) {
+          const phrase = line.trim();
+          if (!phrase || phrase.startsWith('#')) continue;
+          const escaped = escapeRegex(phrase).replace(/\s+/g, '\\s+');
+          const pattern = isRu
+            ? new RegExp('(?<![\\u0430-\\u044f\\u0451a-z0-9])' + escaped + '(?![\\u0430-\\u044f\\u0451a-z0-9])', 'iu')
+            : new RegExp('\\b' + escaped + '\\b', 'i');
+          entries.push({ phrase, pattern });
+        }
       }
+    } catch {
+      // Offline fallback uses built-in FORMULAIC_OPENERS and prose-gate SPEC.
     }
-  } catch {
-    // Offline fallback uses built-in FORMULAIC_OPENERS only.
   }
-  cachedLexiconPath = lexiconPath;
+  cachedLexiconKey = key;
   cachedRefusedEntries = entries;
   return entries;
 }
@@ -143,11 +160,11 @@ export function detectFormulaicProse(text = '', opts = {}) {
   const findings = [];
   const seen = new Set();
   const s = String(text || '');
-  const pushFinding = (kind, match) => {
-    const key = `${kind}:${String(match).toLowerCase()}`;
+  const pushFinding = (kind, match, extra = {}) => {
+    const key = kind + ':' + String(match).toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    findings.push({ kind, match });
+    findings.push({ kind, match, ...extra });
   };
   for (const re of CONTRAST_PATTERNS) {
     const m = s.match(re);
@@ -171,65 +188,32 @@ export function detectFormulaicProse(text = '', opts = {}) {
       }
     }
   }
-  for (const f of proseGateCheck(s).findings) {
-    if (f.rule === 'SELF_UNDERCUT') findings.push({ kind: 'self-undercut', match: f.span, allowed: f.allowed });
+  const passiveMatch = s.match(RU_INANIM_PASSIVE_RE);
+  if (passiveMatch) pushFinding('inanimate-passive', passiveMatch[0]);
+  const tailMatch = s.match(RU_PARTICIPIAL_TAIL_RE);
+  if (tailMatch) pushFinding('participial-tail', tailMatch[0]);
+  for (const line of s.split(/\r?\n/)) {
+    if (line.includes('\u2014') && !GOST_STRUCT_DASH_RE.test(line)) {
+      pushFinding('em-dash', '\u2014');
+      break;
+    }
+  }
+  for (const sent of s.split(/(?<=[.!?])\s+/)) {
+    const trimmed = sent.trim();
+    if (trimmed && CLIP_VERDICT_RE.test(trimmed)) {
+      pushFinding('clipped-status', trimmed);
+    }
+  }
+  const gateOut = proseGateCheck(s, { zone: opts.zone || 'public', facts: opts.facts || '' });
+  for (const f of gateOut.findings) {
+    if (f.rule === 'SELF_UNDERCUT') pushFinding('self-undercut', f.span, { allowed: f.allowed });
+    else if (f.rule === 'OVERCLAIM') pushFinding('overclaim', f.span, { allowed: f.allowed });
+    else if (f.rule === 'MIXED_SCRIPT') pushFinding('mixed-script', f.span, { allowed: f.allowed });
   }
   return {
     ok: findings.length === 0,
     findings,
   };
-}
-
-export function rewriteFormulaicProse(text = '') {
-  // A sentence that the prose gate blocks or marks stays whole for its writer or reader (S049); the phrase rules below
-  // rewrite only the other sentences. The split keeps each separator, so the text joins back as it was.
-  const touched = (s) => proseGateCheck(s).findings.some((f) => f.rule === 'SELF_UNDERCUT' || f.rule === 'UNSURE_ABSENCE');
-  const out = String(text || '').split(/((?<=[.!?;:])\s+)/).map((part, k) => (k % 2 || touched(part) ? part : rewritePhrases(part))).join('');
-  return out.replace(/\s{2,}/g, ' ').trim();
-}
-
-function rewritePhrases(text) {
-  let out = text;
-  out = out.replace(
-    /\b(not)\s+(?:[a-z]+\s+){0,3}[a-z]+,\s+but\s+((?:[a-z]+\s+){0,3}[a-z]+)\b/gi,
-    (match, notWord, replacement) => {
-      if (notWord[0] === 'N') {
-        return replacement.charAt(0).toUpperCase() + replacement.slice(1);
-      }
-      return replacement;
-    },
-  );
-  out = out.replace(
-    /\b(не)\s+(?:[а-яё]+\s+){0,3}[а-яё]+,\s+а\s+((?:[а-яё]+\s+){0,3}[а-яё]+)\b/giu,
-    (match, neWord, replacement) => {
-      if (neWord[0] === 'Н') {
-        return replacement.charAt(0).toUpperCase() + replacement.slice(1);
-      }
-      return replacement;
-    },
-  );
-  out = out.replace(/\s+\brather\s+than\s+[^.,;!?]+/gi, '');
-  out = out.replace(/\brather\s+than\b/gi, 'instead of');
-  out = out.replace(/\bdelve\s+into\b/gi, 'examine');
-  out = out.replace(/\ba\s+testament\s+to\b/gi, 'evidence for');
-  out = out.replace(/\btestament\s+to\b/gi, 'evidence for');
-  out = out.replace(/\bparadigm\s+shift\b/gi, 'method change');
-  out = out.replace(/\bseamlessly\b/gi, 'cleanly');
-  out = out.replace(/\bholistic\b/gi, 'whole');
-  out = out.replace(/\bleverage\b/gi, 'use');
-  out = out.replace(/\bunlock\b/gi, 'open');
-  out = out.replace(/\bempower\b/gi, 'let');
-  out = out.replace(/\brevolution\b/gi, 'change');
-  out = out.replace(/\bgame[- ]changer\b/gi, 'useful step');
-  out = out.replace(/\bnext[- ]generation\b/gi, 'newer');
-  out = out.replace(/\bbest[- ]of[- ]breed\b/gi, 'strong');
-  out = out.replace(/\breimagine\b/gi, 'redesign');
-  out = out.replace(/\btransformative\b/gi, 'large');
-  out = out.replace(/\bdisruptive\b/gi, 'unusual');
-  out = out.replace(/\bmission[- ]critical\b/gi, 'essential');
-  // The rewrite leaves every undercut in place; the detector marks it for the writer (F102). The phrase rules above still
-  // shorten a sentence that the gate leaves clean ("rather than ...", "not X, but Y") without a report.
-  return out;
 }
 
 export function createC2ConsoleState() {
@@ -250,9 +234,7 @@ export function createC2ConsoleState() {
 }
 
 function redactSecretText(s) {
-  return String(s || '')
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer [redacted]')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|gh[pou]_[A-Za-z0-9_-]{8,})/g, '[redacted]');
+  return redactSecrets(String(s || '')).clean.replace(/\[REDACTED(?::[A-Z0-9]+)?\]/g, '[redacted]');
 }
 
 function readJsonSafe(filePath) {
@@ -266,7 +248,9 @@ function readJsonSafe(filePath) {
 
 function readHohLedgerSafe(ledgerPath, limit = 6) {
   try {
-    if (!fs.existsSync(ledgerPath)) return { available: false, total: 0, latest: null, recent: [] };
+    if (!fs.existsSync(ledgerPath)) {
+      return { available: false, total: 0, latest: null, recent: [], latestCandidate: '', latestVerdict: 'unverified' };
+    }
     const lines = fs.readFileSync(ledgerPath, 'utf8').split(/\r?\n/).filter((l) => l.trim());
     const parsed = [];
     for (const line of lines) {
@@ -276,6 +260,29 @@ function readHohLedgerSafe(ledgerPath, limit = 6) {
         // skip malformed line
       }
     }
+    let latestCandidate = '';
+    let latestVerdict = 'unverified';
+    for (let i = parsed.length - 1; i >= 0; i--) {
+      const row = parsed[i];
+      if (!row || typeof row !== 'object') continue;
+      const candRaw = typeof row.candidate === 'string' && row.candidate.trim()
+        ? row.candidate.trim()
+        : typeof row.candidateHash === 'string' && row.candidateHash.trim()
+          ? row.candidateHash.trim()
+          : '';
+      const cand = candRaw.replace(/^sha256:/i, '');
+      if (!latestCandidate && cand) {
+        latestCandidate = cand;
+      }
+      if (latestVerdict === 'unverified' && row.type === 'gate' && typeof row.verdict === 'string' && row.verdict.trim()) {
+        latestVerdict = row.verdict.trim();
+        if (!latestCandidate && cand) {
+          latestCandidate = cand;
+        }
+      }
+      if (latestCandidate && latestVerdict !== 'unverified') break;
+    }
+    if (latestCandidate && latestVerdict === 'unverified') latestVerdict = 'pending';
     const recent = parsed.slice(-limit).map((r) => ({
       seq: r.seq ?? null,
       ts: r.ts || null,
@@ -284,9 +291,9 @@ function readHohLedgerSafe(ledgerPath, limit = 6) {
       goal: redactSecretText(String(r.goal || r.verdict || r.note || r.type || '').slice(0, 120)),
     }));
     const latest = recent.length > 0 ? recent[recent.length - 1] : null;
-    return { available: true, total: parsed.length, latest, recent };
+    return { available: true, total: parsed.length, latest, recent, latestCandidate, latestVerdict };
   } catch {
-    return { available: false, total: 0, latest: null, recent: [] };
+    return { available: false, total: 0, latest: null, recent: [], latestCandidate: '', latestVerdict: 'unverified' };
   }
 }
 
@@ -294,15 +301,15 @@ function readLocalMolecullageSafe(molecullageRoot) {
   const libDir = path.join(molecullageRoot, 'studio', 'library');
   const sourcesJson = readJsonSafe(path.join(libDir, 'sources.json'));
   const freezeJson = readJsonSafe(path.join(libDir, 'atlas', 'FREEZE.json'));
-  let domainsCount = 8;
+  let domainsCount = 0;
   try {
     const domDir = path.join(libDir, 'atlas', 'domains');
     if (fs.existsSync(domDir)) {
       const files = fs.readdirSync(domDir).filter((f) => f.endsWith('.json'));
-      if (files.length > 0) domainsCount = files.length;
+      domainsCount = files.length;
     }
   } catch {
-    domainsCount = 8;
+    domainsCount = 0;
   }
   const rawSources = Array.isArray(sourcesJson?.sources) ? sourcesJson.sources : [];
   const sources = rawSources.map((s) => ({
@@ -317,11 +324,33 @@ function readLocalMolecullageSafe(molecullageRoot) {
   }));
   return {
     available: sources.length > 0,
-    sourcesCount: sources.length > 0 ? sources.length : 231,
+    sourcesCount: sources.length,
     domainsCount,
     frozen: freezeJson?.frozen ?? null,
     sources,
   };
+}
+
+function readLocalMemorySafe(arcHome) {
+  const candidates = [
+    path.join(arcHome, 'memory', 'notes.json'),
+    path.join(arcHome, 'memory.json'),
+  ];
+  for (const file of candidates) {
+    const parsed = readJsonSafe(file);
+    const list = Array.isArray(parsed?.notes) ? parsed.notes : Array.isArray(parsed) ? parsed : null;
+    if (!list) continue;
+    const active = list.filter((n) => n && typeof n === 'object' && (!n.labels || n.labels.status !== 'retracted'));
+    const items = active.slice(-20).reverse().map((item, idx) => ({
+      id: String(item.id || `local-mem-${idx + 1}`),
+      text: redactSecretText(String(item.text || item.content || '').slice(0, 280)),
+      context: redactSecretText(String(item.context || item.labels?.type || 'memory').slice(0, 80)),
+      tags: Array.isArray(item.tags) ? item.tags.map((tag) => redactSecretText(String(tag).slice(0, 64))) : [],
+      createdAt: String(item.createdAt || item.updatedAt || item.date || ''),
+    }));
+    return { available: true, count: active.length, items };
+  }
+  return { available: false, count: 0, items: [] };
 }
 
 function readGatewayConfigSafe(arcHome) {
@@ -492,6 +521,8 @@ async function recallCammutMemory(gatewayHost, query, opts = {}, fetchImpl) {
     id: String(item?.id || `mem-${idx + 1}`),
     text: redactSecretText(String(item?.text || item?.content || item?.summary || item || '').slice(0, 280)),
     context: redactSecretText(String(item?.context || item?.type || 'memory').slice(0, 80)),
+    tags: Array.isArray(item?.tags) ? item.tags.map((tag) => redactSecretText(String(tag).slice(0, 64))) : [],
+    createdAt: String(item?.createdAt || item?.mentioned_at || item?.date || ''),
   }));
   return { ok: r.ok, items, error: r.rpcError };
 }
@@ -519,6 +550,79 @@ function readConsoleNotesSafe(f) {
   }
   capMap(verdicts, 200);
   return { notes: Array.isArray(raw.notes) ? raw.notes.filter(isR).slice(-200) : [], verdicts, molecullagePins: Array.isArray(raw.molecullagePins) ? raw.molecullagePins.filter(isR).slice(-200) : [] };
+}
+
+function loadLiveResearchState(arcHome) {
+  const byGoal = new Map();
+  const evidence = [];
+  const seenEv = new Set();
+  const ledgerPath = path.join(arcHome, 'hoh', 'ledger.jsonl');
+  try {
+    if (fs.existsSync(ledgerPath)) {
+      const lines = fs.readFileSync(ledgerPath, 'utf8').split(/\r?\n/).filter(Boolean);
+      for (const line of lines.slice(-400)) {
+        let row;
+        try { row = JSON.parse(line); } catch { continue; }
+        const goal = typeof row?.goal === 'string' ? row.goal.trim() : '';
+        if (!goal) continue;
+        const cur = byGoal.get(goal) || { goal, hypothesis: '', frozen: false, verdict: '', checksPassed: 0 };
+        if (row.type === 'propose' && typeof row.hypothesis === 'string' && row.hypothesis.trim()) {
+          cur.hypothesis = row.hypothesis.trim();
+        } else if (row.type === 'freeze') {
+          cur.frozen = true;
+        } else if (row.type === 'gate') {
+          cur.verdict = String(row.verdict || '');
+          const chks = Array.isArray(row.checks) ? row.checks : [];
+          cur.checksPassed = chks.filter((c) => c && c.exit === 0).length;
+          for (const c of chks) {
+            const cmd = typeof c?.command === 'string' ? c.command.trim() : '';
+            if (!cmd || seenEv.has(cmd)) continue;
+            seenEv.add(cmd);
+            evidence.push({
+              id: `ev-${evidence.length + 1}`,
+              kind: 'check',
+              ref: redactSecretText(cmd).slice(0, 140),
+              verified: typeof row.ts === 'string' ? row.ts.slice(0, 10) : '',
+            });
+          }
+        }
+        byGoal.set(goal, cur);
+      }
+    }
+  } catch { /* unreadable ledger leaves empty branches */ }
+
+  const branches = [...byGoal.values()].slice(-12).reverse().map((g) => {
+    const accepted = g.verdict === 'accepted';
+    const blocked = g.verdict === 'blocked';
+    const shortHyp = g.hypothesis ? ` - ${redactSecretText(g.hypothesis).slice(0, 68)}` : '';
+    return {
+      id: `b-${g.goal.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 48)}`,
+      title: `${redactSecretText(g.goal).slice(0, 48)}${shortHyp}`,
+      supportLogLR: accepted ? Math.max(1, g.checksPassed) : g.frozen ? 0.5 : 0,
+      voiPerCost: accepted ? 1 : g.frozen ? 0.5 : 0.25,
+      rung: accepted ? 'L4' : g.frozen ? 'L2' : 'L1',
+      status: blocked ? 'pruned' : 'active',
+      decision: blocked ? 'Drop' : 'Pursue',
+    };
+  });
+
+  const claims = [];
+  const claimsFile = path.join(arcHome, 'claims.json');
+  const rawClaims = readJsonSafe(claimsFile);
+  if (Array.isArray(rawClaims)) {
+    for (const c of rawClaims.slice(-24)) {
+      if (!c || typeof c !== 'object' || typeof c.text !== 'string' || !c.text.trim()) continue;
+      claims.push({
+        id: String(c.id || `c-${claims.length + 1}`),
+        text: redactSecretText(c.text.trim()).slice(0, 280),
+        level: String(c.level || 'measured'),
+        source: redactSecretText(String(c.source || c.evidence || '')).slice(0, 140),
+        rung: String(c.rung || 'L2'),
+      });
+    }
+  }
+
+  return { branches, claims, evidence: evidence.slice(-20) };
 }
 
 export function createResearchSessionStore(opts = {}) {
@@ -560,68 +664,81 @@ export function createResearchSessionStore(opts = {}) {
         { seat: 'Prose', role: 'Plain wording and lexicon check' },
       ];
 
+  const useSampleFixture = opts.seedSample === true || (opts.seedSample !== false && (!liveEnabled || Boolean(process.env.NODE_TEST_CONTEXT)));
+  const liveDisk = !useSampleFixture ? loadLiveResearchState(arcHome) : null;
+
   const branches = Array.isArray(opts.branches)
     ? opts.branches.map((b) => ({ ...b }))
-    : [
-        {
-          id: 'b-cdr3-loop',
-          title: 'CDR3 active-site insertion geometry',
-          supportLogLR: 2.84,
-          voiPerCost: 1.42,
-          rung: 'L2',
-          status: 'active',
-          decision: 'Pursue',
-        },
-        {
-          id: 'b-surface-patch',
-          title: 'Flat framework contact patch',
-          supportLogLR: 0.41,
-          voiPerCost: 0.35,
-          rung: 'L1',
-          status: 'halved',
-          decision: 'Park',
-        },
-        {
-          id: 'b-unconstrained',
-          title: 'Unconstrained loop length sampling',
-          supportLogLR: -1.15,
-          voiPerCost: 0.08,
-          rung: 'L1',
-          status: 'pruned',
-          decision: 'Drop',
-        },
-      ];
+    : useSampleFixture
+      ? [
+          {
+            id: 'b-cdr3-loop',
+            title: 'CDR3 active-site insertion geometry',
+            supportLogLR: 2.84,
+            voiPerCost: 1.42,
+            rung: 'L2',
+            status: 'active',
+            decision: 'Pursue',
+          },
+          {
+            id: 'b-surface-patch',
+            title: 'Flat framework contact patch',
+            supportLogLR: 0.41,
+            voiPerCost: 0.35,
+            rung: 'L1',
+            status: 'halved',
+            decision: 'Park',
+          },
+          {
+            id: 'b-unconstrained',
+            title: 'Unconstrained loop length sampling',
+            supportLogLR: -1.15,
+            voiPerCost: 0.08,
+            rung: 'L1',
+            status: 'pruned',
+            decision: 'Drop',
+          },
+        ]
+      : liveDisk.branches;
 
   const claims = Array.isArray(opts.claims)
     ? opts.claims.map((c) => ({ ...c }))
-    : [
-        {
-          id: 'c-1mel-contacts',
-          text: 'PDB 1MEL forms 55 heavy-atom residue pairs within 4.5 A between camel VH and lysozyme.',
-          level: 'published',
-          source: '10.1038/nsb0996-803',
-          rung: 'L4',
-        },
-        {
-          id: 'c-a100-share',
-          text: 'Combined autoencoder and denoiser Adam training states occupy 6.54 GB (8.2% of an 80 GB NVIDIA A100).',
-          level: 'architecture',
-          source: 'studio/jobs/ml-explainer/compute/sizes.json',
-          rung: 'L1',
-        },
-      ];
+    : useSampleFixture
+      ? [
+          {
+            id: 'c-1mel-contacts',
+            text: 'PDB 1MEL forms 55 heavy-atom residue pairs within 4.5 A between camel VH and lysozyme.',
+            level: 'published',
+            source: '10.1038/nsb0996-803',
+            rung: 'L4',
+          },
+          {
+            id: 'c-a100-share',
+            text: 'Combined autoencoder and denoiser Adam training states occupy 6.54 GB (8.2% of an 80 GB NVIDIA A100).',
+            level: 'architecture',
+            source: 'studio/jobs/ml-explainer/compute/sizes.json',
+            rung: 'L1',
+          },
+        ]
+      : liveDisk.claims;
 
   const evidence = Array.isArray(opts.evidence)
     ? opts.evidence.map((e) => ({ ...e }))
-    : [
-        { id: 'ev-pdb-1mel', kind: 'primary-data', ref: 'data/pdb/1MEL.pdb', verified: '2026-11-09' },
-        { id: 'ev-sizes', kind: 'computation', ref: 'compute/sizes.mjs', verified: '2026-11-09' },
-      ];
+    : useSampleFixture
+      ? [
+          { id: 'ev-pdb-1mel', kind: 'primary-data', ref: 'data/pdb/1MEL.pdb', verified: '2026-11-09' },
+          { id: 'ev-sizes', kind: 'computation', ref: 'compute/sizes.mjs', verified: '2026-11-09' },
+        ]
+      : liveDisk.evidence;
 
-  const timeline = [
-    { id: 'ev-1', atMs: nowFn(), kind: 'session-open', summary: 'Opened Research session head' },
-    { id: 'ev-2', atMs: nowFn(), kind: 'tree-eval', summary: 'Scored 3 branches by support and value of information' },
-  ];
+  const timeline = useSampleFixture
+    ? [
+        { id: 'ev-1', atMs: nowFn(), kind: 'session-open', summary: 'Opened Research session head' },
+        { id: 'ev-2', atMs: nowFn(), kind: 'tree-eval', summary: 'Scored 3 branches by support and value of information' },
+      ]
+    : [
+        { id: 'ev-1', atMs: nowFn(), kind: 'session-open', summary: branches.length > 0 ? `Loaded ${branches.length} goal(s) from HoH ledger` : 'Opened empty research session' },
+      ];
   let evSeq = timeline.length;
   const nextEvId = () => `ev-${++evSeq}`;
   const pushTimeline = (ev) => { timeline.push({ id: nextEvId(), ...ev }); if (timeline.length > 200) timeline.splice(0, timeline.length - 200); };
@@ -634,7 +751,7 @@ export function createResearchSessionStore(opts = {}) {
   }));
 
   const grants = new Map();
-  let proseText = 'The camera starts outside the tube and zooms into the warm drop.';
+  let proseText = useSampleFixture ? 'The camera starts outside the tube and zooms into the warm drop.' : '';
 
   function head() {
     return {
@@ -822,23 +939,11 @@ export function createResearchSessionStore(opts = {}) {
     return { ok: true, text: proseText, report: detectFormulaicProse(proseText) };
   }
 
-  function rewriteProseDraft(text) {
-    if (typeof text === 'string') {
-      proseText = text;
-    }
-    proseText = rewriteFormulaicProse(proseText);
-    pushTimeline({
-      atMs: nowFn(),
-      kind: 'prose-rewrite',
-      summary: 'Rewrote draft to plain direct sentences locally',
-    });
-    return { ok: true, text: proseText, report: detectFormulaicProse(proseText) };
-  }
-
   const liveState = {
     gateway: { reachable: false, status: 'not-checked', routes: [], cammut: false, upstreamCount: 0 },
-    ledger: { available: false, total: 0, latest: null, recent: [] },
-    molecullageData: { available: false, sourcesCount: 231, domainsCount: 8, frozen: null, sources: [] },
+    ledger: { available: false, total: 0, latest: null, recent: [], latestCandidate: '', latestVerdict: 'unverified' },
+    molecullageData: { available: false, sourcesCount: 0, domainsCount: 0, frozen: null, sources: [] },
+    localMemory: { available: false, count: 0, items: [] },
     gatewayConfig: { available: false, cammutRecall: false, anthropicPromptCaching: false, defaultReasoningEffort: 'none' },
     localPlugins: { plugins: [], addons: [], preflights: [] },
     molecullageLauncherAvailable: false,
@@ -862,6 +967,7 @@ export function createResearchSessionStore(opts = {}) {
   function syncDiskState() {
     liveState.ledger = readHohLedgerSafe(path.join(arcHome, 'hoh', 'ledger.jsonl'));
     liveState.molecullageData = readLocalMolecullageSafe(molecullageRoot);
+    liveState.localMemory = readLocalMemorySafe(arcHome);
     liveState.gatewayConfig = readGatewayConfigSafe(arcHome);
     liveState.localPlugins = readLocalPluginsSafe(arcHome);
     liveState.molecullageLauncherAvailable = fs.existsSync(path.join(arcHome, 'molecullage-mcp-launcher.mjs'));
@@ -972,6 +1078,11 @@ export function createResearchSessionStore(opts = {}) {
   }
 
   function snapshot() {
+    const rawCandidate = String(liveState.ledger.latestCandidate || '').replace(/^sha256:/i, '').slice(0, 12);
+    const releaseVerdict = liveState.ledger.latestVerdict || (rawCandidate ? 'pending' : 'unverified');
+    const memoryItems = liveState.memoryQuery
+      ? liveState.memoryResults
+      : (liveState.memoryResults.length > 0 ? liveState.memoryResults : liveState.localMemory.items);
     return {
       ok: true,
       head: head(),
@@ -988,9 +1099,10 @@ export function createResearchSessionStore(opts = {}) {
         recent: liveState.ledger.recent,
       },
       release: {
-        ok: true,
-        verdict: 'accepted',
-        candidateHash: '4fcea07',
+        ok: Boolean(rawCandidate) && releaseVerdict === 'accepted',
+        verdict: releaseVerdict,
+        candidateHash: rawCandidate,
+        ledgerEntries: liveState.ledger.total,
         nestedBoxes: 0,
         proseOk: detectFormulaicProse(proseText).ok,
       },
@@ -1004,11 +1116,12 @@ export function createResearchSessionStore(opts = {}) {
         routes: liveState.gateway.routes,
         cammut: liveState.gateway.cammut,
         upstreamCount: liveState.gateway.upstreamCount,
+        noteCount: liveState.memoryQuery ? liveState.memoryResults.length : liveState.localMemory.count,
         authRequired: false,
         labels: ['type', 'scope', 'status', 'evidence', 'sensitivity'],
         lastQuery: liveState.memoryQuery,
         error: liveState.memoryError,
-        results: liveState.memoryResults,
+        results: memoryItems,
       },
       molecullage: {
         ok: true,
@@ -1053,7 +1166,6 @@ export function createResearchSessionStore(opts = {}) {
     applyConsent,
     listActiveGrants,
     updateProseDraft,
-    rewriteProseDraft,
     refreshLive,
     searchMemory,
     searchMolecullage,
@@ -1114,11 +1226,31 @@ export async function serveConsoleRoute(reqOrPath, maybeBody = {}, store = creat
     if (!local) return { ok: false, status: 403, error: 'The Cammut console answers only to this computer\'s own app.' };
     return extra.cammut({ clean, method, host: '127.0.0.1', origin: null, payload });
   }
+  const verifyLocalMutation = (label) => {
+    if (typeof reqOrPath === 'string') return null;
+    if (method !== 'POST') return { ok: false, status: 405, error: 'Use POST.' };
+    if (!jsonBody) return { ok: false, status: 415, error: `Send ${label} as application/json.` };
+    const hostName = hostHeader ? hostHeader.replace(/:\d+$/, '') : null;
+    if (hostName ? !LOOPBACK_ORIGIN.test(hostName) : !pageUrl || !isLocalPage(pageUrl)) {
+      return { ok: false, status: 403, error: `${label} changes only from this computer.` };
+    }
+    if (origin && origin !== 'null') {
+      let o = null;
+      try { o = new URL(origin); } catch { /* refused below */ }
+      if (!o || !isLocalPage(o)) return { ok: false, status: 403, error: `Cross-origin ${label} request blocked.` };
+    }
+    return null;
+  };
+
   if (clean === 'api/arc-core/session/head') return store.head();
   if (clean === 'api/arc-core/session/timeline') return store.timeline();
   if (clean === 'api/arc-core/session/tree') return store.tree();
   if (clean === 'api/arc-core/session/decisions') {
-    if (payload && payload.action && payload.branchId) return store.recordDecision(payload);
+    if (payload && payload.action && payload.branchId) {
+      const denied = verifyLocalMutation('decision');
+      if (denied) return denied;
+      return store.recordDecision(payload);
+    }
     return store.decisions();
   }
   if (clean === 'api/arc-core/console/state') {
@@ -1190,6 +1322,8 @@ export async function serveConsoleRoute(reqOrPath, maybeBody = {}, store = creat
     return { ok: false, error: `Unknown update action: ${String(payload.kind || '')}` };
   }
   if (clean === 'api/arc-core/console/action') {
+    const denied = verifyLocalMutation('console action');
+    if (denied) return denied;
     if (payload.kind === 'workspace') return store.selectWorkspace(payload.workspace);
     if (payload.kind === 'research-view') return store.selectResearchView(payload.view);
     if (payload.kind === 'connector') return store.selectConnector(payload.connector);
@@ -1200,7 +1334,6 @@ export async function serveConsoleRoute(reqOrPath, maybeBody = {}, store = creat
     if (payload.kind === 'molecullage-pin') return store.toggleMolecullagePin(payload);
     if (payload.kind === 'consent') return store.applyConsent(payload);
     if (payload.kind === 'prose') return store.updateProseDraft(payload.text);
-    if (payload.kind === 'prose-rewrite') return store.rewriteProseDraft(typeof payload.text === 'string' ? payload.text : undefined);
     if (payload.kind === 'operator-switch') return store.setOperatorSwitch(payload.rungId, payload.enabled);
     if (payload.kind === 'memory-search' && typeof store.searchMemory === 'function') {
       return store.searchMemory(payload.query, {

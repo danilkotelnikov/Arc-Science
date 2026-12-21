@@ -211,7 +211,7 @@
     for (const t of list) {
       const opt = document.createElement('option');
       opt.value = t.id;
-      opt.textContent = `${t.label} — ${t.id}`;
+      opt.textContent = `${t.label} (${t.id})`;
       select.appendChild(opt);
     }
     select.value = prev && [...select.options].some((o) => o.value === prev) ? prev : 'auto';
@@ -224,7 +224,7 @@
     box.classList.remove('hidden');
     const head = document.createElement('div');
     head.className = 'plan-step';
-    head.textContent = `Target: ${plan.target} · Branch: ${plan.sourceRef}`;
+    head.textContent = `Target: ${plan.target}, branch: ${plan.sourceRef}`;
     box.appendChild(head);
     for (const step of plan.steps || []) {
       const el = document.createElement('div');
@@ -260,7 +260,7 @@
       renderTargets(data);
       $('runBtn').disabled = !data.tools?.cargo?.installed && !data.sourceDir;
       const hostLine = $('hostLine');
-      if (hostLine) hostLine.textContent = `${data.host.platform} / ${data.host.arch} · local sessions · native builds`;
+      if (hostLine) hostLine.textContent = `${data.host.platform} / ${data.host.arch}, local sessions, native builds`;
       if (data.authorized && !state.token) {
         // loopback browser is authorized automatically
       }
@@ -285,8 +285,8 @@
       return `${s.id || ''} ${s.project || ''}`.toLowerCase().includes(query);
     });
     $('sessionSummary').textContent = state.sessions.length
-      ? `${state.sessions.length} session${state.sessions.length === 1 ? '' : 's'} cached · ${state.lastSync ? 'last sync ' + fmtDate(state.lastSync) : 'not synced yet'}`
-      : 'No sessions cached yet.';
+      ? `${state.sessions.length} session${state.sessions.length === 1 ? '' : 's'} cached, ${state.lastSync ? 'last sync ' + fmtDate(state.lastSync) : 'not synced yet'}`
+      : 'Local browser cache awaits the first session sync.';
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'empty';
@@ -308,7 +308,7 @@
       head.append(title, badge);
       const meta = document.createElement('div');
       meta.className = 'session-meta';
-      meta.textContent = `${s.id} · updated ${fmtDate(s.updatedAt)} · ${fmtBytes(s.sizeBytes)}`;
+      meta.textContent = `${s.id}, updated ${fmtDate(s.updatedAt)}, ${fmtBytes(s.sizeBytes)}`;
       card.append(head, meta);
 
       const noteBox = document.createElement('div');
@@ -327,7 +327,7 @@
         state.notes[s.id] = { text, updatedAt: Date.now() };
         saveCache();
         setStatus('sessionSummary', 'Note saved locally. Use Sync now when paired to sync it.', 'ok');
-        $('sessionSummary').textContent = `${state.sessions.length} sessions cached · note saved locally`;
+        $('sessionSummary').textContent = `${state.sessions.length} sessions cached, note saved locally`;
       });
       noteBox.append(textarea, saveBtn);
       card.appendChild(noteBox);
@@ -418,7 +418,7 @@
       bundleQr.appendChild(p);
     }
     if (data.pairSvg) pairQr.innerHTML = data.pairSvg;
-    setStatus('pairStatus', `Pairing ready · ${data.sessionCount} sessions · expires ${fmtDate(data.expiresAt)}`, 'ok');
+    setStatus('pairStatus', `Pairing ready, ${data.sessionCount} sessions, expires ${fmtDate(data.expiresAt)}`, 'ok');
   }
 
   async function createPair() {
@@ -496,11 +496,11 @@
     if (!job.artifactDir) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
     const title = document.createElement('div');
-    title.textContent = `Artifacts for ${job.target} · ${job.artifactDir}`;
+    title.textContent = `Artifacts for ${job.target} (${job.artifactDir})`;
     box.appendChild(title);
     for (const a of job.artifacts || []) {
       const row = document.createElement('div');
-      row.textContent = `${a.name} · ${fmtBytes(a.bytes)} · ${a.sha256.slice(0, 16)}…`;
+      row.textContent = `${a.name}, ${fmtBytes(a.bytes)}, ${a.sha256.slice(0, 16)}...`;
       box.appendChild(row);
     }
   }

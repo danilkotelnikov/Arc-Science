@@ -228,10 +228,32 @@ export function verifyTaskLedger(ledger = []) {
   return { ok: true, headHash: prev, length: ledger.length };
 }
 
+export const TASK_TRANSITIONS = Object.freeze({
+  Planned: Object.freeze(['Running', 'Waiting', 'Parked', 'Paused', 'Branching', 'Asked', 'Cancelled']),
+  Running: Object.freeze(['Checkpointed', 'Waiting', 'Parked', 'Paused', 'Branching', 'Merged', 'Rework', 'Failed', 'Asked', 'Cancelled', 'Done']),
+  Checkpointed: Object.freeze(['Running', 'Parked', 'Paused', 'Rework', 'Failed', 'Cancelled']),
+  Waiting: Object.freeze(['Running', 'Checkpointed', 'Parked', 'Paused', 'Failed', 'Asked', 'Cancelled', 'Done']),
+  Parked: Object.freeze(['Planned', 'Running', 'Cancelled']),
+  Paused: Object.freeze(['Running', 'Parked', 'Cancelled']),
+  Branching: Object.freeze(['Running', 'Merged', 'Rework', 'Failed', 'Cancelled']),
+  Merged: Object.freeze(['Running', 'Rework', 'Done', 'Cancelled']),
+  Rework: Object.freeze(['Running', 'Planned', 'Checkpointed', 'Failed', 'Asked', 'Cancelled']),
+  Failed: Object.freeze(['Rework', 'Planned', 'Asked', 'Cancelled']),
+  Asked: Object.freeze(['Running', 'Planned', 'Parked', 'Rework', 'Cancelled', 'Done']),
+  Cancelled: Object.freeze([]),
+  Done: Object.freeze([]),
+});
+
 export function createTaskGraph(initial = {}) {
   const tasks = new Map();
   const decisions = new Map();
   const ledger = Array.isArray(initial.ledger) ? structuredClone(initial.ledger) : [];
+  if (ledger.length > 0) {
+    const check = verifyTaskLedger(ledger);
+    if (!check.ok) {
+      throw new Error(`Corrupted initial task ledger at index ${check.brokenAt}`);
+    }
+  }
 
   if (Array.isArray(initial.tasks)) {
     for (const t of initial.tasks) {
@@ -269,6 +291,10 @@ export function createTaskGraph(initial = {}) {
     if (!task) throw new Error(`Unknown task: ${id}`);
     if (!TASK_STATES.includes(to)) throw new Error(`Unknown task state: ${to}`);
     const from = task.state;
+    const allowed = TASK_TRANSITIONS[from] || [];
+    if (from === to || !allowed.includes(to)) {
+      throw new Error(`Invalid task transition for ${id}: ${from} -> ${to}`);
+    }
     task.state = to;
     task.history.push({ from, to, reason });
     appendLedger(id, from, to, reason);

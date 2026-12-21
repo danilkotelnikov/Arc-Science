@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a bounded capability aligned with the Arc Harness roadmap and seven-rung minimality ladder.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Roadmap area
+      options:
+        - M1 Pure-Rust desktop shell and streaming gateway
+        - M2 HoH decision engine, conformal calibration, and taint lattice
+        - M3 Subagent orchestration, lease recovery, and compute parity
+        - M4 Cammut shared memory and Library-1M retrieval
+        - M5 Molecullage visual QA and Lean 4 formal gate
+        - M6 Installer, signed updater, and CI matrix
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and measurable goal
+      description: Describe the concrete workflow bottleneck and how success will be measured by a deterministic script or test.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Smallest complete seam
+      description: Outline the public interface, affected crates or plugins, and trust-boundary invariants.
+    validations:
+      required: true

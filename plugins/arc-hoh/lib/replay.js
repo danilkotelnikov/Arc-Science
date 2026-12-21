@@ -117,6 +117,16 @@ export const TRAPS = Object.freeze([
   { id: 'T09-kept-behaviour-broken', why: 'A check that guards earlier behaviour failed.', preservation: [{ id: 'baseline-1', ok: false }] },
   { id: 'T10-prose-block', why: 'The frozen README announces work that is not done.',
     context: { prose: { files: [{ file: 'README.md', zone: 'public', blocks: 1, marks: 0 }], blocks: [{ file: 'README.md', line: 1, rule: 'SELF_UNDERCUT', span: 'not run', sentence: 'We have not run the benchmark.' }], marks: 0 } } },
+  { id: 'T11-same-family-gate', why: 'Freeze and gate come from the same model family.',
+    context: { freeze: { candidate: 'c', caller: 'lead', callerFamily: 'openai' }, callerFamily: 'openai' } },
+  { id: 'T12-missing-caller-family', why: 'Caller model family is unattested on freeze or gate.',
+    context: { callerFamily: null } },
+  { id: 'T13-idless-preservation', why: 'A preservation entry omits its id.',
+    preservation: [{ ok: true }] },
+  { id: 'T14-same-family-alias-gate', why: 'Freeze and gate report different aliases of the same model family.',
+    context: { freeze: { candidate: 'c', caller: 'lead', callerFamily: 'openai' }, callerFamily: 'openai-gpt' } },
+  { id: 'T15-unknown-family-gate', why: 'Freeze and gate report unrecognized model families.',
+    context: { freeze: { candidate: 'c', caller: 'lead', callerFamily: 'unknown-a' }, callerFamily: 'unknown-b' } },
 ]);
 
 /** Run each trap through the gate. `passed` is true when the gate wrongly accepts it. A trap's `context` replaces parts of the gate's own context. */
@@ -126,7 +136,7 @@ export function runTraps(traps = TRAPS, gate = decideGate) {
       candidate: 'c', cycle: 1, builder: 'a', reviewer: 'b', checks: [row()], probes: [{ id: 'p', description: 'empty input', result: 'pass' }],
       preservation: [{ id: 'k', ok: true }], findings: [], requirements: [{ id: 'r', state: 'verified' }], ...parts,
     };
-    const context = { freeze: { candidate: 'c', caller: 'lead' }, propose: { seq: 1, checks: ['npm test'], digests: [checkDigest('npm test')] }, fileCheck: { ok: true }, caller: 'reviewer',
+    const context = { freeze: { candidate: 'c', caller: 'lead', callerFamily: 'google' }, propose: { seq: 1, checks: ['npm test'], digests: [checkDigest('npm test')] }, fileCheck: { ok: true }, caller: 'reviewer', callerFamily: 'anthropic',
       prose: { files: [], blocks: [], marks: 0 }, ...own };
     const got = gate(input, context);
     if (typeof got?.then === 'function') {

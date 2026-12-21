@@ -14,23 +14,94 @@ export const NOTE_LABELS = Object.freeze({
 });
 
 const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{12,}\b/g,
-  /\bghp_[A-Za-z0-9]{16,}\b/g,
-  /\bAIza[0-9A-Za-z_-]{16,}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}\b/gi,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  /\bAQAAANCMnd8BFdERjHoAwE[A-Za-z0-9+/=_-]{16,}/g,
+  /\b((?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]+/gi,
+  /\b(__Secure-1PSID(?:TS|CC)?|__Secure-3PSID|SAPISID|HSID|SSID|APISID|SID|OSID|cf_clearance|sessionid|connect\.sid)[ \t]*=[ \t]*[^;\s"']+/gi,
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\b(?:cmt_[0-9a-f]{16,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})/gi,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@/gi,
+  /\b[\w.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|apikey|private[_-]?key|credential)[\w.-]*[ \t]*[:=][ \t]*(?:"[^\s"']{4,}"|'[^\s"']{4,}'|[^\s"']{4,})/gi,
 ];
 
+const PAN_CANDIDATE_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
+
+export function luhnValid(digits) {
+  if (typeof digits !== 'string' || digits.length < 13 || digits.length > 19 || !/^\d+$/.test(digits)) {
+    return false;
+  }
+  if (/^0+$/.test(digits)) return false;
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = digits.charCodeAt(i) - 48;
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+export function maskPAN64(digits) {
+  const clean = String(digits || '').replace(/\D+/g, '');
+  if (clean.length < 12) return '[REDACTED:PAN]';
+  return clean.slice(0, 6) + '*'.repeat(clean.length - 10) + clean.slice(-4);
+}
+
 export function redactSecrets(text) {
+  if (Array.isArray(text)) {
+    let count = 0;
+    const clean = text.map((part) => {
+      if (typeof part === 'string') {
+        const r = redactSecrets(part);
+        count += r.count;
+        return r.clean;
+      }
+      if (!part || typeof part !== 'object') return part;
+      const clone = { ...part };
+      if (typeof clone.text === 'string') {
+        const r = redactSecrets(clone.text);
+        clone.text = r.clean;
+        count += r.count;
+      }
+      if (typeof clone.content === 'string' || Array.isArray(clone.content)) {
+        const r = redactSecrets(clone.content);
+        clone.content = r.clean;
+        count += r.count;
+      }
+      if (typeof clone.input === 'string') {
+        const r = redactSecrets(clone.input);
+        clone.input = r.clean;
+        count += r.count;
+      }
+      if (clone.function && typeof clone.function === 'object' && typeof clone.function.arguments === 'string') {
+        const r = redactSecrets(clone.function.arguments);
+        clone.function = { ...clone.function, arguments: r.clean };
+        count += r.count;
+      }
+      return clone;
+    });
+    return { clean, redacted: count > 0, count };
+  }
   if (typeof text !== 'string') return { clean: '', redacted: false, count: 0 };
   let out = text;
   let count = 0;
   for (const re of SECRET_PATTERNS) {
     out = out.replace(re, () => {
       count++;
-      return '[REDACTED:R007]';
+      return '[REDACTED]';
     });
   }
+  out = out.replace(PAN_CANDIDATE_RE, (match) => {
+    const digits = match.replace(/\D+/g, '');
+    if (!luhnValid(digits)) return match;
+    count++;
+    return maskPAN64(digits);
+  });
   return { clean: out, redacted: count > 0, count };
 }
 

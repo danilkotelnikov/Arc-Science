@@ -2,8 +2,9 @@
 pub enum Taint {
     Clean = 0,
     ToolOutput = 1,
-    UntrustedWeb = 2,
-    SecretRisk = 3,
+    UntrustedSubagent = 2,
+    UntrustedWeb = 3,
+    SecretRisk = 4,
 }
 
 /// Monotone lattice join over `Taint`.
@@ -34,8 +35,55 @@ pub enum ModelFamily {
     Google,
     Anthropic,
     OpenAi,
+    Meta,
+    DeepSeek,
     Zhipu,
+    Mistral,
+    Qwen,
+    Xai,
+    Moonshot,
     Other,
+}
+
+/// Normalize an attested model or family label into a canonical `ModelFamily`.
+/// Ambiguous multi-family labels fail closed to `ModelFamily::Other`.
+pub fn infer_known_family(raw: &str) -> ModelFamily {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return ModelFamily::Other;
+    }
+    let mut found: Option<ModelFamily> = None;
+    for tok in lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        let matched = match tok {
+            "claude" | "fable" | "opus" | "sonnet" | "haiku" | "anthropic" => {
+                Some(ModelFamily::Anthropic)
+            }
+            "deepseek" => Some(ModelFamily::DeepSeek),
+            "gemini" | "argon" | "carbon" | "hydrogen" | "neon" | "helium" | "google"
+            | "vertex" => Some(ModelFamily::Google),
+            "meta" | "muse" | "wonder" | "llama" => Some(ModelFamily::Meta),
+            "mistral" | "codestral" | "pixtral" => Some(ModelFamily::Mistral),
+            "moonshot" | "kimi" => Some(ModelFamily::Moonshot),
+            "gpt" | "openai" | "codex" | "sol" | "astra" | "o1" | "o3" | "o4" => {
+                Some(ModelFamily::OpenAi)
+            }
+            "qwen" | "qwq" => Some(ModelFamily::Qwen),
+            "xai" | "grok" => Some(ModelFamily::Xai),
+            "glm" | "zhipu" | "zcode" => Some(ModelFamily::Zhipu),
+            _ => None,
+        };
+        if let Some(fam) = matched {
+            match found {
+                None => found = Some(fam),
+                Some(prev) if prev == fam => {}
+                Some(_) => return ModelFamily::Other,
+            }
+        }
+    }
+    found.unwrap_or(ModelFamily::Other)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,11 +104,14 @@ pub fn pair_builder_and_checker(
 ) -> Option<(ModelRoute, ModelRoute)> {
     let mut best: Option<(u32, &ModelRoute, &ModelRoute)> = None;
     for b in routes {
-        if b.tier < min_builder_tier || (needs_formal && !b.supports_formal) {
+        if b.family == ModelFamily::Other
+            || b.tier < min_builder_tier
+            || (needs_formal && !b.supports_formal)
+        {
             continue;
         }
         for c in routes {
-            if c.family == b.family {
+            if c.family == ModelFamily::Other || c.family == b.family {
                 continue;
             }
             if c.tier < min_checker_tier || (needs_formal && !c.supports_formal) {
@@ -115,6 +166,59 @@ pub fn evaluate_decision_packet(input: &DecisionPacketInput) -> DecisionPacketRe
         allow_exit: reasons.is_empty(),
         reasons,
     }
+}
+
+/// Leakage-aware finite-sample conformal quantile (arXiv:2612.27189).
+/// `records` contains `(probability, actual_0_or_1, is_leaked)`.
+/// Returns `Some((q_hat, dropped_leaked_count))` when at least 4 clean held-out records exist.
+pub fn conformal_quantile(records: &[(f64, u8, bool)], alpha: f64) -> Option<(f64, usize)> {
+    let alpha = if alpha > 0.0 && alpha < 1.0 { alpha } else { 0.1 };
+    let mut dropped = 0usize;
+    let mut scores: Vec<f64> = Vec::new();
+    for &(prob, actual, leaked) in records {
+        if !prob.is_finite() || actual > 1 {
+            continue;
+        }
+        if leaked {
+            dropped += 1;
+            continue;
+        }
+        let p = prob.clamp(0.0, 1.0);
+        scores.push((f64::from(actual) - p).abs());
+    }
+    if scores.len() < 4 {
+        return None;
+    }
+    scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = scores.len();
+    let rank = (((n + 1) as f64) * (1.0 - alpha)).ceil() as usize;
+    let idx = rank.clamp(1, n) - 1;
+    Some((scores[idx], dropped))
+}
+
+/// PACE directional compute-parity and attention-tax gate (arXiv:2611.17610, arXiv:2612.13801).
+pub fn evaluate_compute_parity(
+    single_score: f64,
+    multi_score: f64,
+    single_tokens: u64,
+    multi_tokens: u64,
+    attention_turns: u32,
+    max_attention_turns: u32,
+) -> Result<(), &'static str> {
+    if !single_score.is_finite() || !multi_score.is_finite() || single_score < 0.0 || multi_score < 0.0 {
+        return Err("fail_invalid_parity_inputs");
+    }
+    if attention_turns > max_attention_turns {
+        return Err("fail_attention_tax");
+    }
+    let delta = multi_score - single_score;
+    if multi_tokens > single_tokens && delta <= 1e-6 {
+        return Err("fail_compute_parity");
+    }
+    if delta < -1e-6 {
+        return Err("fail_compute_parity");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -186,5 +290,36 @@ mod tests {
             citations: vec!["doi:10.1000/test".to_string()],
         });
         assert!(!blocked.allow_exit);
+    }
+
+    #[test]
+    fn family_inference_conformal_leakage_and_compute_parity_hold() {
+        assert_eq!(infer_known_family("muse-wonder-full-1.0"), ModelFamily::Meta);
+        assert_eq!(infer_known_family("gpt-6.3-astra"), ModelFamily::OpenAi);
+        assert_eq!(infer_known_family("deepseek-r2"), ModelFamily::DeepSeek);
+        assert_eq!(infer_known_family("claude-vs-gemini"), ModelFamily::Other);
+        assert_eq!(join_taint(Taint::ToolOutput, Taint::UntrustedSubagent), Taint::UntrustedSubagent);
+        assert_eq!(join_taint(Taint::UntrustedSubagent, Taint::UntrustedWeb), Taint::UntrustedWeb);
+
+        let mut cal: Vec<(f64, u8, bool)> = (0..19)
+            .map(|i| (0.85, if i < 17 { 1 } else { 0 }, false))
+            .collect();
+        cal.push((0.99, 1, true));
+        let (q_hat, dropped) = conformal_quantile(&cal, 0.1).expect("conformal band");
+        assert_eq!(dropped, 1);
+        assert!(q_hat > 0.0 && q_hat <= 1.0);
+
+        assert_eq!(
+            evaluate_compute_parity(0.88, 0.88, 12_000, 25_000, 1, 3),
+            Err("fail_compute_parity")
+        );
+        assert_eq!(
+            evaluate_compute_parity(0.75, 0.92, 12_000, 18_000, 5, 3),
+            Err("fail_attention_tax")
+        );
+        assert_eq!(
+            evaluate_compute_parity(0.75, 0.92, 12_000, 18_000, 1, 3),
+            Ok(())
+        );
     }
 }

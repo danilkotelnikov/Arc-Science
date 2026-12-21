@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,8 @@ pub struct Config {
     pub prompt_caching_ttl: String,
     pub auto_fallback_no_reasoning: bool,
     pub cammut_upstreams: Vec<String>,
+    pub cammut_auth_file: String,
+    pub cammut_auth: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -43,6 +45,8 @@ impl Default for Config {
             prompt_caching_ttl: String::new(),
             auto_fallback_no_reasoning: true,
             cammut_upstreams: vec!["http://127.0.0.1:7421".to_string()],
+            cammut_auth_file: String::new(),
+            cammut_auth: BTreeMap::new(),
         }
     }
 }
@@ -148,6 +152,28 @@ pub fn load_config_with_env_port(home: &Path, env_port: Option<&str>) -> Config 
                         .collect();
                     if !upstreams.is_empty() {
                         cfg.cammut_upstreams = upstreams;
+                    }
+                }
+                if let Some(af) = cammut
+                    .get("authFile")
+                    .or_else(|| cammut.get("auth_file"))
+                    .and_then(|v| v.as_str())
+                {
+                    let trimmed = af.trim();
+                    if !trimmed.is_empty() && !has_control(trimmed) {
+                        cfg.cammut_auth_file = trimmed.to_string();
+                    }
+                }
+                if let Some(auth_obj) = cammut.get("auth").and_then(|v| v.as_object()) {
+                    for (k, v) in auth_obj {
+                        let Some(val_str) = v.as_str() else {
+                            continue;
+                        };
+                        let key_clean = known_addr(k);
+                        let val_clean = val_str.trim();
+                        if !key_clean.is_empty() && !has_control(&key_clean) && !has_control(val_clean) {
+                            cfg.cammut_auth.insert(key_clean, val_clean.to_string());
+                        }
                     }
                 }
             }
@@ -284,26 +310,111 @@ fn strip_yaml_comment(raw: &str) -> String {
     out
 }
 
-fn unquote_scalar(raw: &str) -> String {
+fn parse_hex_u32(slice: &str) -> Option<u32> {
+    if slice.is_empty() || !slice.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(slice, 16).ok()
+}
+
+pub fn unquote_scalar(raw: &str) -> String {
     let s = raw.trim();
     if s.len() >= 2 {
         if s.starts_with('"') && s.ends_with('"') {
             let inner = &s[1..s.len() - 1];
+            let bytes = inner.as_bytes();
             let mut out = String::with_capacity(inner.len());
-            let mut chars = inner.chars();
-            while let Some(ch) = chars.next() {
-                if ch == '\\' {
-                    match chars.next() {
-                        Some('"') => out.push('"'),
-                        Some('\\') => out.push('\\'),
-                        Some('n') => out.push('\n'),
-                        Some('r') => out.push('\r'),
-                        Some('t') => out.push('\t'),
-                        Some(other) => out.push(other),
-                        None => {}
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    match bytes[i + 1] {
+                        b'"' => {
+                            out.push('"');
+                            i += 2;
+                        }
+                        b'\\' => {
+                            out.push('\\');
+                            i += 2;
+                        }
+                        b'/' => {
+                            out.push('/');
+                            i += 2;
+                        }
+                        b'b' => {
+                            out.push('\u{0008}');
+                            i += 2;
+                        }
+                        b'f' => {
+                            out.push('\u{000C}');
+                            i += 2;
+                        }
+                        b'n' => {
+                            out.push('\n');
+                            i += 2;
+                        }
+                        b'r' => {
+                            out.push('\r');
+                            i += 2;
+                        }
+                        b't' => {
+                            out.push('\t');
+                            i += 2;
+                        }
+                        b'u' if i + 6 <= bytes.len() => {
+                            if let Some(u1) = std::str::from_utf8(&bytes[i + 2..i + 6])
+                                .ok()
+                                .and_then(parse_hex_u32)
+                            {
+                                if (0xD800..=0xDBFF).contains(&u1)
+                                    && i + 12 <= bytes.len()
+                                    && bytes[i + 6] == b'\\'
+                                    && bytes[i + 7] == b'u'
+                                {
+                                    if let Some(u2) = std::str::from_utf8(&bytes[i + 8..i + 12])
+                                        .ok()
+                                        .and_then(parse_hex_u32)
+                                    {
+                                        if (0xDC00..=0xDFFF).contains(&u2) {
+                                            let cp = 0x1_0000 + (((u1 - 0xD800) << 10) | (u2 - 0xDC00));
+                                            out.push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
+                                            i += 12;
+                                            continue;
+                                        }
+                                    }
+                                }
+                                out.push(char::from_u32(u1).unwrap_or(char::REPLACEMENT_CHARACTER));
+                                i += 6;
+                            } else {
+                                out.push('u');
+                                i += 2;
+                            }
+                        }
+                        b'U' if i + 10 <= bytes.len() => {
+                            if let Some(cp) = std::str::from_utf8(&bytes[i + 2..i + 10])
+                                .ok()
+                                .and_then(parse_hex_u32)
+                            {
+                                out.push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
+                                i += 10;
+                            } else {
+                                out.push('U');
+                                i += 2;
+                            }
+                        }
+                        _ => {
+                            if let Some(ch) = inner[i + 1..].chars().next() {
+                                out.push(ch);
+                                i += 1 + ch.len_utf8();
+                            } else {
+                                i += 1;
+                            }
+                        }
                     }
-                } else {
+                } else if let Some(ch) = inner[i..].chars().next() {
                     out.push(ch);
+                    i += ch.len_utf8();
+                } else {
+                    break;
                 }
             }
             return out;
@@ -443,6 +554,165 @@ pub fn auth_header(route: &Route, key: Option<&str>) -> Option<(String, String)>
     }
 }
 
+/// Returns an upstream address stripped of any embedded `user:password@`, `?query`, or `#fragment`.
+/// Preserves `@` when it appears in the URL path of an already valid target (e.g. `https://host/@team/mcp`).
+pub fn plain_addr(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if crate::cammut::parse_http_target(trimmed).is_ok() {
+        return trimmed.trim_end_matches('/').to_string();
+    }
+    let mut s = match trimmed.find(['?', '#']) {
+        Some(idx) => &trimmed[..idx],
+        None => trimmed,
+    }
+    .to_string();
+    if let Some(scheme_idx) = s.find("://") {
+        let rest = &s[scheme_idx + 3..];
+        if let Some(at_idx) = rest.rfind('@') {
+            let rebuilt = format!("{}{}", &s[..scheme_idx + 3], &rest[at_idx + 1..]);
+            s = rebuilt;
+        }
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+/// Validates and normalizes a Cammut upstream address (`http://` or `https://`, lowercase scheme/host,
+/// zero userinfo/query/fragment, no trailing slash).
+pub fn norm_upstream(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("a Cammut address must be http or https with a host".to_string());
+    }
+    let Some(scheme_idx) = trimmed.find("://") else {
+        return Err(format!(
+            "a Cammut address must be http or https with a host: \"{}\"",
+            plain_addr(raw)
+        ));
+    };
+    let scheme_lower = trimmed[..scheme_idx].to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return Err(format!(
+            "a Cammut address must be http or https with a host: \"{}\"",
+            plain_addr(raw)
+        ));
+    }
+    let after_scheme = &trimmed[scheme_idx + 3..];
+    if after_scheme.contains('?') || after_scheme.contains('#') {
+        return Err(format!(
+            "a Cammut address holds no user name, password, query or fragment: \"{}\"",
+            plain_addr(raw)
+        ));
+    }
+    let (authority, base_path) = match after_scheme.find('/') {
+        Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
+        None => (after_scheme, ""),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!(
+            "a Cammut address holds no user name, password, query or fragment: \"{}\"",
+            plain_addr(raw)
+        ));
+    }
+    let candidate = format!(
+        "{}://{}{}",
+        scheme_lower,
+        authority.to_ascii_lowercase(),
+        base_path
+    )
+    .trim_end_matches('/')
+    .to_string();
+    crate::cammut::parse_http_target(&candidate).map_err(|_| {
+        format!(
+            "a Cammut address must be http or https with a host: \"{}\"",
+            plain_addr(raw)
+        )
+    })?;
+    Ok(candidate)
+}
+
+pub fn known_addr(raw: &str) -> String {
+    norm_upstream(&plain_addr(raw)).unwrap_or_else(|_| raw.trim().trim_end_matches('/').to_string())
+}
+
+pub fn cammut_ref(cfg: &Config, base: &str) -> Option<String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    if let Some(r) = cfg.cammut_auth.get(trimmed) {
+        return Some(r.clone());
+    }
+    let want = known_addr(base);
+    for (k, r) in &cfg.cammut_auth {
+        if known_addr(k) == want {
+            return Some(r.clone());
+        }
+    }
+    None
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        #[cfg(windows)]
+        let base = env::var("USERPROFILE").or_else(|_| env::var("HOME")).ok();
+        #[cfg(not(windows))]
+        let base = env::var("HOME").ok();
+        if let Some(b) = base.filter(|s| !s.trim().is_empty()) {
+            return PathBuf::from(b.trim()).join(rest);
+        }
+    } else if trimmed == "~" {
+        #[cfg(windows)]
+        let base = env::var("USERPROFILE").or_else(|_| env::var("HOME")).ok();
+        #[cfg(not(windows))]
+        let base = env::var("HOME").ok();
+        if let Some(b) = base.filter(|s| !s.trim().is_empty()) {
+            return PathBuf::from(b.trim());
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+pub fn load_cammut_auth_file(cfg: &Config, home: &Path) -> Option<String> {
+    if cfg.cammut_auth_file.trim().is_empty() {
+        return None;
+    }
+    let expanded = expand_tilde_path(&cfg.cammut_auth_file);
+    let path = if expanded.is_absolute() {
+        expanded
+    } else {
+        home.join(expanded)
+    };
+    let raw = fs::read_to_string(path).ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    let auth = doc
+        .get("mcpServers")?
+        .get("cammut")?
+        .get("headers")?
+        .get("Authorization")?
+        .as_str()?
+        .trim();
+    if auth.is_empty() || has_control(auth) {
+        None
+    } else {
+        Some(auth.to_string())
+    }
+}
+
+/// Picks the `Authorization` header for a Cammut upstream:
+/// - `(Some("Bearer <secret>"), true)` when mapped in `cammut.auth` to a present `.credentials.yaml` key.
+/// - `(None, true)` when mapped in `cammut.auth` to `""` (or a missing key), meaning strip client `Authorization` and never leak `authFile`.
+/// - `(load_cammut_auth_file(cfg, home), false)` when unmapped (owner default/configured upstream).
+pub fn cammut_auth_for(cfg: &Config, home: &Path, base: &str) -> (Option<String>, bool) {
+    if let Some(key_ref) = cammut_ref(cfg, base) {
+        if key_ref.is_empty() {
+            return (None, true);
+        }
+        if let Some(secret) = resolve_key(home, &key_ref) {
+            return (Some(format!("Bearer {secret}")), true);
+        }
+        return (None, true);
+    }
+    (load_cammut_auth_file(cfg, home), false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,7 +723,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = env::temp_dir().join(format!("arc_gw_test_{}_{}_{}", name, std::process::id(), nanos));
+        let dir = { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join(format!("arc_gw_test_{}_{}_{}", name, std::process::id(), nanos));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -632,5 +902,18 @@ refs:
 
         route.auth = "none".to_string();
         assert_eq!(auth_header(&route, Some("tok123")), None);
+    }
+
+    #[test]
+    fn test_unquote_scalar_handles_astral_utf16_surrogate_pairs_and_lone_surrogates() {
+        assert_eq!(
+            unquote_scalar("\"key-\\uD83D\\uDD11-dna-\\uD83E\\uDDEC\""),
+            "key-🔑-dna-🧬"
+        );
+        assert_eq!(
+            unquote_scalar("\"lone-\\uD800-tail\""),
+            "lone-\u{FFFD}-tail"
+        );
+        assert_eq!(unquote_scalar("\"yaml8-\\U0001F9EC\""), "yaml8-🧬");
     }
 }

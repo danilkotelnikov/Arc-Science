@@ -5,7 +5,53 @@ const ByteData = require('./byte-data')
 const KanjiData = require('./kanji-data')
 const Regex = require('./regex')
 const Utils = require('./utils')
-const dijkstra = require('dijkstrajs')
+
+function findPath (graph, start, end) {
+  if (start === end) return [start]
+  const dist = Object.create(null)
+  const prev = Object.create(null)
+  const visited = Object.create(null)
+  dist[start] = 0
+
+  while (true) {
+    let u = null
+    let best = Infinity
+    const candidates = Object.keys(dist)
+    for (let i = 0; i < candidates.length; i++) {
+      const key = candidates[i]
+      if (!visited[key] && dist[key] < best) {
+        best = dist[key]
+        u = key
+      }
+    }
+    if (u === null || u === end) break
+    visited[u] = true
+    const edges = graph[u]
+    if (!edges) continue
+    const neighbors = Object.keys(edges)
+    for (let j = 0; j < neighbors.length; j++) {
+      const v = neighbors[j]
+      if (visited[v]) continue
+      const alt = best + edges[v]
+      if (dist[v] === undefined || alt < dist[v]) {
+        dist[v] = alt
+        prev[v] = u
+      }
+    }
+  }
+
+  if (dist[end] === undefined) {
+    throw new Error('Could not find a path from ' + start + ' to ' + end)
+  }
+
+  const path = []
+  let cur = end
+  while (cur !== undefined) {
+    path.push(cur)
+    cur = prev[cur]
+  }
+  return path.reverse()
+}
 
 /**
  * Returns UTF8 byte length
@@ -303,7 +349,7 @@ exports.fromString = function fromString (data, version) {
 
   const nodes = buildNodes(segs)
   const graph = buildGraph(nodes, version)
-  const path = dijkstra.find_path(graph.map, 'start', 'end')
+  const path = findPath(graph.map, 'start', 'end')
 
   const optimizedSegs = []
   for (let i = 1; i < path.length - 1; i++) {

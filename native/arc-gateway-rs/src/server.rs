@@ -3,16 +3,20 @@ use crate::config::{auth_header, find_route, resolve_key, Config};
 use crate::guard::{
     drop_request_header, drop_response_header, is_host_allowed, is_origin_allowed, safe_subpath,
 };
+use arc_validators::security::{constant_time_eq, generate_random_hex_token};
 use serde_json::{json, Value};
+use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
-const IO_TIMEOUT_SECS: u64 = 10;
+const CONNECT_TIMEOUT_SECS: u64 = 10;
+const UPSTREAM_IO_TIMEOUT_SECS: u64 = 240;
 
 fn sig_store() -> &'static std::sync::Mutex<crate::sigs::SigStore> {
     static STORE: std::sync::OnceLock<std::sync::Mutex<crate::sigs::SigStore>> =
@@ -26,13 +30,143 @@ fn vertex_auth() -> &'static std::sync::Mutex<crate::vertex::VertexAuth> {
     AUTH.get_or_init(|| std::sync::Mutex::new(crate::vertex::VertexAuth::new()))
 }
 
+pub fn load_or_create_gateway_token(home: &Path) -> Result<String, String> {
+    let token_path = home.join(".gateway-token");
+    if let Ok(raw) = fs::read_to_string(&token_path) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Ok(trimmed.to_string());
+        }
+    }
+    fs::create_dir_all(home).map_err(|e| format!("failed to create gateway home: {e}"))?;
+    let tok = generate_random_hex_token().map_err(|_| "failed to generate gateway token".to_string())?;
+    static TOK_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TOK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = home.join(format!(".gateway-token.{}.{seq}.tmp", std::process::id()));
+    fs::write(&tmp, format!("{tok}\n"))
+        .map_err(|e| format!("failed writing gateway token: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = fs::rename(&tmp, &token_path) {
+        let _ = fs::remove_file(&tmp);
+        if let Ok(raw) = fs::read_to_string(&token_path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        return Err(format!("failed persisting gateway token: {e}"));
+    }
+    Ok(tok)
+}
+
+/// Verify `X-Arc-Gateway-Token` or `Authorization: Bearer <token>` against `.gateway-token`.
+/// Returns `Ok(used_bearer_auth)` when authenticated, `Err(())` otherwise.
+fn verify_gateway_auth(headers: &[(String, String)], expected_token: &str) -> Result<bool, ()> {
+    if expected_token.is_empty() {
+        return Err(());
+    }
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("x-arc-gateway-token") {
+            let candidate = v.trim();
+            if constant_time_eq(candidate.as_bytes(), expected_token.as_bytes()) {
+                return Ok(false);
+            }
+            return Err(());
+        }
+    }
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("authorization") {
+            let trimmed = v.trim();
+            if trimmed.len() > 7
+                && trimmed
+                    .as_bytes()
+                    .get(..7)
+                    .map(|p| p.eq_ignore_ascii_case(b"bearer "))
+                    .unwrap_or(false)
+            {
+                let candidate = trimmed[7..].trim();
+                if constant_time_eq(candidate.as_bytes(), expected_token.as_bytes()) {
+                    return Ok(true);
+                }
+            }
+            return Err(());
+        }
+    }
+    Err(())
+}
+
+fn effective_config(base_cfg: &Config, home: &Path) -> Config {
+    if !home.join("gateway.json").exists() {
+        return base_cfg.clone();
+    }
+    let mut disk = crate::config::load_config(home);
+    disk.port = base_cfg.port;
+    if disk.routes.is_empty() && !base_cfg.routes.is_empty() {
+        disk.routes = base_cfg.routes.clone();
+    }
+    disk
+}
+
+fn connect_http_upstream(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    if host.is_empty() {
+        return Err("empty upstream host".to_string());
+    }
+    // Literal IPv4 or IPv6 address: allow explicit loopback or public IP only (block link-local metadata / unspecified / private SSRF).
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !ip.is_loopback() && !crate::tls::ip_allowed(ip) {
+            return Err(format!("upstream literal IP {ip} is a disallowed address"));
+        }
+        let addr = SocketAddr::new(ip, port);
+        let s = TcpStream::connect_timeout(&addr, timeout)
+            .map_err(|e| format!("upstream connection failed: {e}"))?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(timeout));
+        return Ok(s);
+    }
+
+    // DNS hostname: resolve via system resolver, enforce SSRF/DNS-rebind guard on non-localhost
+    // hostnames, and NEVER fall back to 127.0.0.1:<port> on resolution failure!
+    let is_explicit_localhost = host.eq_ignore_ascii_case("localhost");
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for {host}:{port}: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("no socket addresses resolved for {host}:{port}"));
+    }
+    let mut last_err = format!("no reachable upstream address for {host}:{port}");
+    for addr in addrs {
+        if !is_explicit_localhost && !crate::tls::ip_allowed(addr.ip()) {
+            last_err = format!("hostname {host} resolved to disallowed address {}", addr.ip());
+            continue;
+        }
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => {
+                let _ = s.set_read_timeout(Some(timeout));
+                let _ = s.set_write_timeout(Some(timeout));
+                return Ok(s);
+            }
+            Err(e) => {
+                last_err = format!("upstream connection failed for {host}:{port}: {e}");
+            }
+        }
+    }
+    Err(last_err)
+}
+
 pub fn serve(cfg: Config, home: PathBuf) -> Result<(), String> {
+    let _ = load_or_create_gateway_token(&home)?;
     let addr = format!("127.0.0.1:{}", cfg.port);
     let listener = TcpListener::bind(&addr).map_err(|e| format!("failed to bind {}: {}", addr, e))?;
     serve_on(listener, cfg, home)
 }
 
 pub fn serve_on(listener: TcpListener, cfg: Config, home: PathBuf) -> Result<(), String> {
+    let _ = load_or_create_gateway_token(&home)?;
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
@@ -186,9 +320,10 @@ fn parse_target_url(target: &str) -> Result<(bool, String, u16, String), &'stati
 }
 
 pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
-    let timeout = Some(Duration::from_secs(IO_TIMEOUT_SECS));
-    let _ = stream.set_read_timeout(timeout);
-    let _ = stream.set_write_timeout(timeout);
+    let client_read_timeout = Some(Duration::from_secs(CONNECT_TIMEOUT_SECS));
+    let client_write_timeout = Some(Duration::from_secs(UPSTREAM_IO_TIMEOUT_SECS));
+    let _ = stream.set_read_timeout(client_read_timeout);
+    let _ = stream.set_write_timeout(client_write_timeout);
 
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut tmp = [0u8; 2048];
@@ -398,15 +533,97 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
         return;
     }
 
+    let live_cfg = effective_config(cfg, home);
+    let cfg = &live_cfg;
+
+    if matches!(path_part, "/" | "/settings" | "/ui") && method.eq_ignore_ascii_case("GET") {
+        let key_refs = crate::settings::sorted_key_refs(cfg);
+        let html = crate::settings::render_html(cfg.port, &key_refs);
+        send_html_response(&mut stream, 200, "OK", html.as_bytes());
+        return;
+    }
+
+    if method.eq_ignore_ascii_case("GET") && path_part == "/health" {
+        let mut payload = crate::health::build_health_json(cfg);
+        let stamped = json!({
+            "version": "0.8.0",
+            "name": "arc-gateway-rs"
+        });
+        if let (Some(dst), Some(src)) = (payload.as_object_mut(), stamped.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let health = payload.to_string();
+        send_json_response(&mut stream, 200, "OK", health.as_bytes());
+        return;
+    }
+
+    // Enforce .gateway-token authentication across /api/config, /cammut/*, and all proxy routes.
+    let expected_token = match load_or_create_gateway_token(home) {
+        Ok(tok) => tok,
+        Err(_) => {
+            send_error_json(&mut stream, 500, "Internal Server Error", "gateway token unavailable");
+            return;
+        }
+    };
+    let used_bearer_gateway_token = match verify_gateway_auth(&headers, &expected_token) {
+        Ok(used_bearer) => used_bearer,
+        Err(()) => {
+            send_error_json(&mut stream, 401, "Unauthorized", "gateway token required");
+            return;
+        }
+    };
+
+    // Handle GET/POST /api/config strictly BEFORE any proxy route fallback.
+    if path_part == "/api/config" {
+        if method.eq_ignore_ascii_case("GET") {
+            let key_refs = crate::settings::sorted_key_refs(cfg);
+            let payload = crate::settings::config_json(cfg, &key_refs, home).to_string();
+            send_json_response(&mut stream, 200, "OK", payload.as_bytes());
+        } else if method.eq_ignore_ascii_case("POST") {
+            match crate::settings::save_config_update(home, cfg, &body) {
+                Ok(updated) => {
+                    let payload = json!({
+                        "ok": true,
+                        "saved": true,
+                        "defaultReasoningEffort": updated.default_reasoning_effort,
+                        "forceReasoningEffort": updated.force_reasoning_effort,
+                        "temperature": updated.temperature,
+                        "maxTokens": updated.max_tokens,
+                    })
+                    .to_string();
+                    send_json_response(&mut stream, 200, "OK", payload.as_bytes());
+                }
+                Err((413, msg)) => send_error_json(&mut stream, 413, "Payload Too Large", &msg),
+                Err((400, msg)) => send_error_json(&mut stream, 400, "Bad Request", &msg),
+                Err((_, msg)) => send_error_json(&mut stream, 500, "Internal Server Error", &msg),
+            }
+        } else {
+            send_error_json(&mut stream, 405, "Method Not Allowed", "method not allowed");
+        }
+        return;
+    }
+
+    let forwarded_headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case("x-arc-gateway-token")
+                && !(used_bearer_gateway_token && k.eq_ignore_ascii_case("authorization"))
+        })
+        .cloned()
+        .collect();
+
     if let Some(subpath) = crate::cammut::cammut_subpath(path_part) {
-        match crate::cammut::forward_with_failover(
+        match crate::cammut::forward_with_failover_auth(
             &cfg.cammut_upstreams,
             &method,
             &subpath,
             query_part,
-            &headers,
+            &forwarded_headers,
             &body,
-            Duration::from_secs(IO_TIMEOUT_SECS),
+            Duration::from_secs(UPSTREAM_IO_TIMEOUT_SECS),
+            |upstream| crate::config::cammut_auth_for(cfg, home, upstream),
         ) {
             Ok(resp) => {
                 let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason);
@@ -425,32 +642,6 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
                 send_error_json(&mut stream, 502, "Bad Gateway", "Cammut is not reachable");
             }
         }
-        return;
-    }
-
-    if matches!(path_part, "/" | "/settings" | "/ui") {
-        let key_refs = crate::settings::sorted_key_refs(cfg);
-        let html = crate::settings::render_html(cfg.port, &key_refs);
-        send_html_response(&mut stream, 200, "OK", html.as_bytes());
-        return;
-    }
-
-    if method.eq_ignore_ascii_case("GET") && path_part == "/api/config" {
-        let key_refs = crate::settings::sorted_key_refs(cfg);
-        let payload = crate::settings::config_json(cfg, &key_refs, home).to_string();
-        send_json_response(&mut stream, 200, "OK", payload.as_bytes());
-        return;
-    }
-
-    if method.eq_ignore_ascii_case("GET") && path_part == "/health" {
-        let health = json!({
-            "ok": true,
-            "name": "arc-gateway-rs",
-            "version": "0.7.0",
-            "routes": cfg.routes.len()
-        })
-        .to_string();
-        send_json_response(&mut stream, 200, "OK", health.as_bytes());
         return;
     }
 
@@ -492,40 +683,28 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
     let mut final_body: Vec<u8> = Vec::new();
 
     let socket_host = authority.as_str();
+    let upstream_timeout = Duration::from_secs(UPSTREAM_IO_TIMEOUT_SECS);
     let mut connect_attempt: u8 = 0;
     'upstream_attempt: for attempt in 0..=crate::retry::MAX_RETRIES {
     let mut upstream_stream: Box<dyn crate::tls::Stream> = loop {
         let connect_result: Result<Box<dyn crate::tls::Stream>, String> = if is_https {
-            crate::tls::connect_tls(socket_host, target_port, timeout.unwrap())
+            crate::tls::connect_tls(socket_host, target_port, upstream_timeout)
         } else {
-            let socket_addr = if socket_host.contains(':') {
-                format!("[{}]:{}", socket_host, target_port)
-            } else {
-                format!("{}:{}", socket_host, target_port)
-            };
-            let sock_addr: SocketAddr = match socket_addr.parse() {
-                Ok(a) => a,
-                Err(_) => match format!("127.0.0.1:{}", target_port).parse() {
-                    Ok(a) => a,
-                    Err(_) => {
-                        send_error_json(&mut stream, 502, "Bad Gateway", "invalid upstream address");
-                        return;
-                    }
-                },
-            };
-            match TcpStream::connect_timeout(&sock_addr, timeout.unwrap()) {
-                Ok(s) => {
-                    let _ = s.set_read_timeout(timeout);
-                    let _ = s.set_write_timeout(timeout);
-                    Ok(Box::new(s))
-                }
-                Err(err) => Err(format!("upstream connection failed: {err}")),
-            }
+            connect_http_upstream(socket_host, target_port, Duration::from_secs(CONNECT_TIMEOUT_SECS))
+                .map(|s| {
+                    let _ = s.set_read_timeout(Some(upstream_timeout));
+                    let _ = s.set_write_timeout(Some(upstream_timeout));
+                    Box::new(s) as Box<dyn crate::tls::Stream>
+                })
         };
         match connect_result {
             Ok(stream) => break stream,
             Err(err) => {
-                if connect_attempt < crate::retry::MAX_RETRIES {
+                let non_retryable_host = err.starts_with("DNS resolution failed")
+                    || err.contains("TLS host")
+                    || err.contains("invalid TLS server name")
+                    || err.contains("disallowed address");
+                if !non_retryable_host && connect_attempt < crate::retry::MAX_RETRIES {
                     let delay = crate::retry::backoff_delay_ms(connect_attempt, 200);
                     thread::sleep(Duration::from_millis(delay));
                     connect_attempt += 1;
@@ -535,7 +714,7 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
                     &mut stream,
                     502,
                     "Bad Gateway",
-                    &format!("upstream connection failed after retries: {err}"),
+                    &format!("upstream connection failed: {err}"),
                 );
                 return;
             }
@@ -593,23 +772,16 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
     } else {
         format!("{}:{}", authority, target_port)
     };
-    let mut req_out = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", method, upstream_path, host_header);
-    for (k, v) in &headers {
-        if !drop_request_header(k) {
-            req_out.push_str(&format!("{}: {}\r\n", k, v));
-        }
-    }
-
     let resolved = resolve_key(home, &route.key_ref);
-    if let Some((ak, av)) = auth_header(route, resolved.as_deref()) {
-        req_out.push_str(&format!("{}: {}\r\n", ak, av));
+    let injected_auth = if let Some((ak, av)) = auth_header(route, resolved.as_deref()) {
+        Some((ak, av))
     } else if route.auth.eq_ignore_ascii_case("vertex") && resolved.is_none() {
         let token = match vertex_auth().lock() {
             Ok(mut auth) => auth.token(),
             Err(_) => Err("Vertex authentication lock unavailable".to_string()),
         };
         match token {
-            Ok(token) => req_out.push_str(&format!("authorization: Bearer {}\r\n", token)),
+            Ok(token) => Some(("authorization".to_string(), format!("Bearer {}", token))),
             Err(err) => {
                 send_error_json(
                     &mut stream,
@@ -620,6 +792,25 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
                 return;
             }
         }
+    } else {
+        None
+    };
+
+    let mut req_out = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", method, upstream_path, host_header);
+    for (k, v) in &forwarded_headers {
+        if drop_request_header(k) {
+            continue;
+        }
+        if let Some((ref ak, _)) = injected_auth {
+            if k.eq_ignore_ascii_case(ak) {
+                continue;
+            }
+        }
+        req_out.push_str(&format!("{}: {}\r\n", k, v));
+    }
+
+    if let Some((ak, av)) = injected_auth {
+        req_out.push_str(&format!("{}: {}\r\n", ak, av));
     }
 
     req_out.push_str(&format!(
@@ -695,6 +886,157 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
         }
     }
 
+    let ctype_lower = resp_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_live_sse = (200..300).contains(&status_code) && ctype_lower.contains("text/event-stream");
+
+    if is_live_sse {
+        let _ = stream.set_nodelay(true);
+        let mut out_headers = format!("HTTP/1.1 {} {}\r\n", status_code, reason);
+        for (k, v) in &resp_headers {
+            if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("transfer-encoding") {
+                continue;
+            }
+            out_headers.push_str(&format!("{}: {}\r\n", k, v));
+        }
+        out_headers.push_str("Cache-Control: no-cache\r\nConnection: close\r\n\r\n");
+        if stream.write_all(out_headers.as_bytes()).is_err() || stream.flush().is_err() {
+            return;
+        }
+
+        let capture_sse_lines = |pending: &mut Vec<u8>, incoming: &[u8], fin: bool| {
+            pending.extend_from_slice(incoming);
+            if pending.len() > 2 * 1024 * 1024 {
+                pending.clear();
+                return;
+            }
+            while let Some(nl) = pending.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = pending.drain(..=nl).collect();
+                let line = String::from_utf8_lossy(&line_bytes);
+                if let Some(data) = line.trim_start().strip_prefix("data:") {
+                    let trimmed = data.trim();
+                    if !trimmed.is_empty() && trimmed != "[DONE]" {
+                        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                            if let Ok(mut store) = sig_store().lock() {
+                                store.capture(&value);
+                            }
+                        }
+                    }
+                }
+            }
+            if fin && !pending.is_empty() {
+                let line = String::from_utf8_lossy(pending);
+                if let Some(data) = line.trim_start().strip_prefix("data:") {
+                    let trimmed = data.trim();
+                    if !trimmed.is_empty() && trimmed != "[DONE]" {
+                        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                            if let Ok(mut store) = sig_store().lock() {
+                                store.capture(&value);
+                            }
+                        }
+                    }
+                }
+                pending.clear();
+            }
+        };
+
+        let mut sse_line_buf: Vec<u8> = Vec::with_capacity(4096);
+        let initial = if resp_header_end <= resp_buf.len() {
+            &resp_buf[resp_header_end..]
+        } else {
+            &[]
+        };
+
+        if !resp_chunked {
+            let mut forwarded = 0usize;
+            if !initial.is_empty() {
+                let slice = match resp_content_length {
+                    Some(max_len) => &initial[..initial.len().min(max_len)],
+                    None => initial,
+                };
+                if stream.write_all(slice).is_err() || stream.flush().is_err() {
+                    return;
+                }
+                capture_sse_lines(&mut sse_line_buf, slice, false);
+                forwarded += slice.len();
+            }
+            loop {
+                if let Some(max_len) = resp_content_length {
+                    if forwarded >= max_len {
+                        break;
+                    }
+                }
+                if forwarded >= MAX_BODY_BYTES {
+                    break;
+                }
+                let to_read = match resp_content_length {
+                    Some(max_len) => (max_len - forwarded).min(tmp.len()),
+                    None => tmp.len(),
+                };
+                match upstream_stream.read(&mut tmp[..to_read]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if stream.write_all(&tmp[..n]).is_err() || stream.flush().is_err() {
+                            return;
+                        }
+                        capture_sse_lines(&mut sse_line_buf, &tmp[..n], false);
+                        forwarded += n;
+                    }
+                }
+            }
+            capture_sse_lines(&mut sse_line_buf, &[], true);
+        } else {
+            let mut chunk_buf: Vec<u8> = Vec::from(initial);
+            let mut total_decoded = 0usize;
+            'chunk_stream: loop {
+                loop {
+                    let Some(line_end) = chunk_buf.windows(2).position(|w| w == b"\r\n") else {
+                        break;
+                    };
+                    let Ok(line_str) = std::str::from_utf8(&chunk_buf[..line_end]) else {
+                        break 'chunk_stream;
+                    };
+                    let hex_part = line_str.split(';').next().unwrap_or("").trim();
+                    let Ok(chunk_size) = usize::from_str_radix(hex_part, 16) else {
+                        break 'chunk_stream;
+                    };
+                    if chunk_size == 0 {
+                        capture_sse_lines(&mut sse_line_buf, &[], true);
+                        break 'chunk_stream;
+                    }
+                    let needed = line_end + 2 + chunk_size + 2;
+                    if chunk_buf.len() < needed {
+                        break;
+                    }
+                    let payload = &chunk_buf[line_end + 2..line_end + 2 + chunk_size];
+                    if stream.write_all(payload).is_err() || stream.flush().is_err() {
+                        return;
+                    }
+                    capture_sse_lines(&mut sse_line_buf, payload, false);
+                    total_decoded += chunk_size;
+                    chunk_buf.drain(..needed);
+                    if total_decoded >= MAX_BODY_BYTES {
+                        break 'chunk_stream;
+                    }
+                }
+                if chunk_buf.len() > MAX_BODY_BYTES {
+                    break;
+                }
+                match upstream_stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => {
+                        capture_sse_lines(&mut sse_line_buf, &[], true);
+                        break;
+                    }
+                    Ok(n) => chunk_buf.extend_from_slice(&tmp[..n]),
+                }
+            }
+        }
+        return;
+    }
+
     let mut resp_body = Vec::new();
     if resp_header_end <= resp_buf.len() {
         resp_body.extend_from_slice(&resp_buf[resp_header_end..]);
@@ -702,6 +1044,10 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
 
     if !resp_chunked {
         if let Some(expected_len) = resp_content_length {
+            if expected_len > MAX_BODY_BYTES {
+                send_error_json(&mut stream, 502, "Bad Gateway", "upstream response exceeds maximum body size");
+                return;
+            }
             while resp_body.len() < expected_len {
                 let rem = expected_len - resp_body.len();
                 let to_read = rem.min(tmp.len());
@@ -710,21 +1056,41 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
                     Ok(n) => resp_body.extend_from_slice(&tmp[..n]),
                 }
             }
+            if resp_body.len() < expected_len {
+                send_error_json(&mut stream, 502, "Bad Gateway", "truncated upstream response body");
+                return;
+            }
             if resp_body.len() > expected_len {
                 resp_body.truncate(expected_len);
             }
         } else {
             loop {
+                if resp_body.len() > MAX_BODY_BYTES {
+                    send_error_json(&mut stream, 502, "Bad Gateway", "upstream response exceeds maximum body size");
+                    return;
+                }
                 match upstream_stream.read(&mut tmp) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
+                    Err(_) => {
+                        send_error_json(&mut stream, 502, "Bad Gateway", "upstream read error");
+                        return;
+                    }
                     Ok(n) => resp_body.extend_from_slice(&tmp[..n]),
                 }
             }
         }
     } else {
         loop {
+            if resp_body.len() > MAX_BODY_BYTES {
+                send_error_json(&mut stream, 502, "Bad Gateway", "upstream chunked response exceeds maximum body size");
+                return;
+            }
             match upstream_stream.read(&mut tmp) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
+                Err(_) => {
+                    send_error_json(&mut stream, 502, "Bad Gateway", "upstream chunked read error");
+                    return;
+                }
                 Ok(n) => resp_body.extend_from_slice(&tmp[..n]),
             }
         }
@@ -814,7 +1180,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = env::temp_dir().join(format!("arc_srv_test_{}_{}_{}", name, std::process::id(), nanos));
+        let dir = { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join(format!("arc_srv_test_{}_{}_{}", name, std::process::id(), nanos));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -883,6 +1249,7 @@ mod tests {
     #[test]
     fn test_health_and_upstream_proxy_via_serve_on() {
         let dir = temp_home("proxy");
+        fs::write(dir.join(".gateway-token"), "secret-gw-tok\n").unwrap();
         fs::write(
             dir.join(".credentials.yaml"),
             "refs:\n  TEST_REF: \"sk-test-secret\"\n",
@@ -924,6 +1291,8 @@ mod tests {
             client.read_to_string(&mut resp).unwrap();
             assert!(resp.starts_with("HTTP/1.1 200 OK"));
             assert!(resp.contains("\"ok\":true"));
+            assert!(resp.contains("\"status\":\"ok\""));
+            assert!(resp.contains("\"/proxy\""));
         }
 
         // 2. Proxy route with auth injection and token stripping
@@ -949,6 +1318,7 @@ mod tests {
     #[test]
     fn test_chunked_upstream_body_is_dechunked() {
         let dir = temp_home("chunked");
+        let gw_tok = load_or_create_gateway_token(&dir).unwrap();
         let cfg = Config {
             port: 7424,
             routes: vec![Route {
@@ -985,8 +1355,8 @@ mod tests {
         });
         let mut client = TcpStream::connect(format!("127.0.0.1:{}", gw_port)).unwrap();
         let req = format!(
-            "GET /proxy/test HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            gw_port
+            "GET /proxy/test HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Arc-Gateway-Token: {}\r\nConnection: close\r\n\r\n",
+            gw_port, gw_tok
         );
         client.write_all(req.as_bytes()).unwrap();
         let mut resp = String::new();
@@ -1060,6 +1430,219 @@ mod tests {
             assert!(resp.starts_with("HTTP/1.1 400"));
         }
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gateway_token_auth_post_api_config_before_catchall_proxy_and_no_127_hostname_leak() {
+        let dir = temp_home("p1_6_security");
+        let gw_tok = load_or_create_gateway_token(&dir).unwrap();
+        assert_eq!(gw_tok.len(), 64);
+
+        // Local canary listener that MUST NEVER receive any traffic or API keys
+        // when a catch-all `/` route or hostname route fails or when `/api/config` is POSTed!
+        let canary = TcpListener::bind("127.0.0.1:0").unwrap();
+        canary.set_nonblocking(true).unwrap();
+        let canary_port = canary.local_addr().unwrap().port();
+
+        fs::write(
+            dir.join(".credentials.yaml"),
+            "refs:\n  LEAK_CHECK_KEY: \"test-never-send-to-loopback\"\n",
+        )
+        .unwrap();
+
+        let cfg = Config {
+            port: 7424,
+            routes: vec![
+                // Catch-all route `/` pointing to canary: POST /api/config MUST NOT fall through to this!
+                Route {
+                    prefix: "/".to_string(),
+                    target: format!("http://127.0.0.1:{}", canary_port),
+                    key_ref: "LEAK_CHECK_KEY".to_string(),
+                    auth: "bearer".to_string(),
+                    anthropic: false,
+                    normalize_models: false,
+                },
+                // Hostname http:// and https:// routes on canary_port: MUST NOT rewrite hostname to 127.0.0.1!
+                Route {
+                    prefix: "/ext-http".to_string(),
+                    target: format!("http://nonexistent.arc-test.invalid:{}", canary_port),
+                    key_ref: "LEAK_CHECK_KEY".to_string(),
+                    auth: "bearer".to_string(),
+                    anthropic: false,
+                    normalize_models: false,
+                },
+                Route {
+                    prefix: "/ext-https".to_string(),
+                    target: format!("https://nonexistent.arc-test.invalid:{}", canary_port),
+                    key_ref: "LEAK_CHECK_KEY".to_string(),
+                    auth: "bearer".to_string(),
+                    anthropic: false,
+                    normalize_models: false,
+                },
+            ],
+            ..Config::default()
+        };
+
+        let run_one = |raw_req: String| -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (srv_stream, _) = listener.accept().unwrap();
+            client.write_all(raw_req.as_bytes()).unwrap();
+            handle_connection(srv_stream, &cfg, &dir);
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        // 1. Unauthenticated GET /api/config, POST /api/config, and proxy route -> 401 Unauthorized
+        let unauth_get = run_one("GET /api/config HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nConnection: close\r\n\r\n".to_string());
+        assert!(unauth_get.starts_with("HTTP/1.1 401"), "expected 401, got {unauth_get}");
+
+        let unauth_post = run_one("POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string());
+        assert!(unauth_post.starts_with("HTTP/1.1 401"), "expected 401, got {unauth_post}");
+
+        let wrong_tok = run_one("GET /ext-http/v1/models HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nAuthorization: Bearer wrong-token\r\nConnection: close\r\n\r\n".to_string());
+        assert!(wrong_tok.starts_with("HTTP/1.1 401"), "expected 401, got {wrong_tok}");
+
+        // Multi-byte UTF-8 crossing byte index 7 in Authorization header must return 401 without panicking
+        let utf8_auth = vec![
+            ("Authorization".to_string(), "🔑🔑".to_string()),
+        ];
+        assert!(verify_gateway_auth(&utf8_auth, &gw_tok).is_err());
+
+        // 2. Authenticated POST /api/config via Authorization: Bearer <gw_tok> saves config + key BEFORE catch-all `/` route
+        let update_body = r#"{"defaultReasoningEffort":"xhigh","forceReasoningEffort":"max","temperature":0.2,"maxTokens":8192,"keys":{"LEAK_CHECK_KEY":"test-rotated-key-98765"}}"#;
+        let auth_post = run_one(format!(
+            "POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            gw_tok,
+            update_body.len(),
+            update_body
+        ));
+        assert!(auth_post.starts_with("HTTP/1.1 200 OK"), "expected 200 on POST /api/config, got {auth_post}");
+        assert!(auth_post.contains("\"saved\":true"));
+
+        // 3. Authenticated GET /api/config reflects saved values without leaking secret values
+        let auth_get = run_one(format!(
+            "GET /api/config HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nX-Arc-Gateway-Token: {}\r\nConnection: close\r\n\r\n",
+            gw_tok
+        ));
+        assert!(auth_get.starts_with("HTTP/1.1 200 OK"));
+        assert!(auth_get.contains("\"defaultReasoningEffort\":\"xhigh\""));
+        assert!(auth_get.contains("\"forceReasoningEffort\":\"max\""));
+        assert!(auth_get.contains("\"LEAK_CHECK_KEY\":true"));
+        assert!(!auth_get.contains("test-rotated-key-98765"));
+
+        // 4. Hostname http:// and https:// upstreams preserve TLS SNI validation and NEVER fall back to 127.0.0.1:<canary_port>!
+        assert!(crate::tls::server_name_for_host("api.meta.ai").is_ok());
+        let ext_http_resp = run_one(format!(
+            "POST /ext-http/v1/responses HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nX-Arc-Gateway-Token: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            gw_tok
+        ));
+        assert!(ext_http_resp.starts_with("HTTP/1.1 502"), "expected 502 on bad hostname, got {ext_http_resp}");
+
+        let ext_https_resp = run_one(format!(
+            "POST /ext-https/v1/responses HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            gw_tok
+        ));
+        assert!(ext_https_resp.starts_with("HTTP/1.1 502"), "expected 502 on bad https hostname, got {ext_https_resp}");
+
+        // Canary listener on 127.0.0.1:<canary_port> MUST have received ZERO connections!
+        assert!(
+            canary.accept().is_err(),
+            "CRITICAL: canary listener on 127.0.0.1 received an unauthorized fallback connection!"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_live_sse_streaming_passthrough_delivers_chunks_before_upstream_eof() {
+        let dir = temp_home("sse_live");
+        let gw_tok = load_or_create_gateway_token(&dir).unwrap();
+        let (first_received_tx, first_received_rx) = std::sync::mpsc::channel::<()>();
+
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let upstream_handle = thread::spawn(move || {
+            let (mut up_sock, _) = upstream_listener.accept().unwrap();
+            let mut rdr = BufReader::new(up_sock.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if rdr.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            up_sock.write_all(head.as_bytes()).unwrap();
+            let evt1 = "data: {\"chunk\":1}\n\n";
+            up_sock
+                .write_all(format!("{:x}\r\n{}\r\n", evt1.len(), evt1).as_bytes())
+                .unwrap();
+            up_sock.flush().unwrap();
+
+            // Block upstream EOF until the client confirms it ALREADY received chunk 1!
+            first_received_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("gateway buffered SSE instead of streaming chunk 1 live!");
+
+            let evt2 = "data: [DONE]\n\n";
+            up_sock
+                .write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n", evt2.len(), evt2).as_bytes())
+                .unwrap();
+            up_sock.flush().unwrap();
+        });
+
+        let gw_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let gw_port = gw_listener.local_addr().unwrap().port();
+        let cfg = Config {
+            port: gw_port,
+            routes: vec![Route {
+                prefix: "/sse".to_string(),
+                target: format!("http://127.0.0.1:{upstream_port}"),
+                auth: "none".to_string(),
+                key_ref: String::new(),
+                anthropic: false,
+                normalize_models: false,
+            }],
+            ..Config::default()
+        };
+        let dir_clone = dir.clone();
+        let gw_handle = thread::spawn(move || {
+            if let Ok((sock, _)) = gw_listener.accept() {
+                handle_connection(sock, &cfg, &dir_clone);
+            }
+        });
+
+        let mut client = TcpStream::connect(format!("127.0.0.1:{gw_port}")).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let req = format!(
+            "POST /sse/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{gw_port}\r\nX-Arc-Gateway-Token: {gw_tok}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut rdr = BufReader::new(client);
+        let mut collected = String::new();
+        loop {
+            let mut line = String::new();
+            let n = rdr.read_line(&mut line).unwrap();
+            assert!(n > 0, "unexpected EOF before chunk 1 arrived");
+            collected.push_str(&line);
+            if collected.contains("\"chunk\":1") {
+                first_received_tx.send(()).unwrap();
+                break;
+            }
+        }
+        let mut tail = String::new();
+        rdr.read_to_string(&mut tail).unwrap();
+        assert!(tail.contains("[DONE]"));
+
+        upstream_handle.join().unwrap();
+        gw_handle.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

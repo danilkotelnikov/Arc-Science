@@ -15,6 +15,46 @@ export const USD_PER_KB = 0.06;
 export const DEFAULT_MAX_USD = 10.0;
 // 160,000 bytes stays below $10 under both 1000-byte KB ($9.60) and 1024-byte KiB ($9.38) billing.
 export const DEFAULT_MAX_BYTES = 160_000;
+export const NON_REVIEW_DIFF_PATHS = new Set([
+  'Cargo.lock',
+  'native/Cargo.lock',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lockb',
+  'tools/bench-prose.data.json',
+]);
+
+function isNonReviewDiffPath(relPath) {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^[ab]\//, '').trim();
+  if (!clean) return false;
+  if (NON_REVIEW_DIFF_PATHS.has(clean)) return true;
+  const base = path.posix.basename(clean);
+  return base === 'Cargo.lock' || base === 'package-lock.json' || base === 'pnpm-lock.yaml' || base === 'yarn.lock';
+}
+
+export function stripNonReviewDiffSections(diffInput) {
+  const text = Buffer.isBuffer(diffInput) ? diffInput.toString('utf8') : String(diffInput ?? '');
+  if (!text.includes('diff --git ')) {
+    return Buffer.isBuffer(diffInput) ? diffInput : Buffer.from(text, 'utf8');
+  }
+  const parts = text.split(/^(?=diff --git )/m);
+  const kept = [];
+  for (const part of parts) {
+    if (!part.startsWith('diff --git ')) {
+      if (part) kept.push(part);
+      continue;
+    }
+    const nl = part.indexOf('\n');
+    const header = (nl >= 0 ? part.slice(0, nl) : part).replace(/\r$/, '');
+    const m = header.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    const candidatePath = m ? m[2] : '';
+    if (!isNonReviewDiffPath(candidatePath)) {
+      kept.push(part);
+    }
+  }
+  return Buffer.from(kept.join(''), 'utf8');
+}
 
 function runQuiet(cmd, args, cwd = process.cwd()) {
   const r = spawnSync(cmd, args, {
@@ -60,12 +100,22 @@ export function evaluateDiffBudget(diffBytes, { maxBytes = DEFAULT_MAX_BYTES, ma
   };
 }
 
-export function measureDiffBytes({ file, bytes, pr, repo, base, head = 'HEAD', cwd = process.cwd() } = {}) {
+export function measureDiffBytes({
+  file,
+  bytes,
+  pr,
+  repo,
+  base,
+  head = 'HEAD',
+  includeLockfiles = false,
+  cwd = process.cwd(),
+} = {}) {
   if (bytes !== undefined) return Number(bytes);
-  if (file) return fs.statSync(file).size;
-  if (pr && repo) return runQuiet('gh', ['pr', 'diff', String(pr), '-R', repo], cwd).length;
+  const count = (buf) => (includeLockfiles ? buf.length : stripNonReviewDiffSections(buf).length);
+  if (file) return count(fs.readFileSync(file));
+  if (pr && repo) return count(runQuiet('gh', ['pr', 'diff', String(pr), '-R', repo], cwd));
   const targetBase = base || 'origin/main';
-  return runQuiet('git', ['diff', '--binary', `${targetBase}...${head}`], cwd).length;
+  return count(runQuiet('git', ['diff', '--binary', `${targetBase}...${head}`], cwd));
 }
 
 export function selfTest() {
@@ -82,6 +132,19 @@ export function selfTest() {
   assert.equal(over.ok, false);
   assert.equal(over.state, 'fail_pr_budget');
   assert.ok(over.estimated_macroscope_usd > 10.0);
+
+  const lockPatch = [
+    'diff --git a/native/Cargo.lock b/native/Cargo.lock',
+    '--- a/native/Cargo.lock',
+    '+++ b/native/Cargo.lock',
+    '+' + 'a'.repeat(170_000),
+    'diff --git a/src/lib.js b/src/lib.js',
+    '--- a/src/lib.js',
+    '+++ b/src/lib.js',
+    '+export const ok = true;',
+    '',
+  ].join('\n');
+  assert.ok(stripNonReviewDiffSections(lockPatch).length < 200);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-budget-'));
   try {
@@ -108,6 +171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     repo: arg('--repo'),
     base: arg('--base'),
     head: arg('--head') || 'HEAD',
+    includeLockfiles: argv.includes('--include-lockfiles'),
   });
   const res = evaluateDiffBudget(diffBytes, {
     maxBytes: arg('--max-bytes') ? Number(arg('--max-bytes')) : DEFAULT_MAX_BYTES,

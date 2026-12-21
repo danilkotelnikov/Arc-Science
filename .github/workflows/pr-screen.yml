@@ -30,6 +30,9 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - name: Enforce Macroscope $10 PR diff cap
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,6 +73,13 @@ jobs:
             echo "run_formal=false" >> "$GITHUB_OUTPUT"
           fi
           echo "has_anthropic=${HAS_ANTHROPIC_KEY:-false}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.scope.outputs.run_formal == 'true'
+        with:
+          node-version: 24
+      - name: Deterministic formal and Rust validator gate
+        if: steps.scope.outputs.run_formal == 'true'
+        run: node --test plugins/arc-hoh/test/formal.test.mjs && cargo test --manifest-path native/Cargo.toml -p arc-validators --locked
       - name: Fable 5.2 surgical formal audit
         if: steps.scope.outputs.run_formal == 'true' && steps.scope.outputs.has_anthropic == 'true'
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1

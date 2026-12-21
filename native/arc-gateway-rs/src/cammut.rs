@@ -199,8 +199,17 @@ fn connect_upstream(
         if addrs.is_empty() {
             return Err("no resolved socket addresses".to_string());
         }
+        let allow_local = host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+            || host.eq_ignore_ascii_case("localhost");
         let mut last_err = String::from("connection failed");
         for addr in addrs {
+            if !allow_local && !crate::tls::ip_allowed(addr.ip()) {
+                last_err = format!("upstream resolved to disallowed address {}", addr.ip());
+                continue;
+            }
             match TcpStream::connect_timeout(&addr, connect_timeout) {
                 Ok(tcp) => {
                     let _ = tcp.set_nodelay(true);
@@ -228,6 +237,34 @@ pub fn forward_with_failover(
     body: &[u8],
     timeout: Duration,
 ) -> Result<UpstreamResponse, String> {
+    forward_with_failover_auth(
+        upstreams,
+        method,
+        subpath,
+        query,
+        client_headers,
+        body,
+        timeout,
+        |_| (None, false),
+    )
+}
+
+/// Forwards an HTTP request across configured Cammut upstreams with per-upstream `Authorization`
+/// isolation (`auth_for(upstream) -> (Option<auth_header_val>, own_auth_entry)`).
+#[allow(clippy::too_many_arguments)]
+pub fn forward_with_failover_auth<F>(
+    upstreams: &[String],
+    method: &str,
+    subpath: &str,
+    query: &str,
+    client_headers: &[(String, String)],
+    body: &[u8],
+    timeout: Duration,
+    mut auth_for: F,
+) -> Result<UpstreamResponse, String>
+where
+    F: FnMut(&str) -> (Option<String>, bool),
+{
     if upstreams.is_empty() {
         return Err("no Cammut upstreams configured".to_string());
     }
@@ -241,6 +278,37 @@ pub fn forward_with_failover(
     for raw_upstream in upstreams {
         let (is_https, host, port, base_path) = parse_http_target(raw_upstream)?;
 
+        let (resolved_auth, own) = auth_for(raw_upstream);
+        let effective_headers: Vec<(String, String)> = match resolved_auth {
+            Some(auth_val) if !auth_val.is_empty() && !has_unsafe_header_chars(&auth_val) => {
+                let mut h: Vec<(String, String)> = client_headers
+                    .iter()
+                    .filter(|(k, _)| {
+                        let t = k.trim();
+                        !t.eq_ignore_ascii_case("authorization")
+                            && !t.eq_ignore_ascii_case("x-arc-gateway-token")
+                    })
+                    .cloned()
+                    .collect();
+                h.push(("Authorization".to_string(), auth_val));
+                h
+            }
+            _ if own => client_headers
+                .iter()
+                .filter(|(k, _)| {
+                    let t = k.trim();
+                    !t.eq_ignore_ascii_case("authorization")
+                        && !t.eq_ignore_ascii_case("x-arc-gateway-token")
+                })
+                .cloned()
+                .collect(),
+            _ => client_headers
+                .iter()
+                .filter(|(k, _)| !k.trim().eq_ignore_ascii_case("x-arc-gateway-token"))
+                .cloned()
+                .collect(),
+        };
+
         let mut stream = match connect_upstream(is_https, &host, port, timeout) {
             Ok(s) => s,
             Err(e) => {
@@ -249,7 +317,7 @@ pub fn forward_with_failover(
             }
         };
 
-        // Connection is open: any subsequent I/O failure must abort rather than failover.
+        // Connection is open: any subsequent I/O failure must abort and never retry on another upstream.
         return send_and_receive(
             &mut *stream,
             is_https,
@@ -259,7 +327,7 @@ pub fn forward_with_failover(
             method,
             subpath,
             query,
-            client_headers,
+            &effective_headers,
             body,
         );
     }
@@ -785,6 +853,116 @@ mod tests {
             .headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")));
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_per_upstream_auth_isolation() {
+        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let req = read_http_request_from_stream(&mut s);
+                tx.send(req).unwrap();
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .unwrap();
+            }
+        });
+
+        let dead_url = format!("http://127.0.0.1:{dead_port}");
+        let live_url = format!("http://127.0.0.1:{port}");
+        let upstreams = vec![dead_url.clone(), live_url.clone()];
+        let client_headers = vec![
+            (
+                "Authorization".to_string(),
+                "Bearer leaked-owner-token".to_string(),
+            ),
+            (
+                "X-Arc-Gateway-Token".to_string(),
+                "local-gw-token-never-forward".to_string(),
+            ),
+        ];
+
+        // 1. Failover from dead upstream (credential A) to live isolated upstream (own=true, empty key):
+        // must strip both client Authorization and X-Arc-Gateway-Token, and never send credential A!
+        let r1 = forward_with_failover_auth(
+            &upstreams,
+            "POST",
+            "/mcp",
+            "",
+            &client_headers,
+            b"{}",
+            Duration::from_secs(2),
+            |u| {
+                if u == dead_url {
+                    (Some("Bearer primary-only-secret".to_string()), true)
+                } else {
+                    (None, true)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(r1.status, 200);
+        let req1 = rx.recv().unwrap();
+        assert!(
+            !req1.to_ascii_lowercase().contains("authorization:"),
+            "isolated upstream leaked Authorization header: {req1}"
+        );
+        assert!(
+            !req1.to_ascii_lowercase().contains("x-arc-gateway-token"),
+            "upstream leaked X-Arc-Gateway-Token: {req1}"
+        );
+        assert!(!req1.contains("primary-only-secret"));
+
+        // 2. Failover from dead upstream (credential A) to live keyed upstream (credential B):
+        // must send credential B only and strip X-Arc-Gateway-Token
+        let r2 = forward_with_failover_auth(
+            &upstreams,
+            "POST",
+            "/mcp",
+            "",
+            &client_headers,
+            b"{}",
+            Duration::from_secs(2),
+            |u| {
+                if u == dead_url {
+                    (Some("Bearer primary-only-secret".to_string()), true)
+                } else {
+                    (Some("Bearer dedicated-peer-secret".to_string()), true)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(r2.status, 200);
+        let req2 = rx.recv().unwrap();
+        assert!(req2.contains("Authorization: Bearer dedicated-peer-secret\r\n"));
+        assert!(!req2.contains("leaked-owner-token"));
+        assert!(!req2.contains("primary-only-secret"));
+        assert!(!req2.to_ascii_lowercase().contains("x-arc-gateway-token"));
+
+        // 3. Literal cloud metadata link-local IP (169.254.169.254) must be blocked before connect
+        let ssrf_err = forward_with_failover(
+            &["http://169.254.169.254:80".to_string()],
+            "GET",
+            "/mcp",
+            "",
+            &[],
+            b"",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(
+            ssrf_err.contains("disallowed address"),
+            "expected SSRF rejection for 169.254.169.254, got: {ssrf_err}"
+        );
 
         handle.join().unwrap();
     }

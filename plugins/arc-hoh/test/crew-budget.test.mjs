@@ -7,6 +7,7 @@ import {
   FileLeaseTable,
   checkCrossFamilyVerdict,
   enforceSubagentCall,
+  evaluateComputeParity,
 } from '../lib/budget.js';
 
 const ROLES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../roles');
@@ -91,4 +92,87 @@ test('G2.7 subagent calls require explicit positive maxTokens and record token a
   assert.equal(valid.state, 'pass');
   assert.equal(valid.row.totalTokens, 2050);
   assert.equal(valid.row.cachedTokens, 900);
+});
+
+test('G2.8 FileLeaseTable enforces writable-role capability, TTL expiration, and orphan crash recovery', () => {
+  const table = new FileLeaseTable();
+  const readOnly = table.acquire('src/engine.js', 'scout', 'agent-scout');
+  assert.equal(readOnly.ok, false);
+  assert.equal(readOnly.state, 'fail_readonly_role_lease');
+
+  const acq = table.acquire('src/engine.js', 'builder', 'agent-1', { ttlMs: 5000, nowMs: 1000 });
+  assert.equal(acq.ok, true);
+  assert.equal(table.acquire('src/engine.js', 'builder', 'agent-2', { nowMs: 4000 }).state, 'fail_lease_conflict');
+
+  // After TTL expires (1000 + 5000 = 6000), another builder reclaims the stale lease cleanly
+  const reclaimed = table.acquire('src/engine.js', 'builder', 'agent-2', { ttlMs: 5000, nowMs: 6001 });
+  assert.equal(reclaimed.ok, true);
+  assert.equal(table.holderOf('src/engine.js', 6500).agentId, 'agent-2');
+
+  // Crashed agent orphan cleanup releases all leases held by that agent
+  table.acquire('src/other.js', 'lean-prover', 'agent-2', { ttlMs: 5000, nowMs: 6500 });
+  const swept = table.releaseAllForAgent('agent-2');
+  assert.equal(swept.releasedCount, 2);
+  assert.equal(table.holderOf('src/engine.js', 6500), null);
+});
+
+test('G2.9 canonical cross-family verdict blocks same-family aliases and PACE compute-parity meter rejects wasteful fan-out', () => {
+  const disguisedAnthropic = checkCrossFamilyVerdict({
+    builderFamily: 'anthropic',
+    checkerFamily: 'claude-sonnet-5-5',
+    builderId: 'b1',
+    checkerId: 'c1',
+  });
+  assert.equal(disguisedAnthropic.state, 'fail_same_family_verdict');
+
+  const disguisedMuse = checkCrossFamilyVerdict({
+    builderFamily: 'meta-muse',
+    checkerFamily: 'muse-wonder-full-1.0',
+    builderId: 'b1',
+    checkerId: 'c1',
+  });
+  assert.equal(disguisedMuse.state, 'fail_same_family_verdict');
+
+  const museVsAstra = checkCrossFamilyVerdict({
+    builderFamily: 'muse-wonder-full-1.0',
+    checkerFamily: 'gpt-6.3-astra',
+    builderId: 'b-muse',
+    checkerId: 'c-astra',
+  });
+  assert.equal(museVsAstra.state, 'pass');
+  assert.equal(museVsAstra.builderFamily, 'meta');
+  assert.equal(museVsAstra.checkerFamily, 'openai');
+
+  // PACE directional compute-parity rule: multi-agent fan-out spending more tokens without higher quality is rejected
+  const wasteful = evaluateComputeParity({
+    singleAgentScore: 0.88,
+    multiAgentScore: 0.88,
+    singleAgentTokens: 12000,
+    multiAgentTokens: 28000,
+    attentionTurns: 1,
+  });
+  assert.equal(wasteful.ok, false);
+  assert.equal(wasteful.state, 'fail_compute_parity');
+
+  const attentionTax = evaluateComputeParity({
+    singleAgentScore: 0.70,
+    multiAgentScore: 0.92,
+    singleAgentTokens: 12000,
+    multiAgentTokens: 18000,
+    attentionTurns: 5,
+    maxAttentionTurns: 3,
+  });
+  assert.equal(attentionTax.ok, false);
+  assert.equal(attentionTax.state, 'fail_attention_tax');
+
+  const justified = evaluateComputeParity({
+    singleAgentScore: 0.72,
+    multiAgentScore: 0.91,
+    singleAgentTokens: 15000,
+    multiAgentTokens: 19000,
+    attentionTurns: 1,
+    maxAttentionTurns: 3,
+  });
+  assert.equal(justified.ok, true);
+  assert.equal(justified.state, 'pass');
 });

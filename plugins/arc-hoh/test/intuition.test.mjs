@@ -28,6 +28,7 @@ import {
   decideExitAction,
   emitDecisionPacket,
   validateDecisionPacket,
+  conformalPredictionBand,
 } from '../lib/intuition.js';
 
 const MODELS_TSV_PATH = process.env.ARC_MODELS_TSV || path.join(os.homedir(), 'arc-harness', 'shared', 'models.tsv');
@@ -362,7 +363,11 @@ test('pairBuilderAndChecker enforces cross-family pairing, strict tiers/capabili
   assert.equal(jointMin.checker.route, 'gemini-4-carbon');
   assert.equal(jointMin.estimatedRelativeCost, 12);
 
-  assert.equal(pairBuilderAndChecker({ needsFormal: true, minTier: 'T3', minCheckerTier: 'T3' }).state, 'fail_no_cross_family_checker');
+  const t3Cross = pairBuilderAndChecker({ needsFormal: true, minTier: 'T3', minCheckerTier: 'T3' });
+  assert.equal(t3Cross.ok, true);
+  assert.equal(t3Cross.builder.route, 'claude-fable-5-2');
+  assert.equal(t3Cross.checker.route, 'muse-wonder-full-1.0');
+  assert.equal(pairBuilderAndChecker({ needsFormal: true, minTier: 'T3', minCheckerTier: 'T3', allowedFamilies: ['anthropic'] }).state, 'fail_no_cross_family_checker');
   assert.equal(pairBuilderAndChecker({ builderRoute: 'gemini-4-carbon', checkerRoute: 'claude-haiku-5-5', needsFormal: true }).state, 'fail_checker_capability');
   assert.equal(pairBuilderAndChecker({ minTier: 't3' }).state, 'fail_unknown_tier');
 
@@ -376,7 +381,7 @@ test('pairBuilderAndChecker enforces cross-family pairing, strict tiers/capabili
 });
 
 test('taint lattice, exit guard, and cammut.decision/0 packet enforce strict fail-closed invariants', () => {
-  assert.deepEqual(TAINT_LEVELS, ['clean', 'tool_output', 'untrusted_web', 'secret_risk']);
+  assert.deepEqual(TAINT_LEVELS, ['clean', 'tool_output', 'untrusted_subagent', 'untrusted_web', 'secret_risk']);
   assert.equal(joinTaint('clean', 'tool_output'), 'tool_output');
   assert.equal(joinTaint('tool_output', 'untrusted_web'), 'untrusted_web');
   assert.equal(joinTaint('clean', 'unknown_source'), 'secret_risk');
@@ -640,4 +645,60 @@ test('taint lattice, exit guard, and cammut.decision/0 packet enforce strict fai
   assert.equal(noPairSameFam.ok, false);
   assert.equal(noPairSameFam.packet.allowExit, false);
   assert.equal(noPairSameFam.packet.action, 'block_invalid_packet');
+});
+
+test('Muse Wonder Full and GPT-6.3 Astra pair cleanly, leakage-aware conformal calibration strips leaked rows, and untrusted_subagent taint requires quorum or cross-family check', () => {
+  const museAstraPair = pairBuilderAndChecker({
+    builderRoute: 'muse-wonder-full-1.0',
+    checkerRoute: 'gpt-6.3-astra',
+    needsFormal: true,
+    minTier: 'T3',
+    minCheckerTier: 'T3',
+  });
+  assert.equal(museAstraPair.ok, true);
+  assert.equal(museAstraPair.builder.family, 'meta');
+  assert.equal(museAstraPair.checker.family, 'openai');
+
+  // Leakage-aware conformal band (arXiv:2612.27189) excludes leaked/train rows and flags leakageDetected
+  const calRows = [
+    ...Array.from({ length: 19 }, (_, i) => ({ probability: 0.85, actual: i < 17 ? 1 : 0, split: 'held_out' })),
+    { probability: 0.99, actual: 1, split: 'fine_tune', leaked: true },
+  ];
+  const band = conformalPredictionBand(calRows, 0.82, { alpha: 0.1 });
+  assert.equal(band.ok, true);
+  assert.equal(band.leakageDetected, true);
+  assert.equal(band.droppedLeakedCount, 1);
+  assert.equal(band.sampleCount, 19);
+  assert.ok(band.qHat > 0 && band.qHat <= 1);
+
+  // SecMAS untrusted_subagent taint lattice (arXiv:2611.17883)
+  assert.equal(joinTaint('tool_output', 'untrusted_subagent'), 'untrusted_subagent');
+  assert.equal(joinTaint('untrusted_subagent', 'untrusted_web'), 'untrusted_web');
+
+  const blockedSubagent = emitDecisionPacket({
+    id: 'DEC-SUB-1',
+    goal: 'subagent-agg',
+    probability: 0.95,
+    taint: 'untrusted_subagent',
+    citations: ['arxiv:2611.17883'],
+    checksPassed: true,
+    crossFamilyVerified: false,
+  });
+  assert.equal(blockedSubagent.packet.allowExit, false);
+  assert.equal(blockedSubagent.packet.action, 'block_tainted');
+
+  const verifiedSubagent = emitDecisionPacket({
+    id: 'DEC-SUB-2',
+    goal: 'subagent-agg',
+    probability: 0.95,
+    taint: 'untrusted_subagent',
+    citations: ['arxiv:2611.17883'],
+    checksPassed: true,
+    crossFamilyVerified: true,
+    pair: museAstraPair,
+  });
+  assert.equal(verifiedSubagent.ok, true);
+  assert.equal(verifiedSubagent.packet.allowExit, true);
+  assert.equal(verifiedSubagent.packet.route, 'muse-wonder-full-1.0');
+  assert.equal(verifiedSubagent.packet.checkerRoute, 'gpt-6.3-astra');
 });

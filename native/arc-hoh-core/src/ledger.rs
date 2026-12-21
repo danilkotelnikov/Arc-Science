@@ -209,22 +209,27 @@ pub fn decide_gate(input: &GateInput, ctx: &GateContext) -> GateDecision {
         reasons.push("no acceptance checks were reported".to_string());
     }
     let mut reported_digests = HashSet::new();
+    let mut seen_check_ids = HashSet::new();
     for check in &input.checks {
-        if check.id.trim().is_empty() {
+        let cid = check.id.trim();
+        if cid.is_empty() {
             reasons.push("a check has no id".to_string());
             continue;
         }
+        if !seen_check_ids.insert(cid.to_string()) {
+            reasons.push(format!("duplicate check id: {cid}"));
+        }
         if check.exit != 0 {
-            reasons.push(format!("check {}: exit code {} (needs 0)", check.id, check.exit));
+            reasons.push(format!("check {}: exit code {} (needs 0)", cid, check.exit));
         }
         if check.timed_out {
-            reasons.push(format!("check {}: timed out", check.id));
+            reasons.push(format!("check {}: timed out", cid));
         }
         if check.excerpt.trim().is_empty() {
-            reasons.push(format!("check {}: no output excerpt", check.id));
+            reasons.push(format!("check {}: no output excerpt", cid));
         }
         if check.command.trim().is_empty() {
-            reasons.push(format!("check {}: no command", check.id));
+            reasons.push(format!("check {}: no command", cid));
         } else {
             reported_digests.insert(check_digest(&check.command));
         }
@@ -241,11 +246,18 @@ pub fn decide_gate(input: &GateInput, ctx: &GateContext) -> GateDecision {
     if input.probes.is_empty() {
         reasons.push("no probes were reported".to_string());
     }
+    let mut seen_probe_ids = HashSet::new();
     for probe in &input.probes {
-        if probe.id.trim().is_empty() || probe.description.trim().is_empty() {
+        let pid = probe.id.trim();
+        if pid.is_empty() || probe.description.trim().is_empty() {
             reasons.push("a probe needs an id and a description".to_string());
-        } else if probe.result != ProbeResult::Pass {
-            reasons.push(format!("probe {}: failed", probe.id));
+            continue;
+        }
+        if !seen_probe_ids.insert(pid.to_string()) {
+            reasons.push(format!("duplicate probe id: {pid}"));
+        }
+        if probe.result != ProbeResult::Pass {
+            reasons.push(format!("probe {}: failed", pid));
         }
     }
 
@@ -273,13 +285,31 @@ pub fn decide_gate(input: &GateInput, ctx: &GateContext) -> GateDecision {
     if input.preservation.is_empty() {
         reasons.push("no preservation list was reported".to_string());
     }
+    let mut seen_pres_ids = HashSet::new();
     for pres in &input.preservation {
+        let prid = pres.id.trim();
+        if prid.is_empty() {
+            reasons.push("a preservation entry has no id".to_string());
+            continue;
+        }
+        if !seen_pres_ids.insert(prid.to_string()) {
+            reasons.push(format!("duplicate preservation id: {prid}"));
+        }
         if !pres.ok {
-            reasons.push(format!("preservation {}: not confirmed", pres.id));
+            reasons.push(format!("preservation {}: not confirmed", prid));
         }
     }
 
+    let mut seen_finding_ids = HashSet::new();
     for finding in &input.findings {
+        let fid = finding.id.trim();
+        if fid.is_empty() {
+            reasons.push("a finding has no id".to_string());
+            continue;
+        }
+        if !seen_finding_ids.insert(fid.to_string()) {
+            reasons.push(format!("duplicate finding id: {fid}"));
+        }
         if finding.status == FindingStatus::Rejected {
             let has_reason = finding
                 .reason
@@ -287,17 +317,17 @@ pub fn decide_gate(input: &GateInput, ctx: &GateContext) -> GateDecision {
                 .map(|r| !r.trim().is_empty())
                 .unwrap_or(false);
             if !has_reason {
-                reasons.push(format!("finding {}: a rejected finding needs a reason", finding.id));
+                reasons.push(format!("finding {}: a rejected finding needs a reason", fid));
             }
         }
         if finding.status == FindingStatus::Open {
             match finding.severity {
                 FindingSeverity::Blocking => {
                     blocked = true;
-                    reasons.push(format!("finding {}: a blocking finding is still open", finding.id));
+                    reasons.push(format!("finding {}: a blocking finding is still open", fid));
                 }
                 FindingSeverity::Major => {
-                    reasons.push(format!("finding {}: a major finding is still open", finding.id));
+                    reasons.push(format!("finding {}: a major finding is still open", fid));
                 }
                 FindingSeverity::Minor => {}
             }
@@ -307,9 +337,18 @@ pub fn decide_gate(input: &GateInput, ctx: &GateContext) -> GateDecision {
     if input.requirements.is_empty() {
         reasons.push("no requirements listed".to_string());
     }
+    let mut seen_req_ids = HashSet::new();
     for req in &input.requirements {
+        let rid = req.id.trim();
+        if rid.is_empty() {
+            reasons.push("a requirement has no id".to_string());
+            continue;
+        }
+        if !seen_req_ids.insert(rid.to_string()) {
+            reasons.push(format!("duplicate requirement id: {rid}"));
+        }
         if req.state != RequirementState::Verified {
-            reasons.push(format!("requirement {}: {:?}", req.id, req.state));
+            reasons.push(format!("requirement {}: {:?}", rid, req.state));
         }
     }
 

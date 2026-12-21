@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use arc_hoh_core::change_tree::{decide as decide_change_tree, ActionClass, ChangeState, Verdict};
 use arc_hoh_core::decision::{
-    evaluate_decision_packet, join_taint, voi_worth_cost, DecisionPacketInput, Taint,
+    conformal_quantile, evaluate_compute_parity, evaluate_decision_packet, infer_known_family,
+    join_taint, voi_worth_cost, DecisionPacketInput, ModelFamily, Taint,
 };
 use arc_hoh_core::ledger::{
     candidate_id_from_pairs, check_digest, decide_gate, CheckReport, FreezeContext, GateContext,
@@ -264,6 +265,88 @@ fn cmd_selftest() -> ExitCode {
     }
 }
 
+fn cmd_doctor(root_arg: Option<&str>) -> ExitCode {
+    let root = std::path::PathBuf::from(root_arg.unwrap_or("."));
+    let mut checks: Vec<(&'static str, bool, String)> = Vec::new();
+
+    // 1. Core selftest (SHA-256, HoH Gate, Change Tree P1-P10, Taint + VOI, 5 targets)
+    let self_ok = run_selftest().is_ok();
+    checks.push((
+        "D-RUST-CORE",
+        self_ok,
+        if self_ok {
+            "selftest invariants passed".to_string()
+        } else {
+            "selftest failed".to_string()
+        },
+    ));
+
+    // 2. Phase 8 SOTA mechanisms (10-family inference, UntrustedSubagent taint, conformal leakage guard, PACE parity)
+    let fam_ok = infer_known_family("muse-wonder-full-1.0") == ModelFamily::Meta
+        && infer_known_family("gpt-6.3-astra") == ModelFamily::OpenAi
+        && join_taint(Taint::ToolOutput, Taint::UntrustedSubagent) == Taint::UntrustedSubagent;
+    let mut cal: Vec<(f64, u8, bool)> = (0..10).map(|i| (0.85, if i < 9 { 1 } else { 0 }, false)).collect();
+    cal.push((0.99, 1, true));
+    let conf_ok = conformal_quantile(&cal, 0.1).is_some_and(|(q, dropped)| dropped == 1 && q > 0.0);
+    let pace_ok = evaluate_compute_parity(0.88, 0.88, 10_000, 20_000, 1, 3).is_err()
+        && evaluate_compute_parity(0.75, 0.92, 10_000, 15_000, 1, 3).is_ok();
+    let p8_ok = fam_ok && conf_ok && pace_ok;
+    checks.push((
+        "D-PHASE8-SOTA",
+        p8_ok,
+        format!("family={fam_ok}, conformal={conf_ok}, pace_parity={pace_ok}"),
+    ));
+
+    // 3. Repository single-directory layout check when run inside an Arc Harness workspace
+    if root.join("VERSION").exists() {
+        let ver_txt = fs::read_to_string(root.join("VERSION"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let ver_ok = ver_txt == VERSION;
+        let no_legacy = !root.join("native").join("arc-gateway").exists()
+            && !root.join("native").join("arc-donut").exists()
+            && !root.join(".gitmodules").exists();
+        let roadmap_ok = root.join("docs").join("ROADMAP.md").exists()
+            && root.join("wiki").join("Roadmap.md").exists();
+        checks.push(("D-WORKSPACE-VERSION", ver_ok, format!("VERSION={ver_txt}")));
+        checks.push((
+            "D-WORKSPACE-ZERO-LEGACY",
+            no_legacy,
+            format!("no_legacy_go_or_agpl={no_legacy}"),
+        ));
+        checks.push((
+            "D-WORKSPACE-ROADMAP",
+            roadmap_ok,
+            format!("roadmap_docs={roadmap_ok}"),
+        ));
+    }
+
+    let all_ok = checks.iter().all(|(_, ok, _)| *ok);
+    let items: Vec<String> = checks
+        .iter()
+        .map(|(id, ok, detail)| {
+            format!(
+                "{{\"id\":{},\"ok\":{},\"detail\":{}}}",
+                json_escape(id),
+                ok,
+                json_escape(detail)
+            )
+        })
+        .collect();
+    println!(
+        "{{\"schema\":\"arc.cli.doctor/1\",\"ok\":{},\"version\":{},\"dsh_dependency\":false,\"checks\":[{}]}}",
+        all_ok,
+        json_escape(VERSION),
+        items.join(",")
+    );
+    if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -292,8 +375,16 @@ fn main() -> ExitCode {
             }
         },
         Some("selftest") => cmd_selftest(),
+        Some("doctor") => {
+            let root_opt = args
+                .iter()
+                .skip(1)
+                .find(|a| !a.starts_with("--"))
+                .map(String::as_str);
+            cmd_doctor(root_opt)
+        }
         _ => {
-            eprintln!("usage: arc <version|targets|check-sha256|check-prose|selftest>");
+            eprintln!("usage: arc <version|targets|check-sha256|check-candidate|check-prose|selftest|doctor>");
             ExitCode::from(2)
         }
     }

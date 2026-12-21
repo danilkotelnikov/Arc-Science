@@ -23,7 +23,19 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const manifestPath = path.join(repoRoot, 'native', 'Cargo.toml');
 const targetDir = path.join(repoRoot, 'build', 'cargo-target');
 const releaseDir = path.join(repoRoot, 'build', 'rust');
-const binaryName = process.platform === 'win32' ? 'arc.exe' : 'arc';
+const binaryExt = process.platform === 'win32' ? '.exe' : '';
+const binaryName = `arc${binaryExt}`;
+const WORKSPACE_BINARIES = [
+  'arc',
+  'arc-validators',
+  'arc-runtime',
+  'arc-ui',
+  'arc-gateway-rs',
+  'arc-kit-mcp',
+  'archer',
+  'donut-browser-daemon',
+  'donutbrowser',
+];
 
 export function runToTempFile(cmd, args, cwd = repoRoot) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-rust-dist-'));
@@ -65,14 +77,38 @@ export function testWorkspace() {
   return runToTempFile('cargo', ['test', '--manifest-path', manifestPath, '--target-dir', targetDir, '--locked'], repoRoot);
 }
 
+export function buildWorkspaceRelease() {
+  return runToTempFile(
+    'cargo',
+    ['build', '--manifest-path', manifestPath, '--target-dir', targetDir, '--workspace', '--release', '--locked'],
+    repoRoot,
+  );
+}
+
 export function stageRelease() {
-  const built = buildArcCli({ release: true });
+  const built = buildWorkspaceRelease();
   if (built.status !== 0) return { ok: false, stage: 'build', ...built };
   fs.mkdirSync(releaseDir, { recursive: true });
-  const src = arcBinaryPath('release');
+
+  const binaries = [];
+  const sumLines = [];
+  for (const stem of WORKSPACE_BINARIES) {
+    const file = `${stem}${binaryExt}`;
+    const src = path.join(targetDir, 'release', file);
+    if (!fs.existsSync(src)) {
+      return { ok: false, stage: 'stage', reason: `missing compiled release binary: ${src}` };
+    }
+    const dest = path.join(releaseDir, file);
+    fs.copyFileSync(src, dest);
+    const sha = sha256File(dest);
+    const bytes = fs.statSync(dest).size;
+    binaries.push({ file, bytes, sha256: sha });
+    sumLines.push(`${sha}  ${file}`);
+  }
+
   const dest = path.join(releaseDir, binaryName);
-  fs.copyFileSync(src, dest);
-  const sha = sha256File(dest);
+  const arcEntry = binaries.find((b) => b.file === binaryName);
+  const sha = arcEntry.sha256;
   const versionRun = runToTempFile(dest, ['version'], repoRoot);
   if (versionRun.status !== 0) return { ok: false, stage: 'version', ...versionRun };
   const version = JSON.parse(versionRun.stdout.trim());
@@ -90,10 +126,11 @@ export function stageRelease() {
     locked: true,
     host: { os: version.host_os, arch: version.host_arch },
     binary: { file: binaryName, bytes: fs.statSync(dest).size, sha256: sha },
+    binaries,
     dsh_dependency: version.dsh_dependency,
     targets,
   };
-  fs.writeFileSync(path.join(releaseDir, 'SHA256SUMS.txt'), `${sha}  ${binaryName}\n`, 'utf8');
+  fs.writeFileSync(path.join(releaseDir, 'SHA256SUMS.txt'), `${sumLines.join('\n')}\n`, 'utf8');
   fs.writeFileSync(path.join(releaseDir, 'RELEASE-MANIFEST.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   return { ok: true, releaseDir, ...manifest };
 }
@@ -113,6 +150,17 @@ export function checkReleaseManifest() {
   const sums = fs.readFileSync(sumsFile, 'utf8').trim().split(/\r?\n/);
   const expectedLine = `${actual}  ${path.basename(bin)}`;
   if (!sums.includes(expectedLine)) return { ok: false, reason: 'SHA256SUMS.txt does not match binary' };
+  if (Array.isArray(manifest.binaries)) {
+    for (const entry of manifest.binaries) {
+      const entryPath = path.join(releaseDir, entry.file);
+      if (!fs.existsSync(entryPath)) return { ok: false, reason: `missing staged workspace binary: ${entry.file}` };
+      const entryBytes = fs.statSync(entryPath).size;
+      if (entryBytes !== entry.bytes) return { ok: false, reason: `byte size mismatch for ${entry.file}` };
+      const entrySha = sha256File(entryPath);
+      if (entrySha !== entry.sha256) return { ok: false, reason: `sha256 mismatch for ${entry.file}` };
+      if (!sums.includes(`${entrySha}  ${entry.file}`)) return { ok: false, reason: `SHA256SUMS.txt missing or mismatched for ${entry.file}` };
+    }
+  }
   const ver = runToTempFile(bin, ['version'], repoRoot);
   if (ver.status !== 0) return { ok: false, reason: 'staged binary version command failed', ...ver };
   const version = JSON.parse(ver.stdout.trim());

@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible defect in Arc Harness, its plugins, or the pure-Rust workspace.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Arc Harness version
+      description: Output of `arc --version` or the version shown under Settings -> Updates.
+      placeholder: "0.8.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows 11 x64
+        - Windows 11 ARM64
+        - Linux x86_64 (musl)
+        - Linux ARM64 (musl)
+        - macOS ARM64
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Deterministic reproducer
+      description: Minimal command or UI step sequence that triggers the failure every time.
+      render: powershell
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed and expected behavior
+      description: Paste sanitized output (`R007`: mask all tokens, keys, and private endpoints) alongside the expected result.
+    validations:
+      required: true

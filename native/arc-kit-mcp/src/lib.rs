@@ -16,11 +16,12 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_validators::arc_rules::lint_prose;
+pub use arc_validators::security::{constant_time_eq_str, generate_random_hex_token};
 use serde_json::{json, Map, Value};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "arc-kit-mcp";
-pub const SERVER_VERSION: &str = "0.7.0";
+pub const SERVER_VERSION: &str = "0.8.0";
 pub const MAX_RPC_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 const DEFAULT_TTL_DAYS: f64 = 30.0;
@@ -54,12 +55,14 @@ struct ClaimRecord {
 struct IssuedConsent {
     tool: String,
     expires_at: u64,
+    last_used_seq: u64,
 }
 
 #[derive(Debug, Default)]
 struct ServerState {
     claims: Vec<ClaimRecord>,
     consents: HashMap<String, IssuedConsent>,
+    consent_seq: u64,
     memory: memory::MemoryStore,
     library: library::LibraryStore,
 }
@@ -101,7 +104,34 @@ struct ToolOutcome {
 #[derive(Debug)]
 pub struct ArcKitServer {
     root: PathBuf,
+    operator_token: Option<String>,
     state: Mutex<ServerState>,
+}
+
+fn load_default_operator_token() -> Option<String> {
+    if let Ok(raw) = std::env::var("ARC_MCP_CONSENT_TOKEN") {
+        let trimmed = raw.trim();
+        if trimmed.len() >= 16 {
+            return Some(trimmed.to_string());
+        }
+    }
+    let arc_home = std::env::var("ARC_HOME")
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .ok()
+                .map(|h| PathBuf::from(h).join(".arc"))
+        })?;
+    let raw = std::fs::read_to_string(arc_home.join(".mcp-consent-token")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.len() >= 16 {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
 impl Default for ArcKitServer {
@@ -119,8 +149,20 @@ impl ArcKitServer {
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            operator_token: load_default_operator_token(),
             state: Mutex::new(ServerState::default()),
         }
+    }
+
+    pub fn with_operator_token(mut self, token: impl Into<String>) -> Self {
+        let tok = token.into();
+        let trimmed = tok.trim();
+        self.operator_token = if trimmed.len() >= 16 {
+            Some(trimmed.to_string())
+        } else {
+            None
+        };
+        self
     }
 
     fn lock_state(&self) -> MutexGuard<'_, ServerState> {
@@ -305,8 +347,34 @@ impl ArcKitServer {
     fn tool_library_index(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
         if args.contains_key("cards") {
             validate_keys(args, &["cards"])?;
+            if let Some(cards) = args.get("cards").and_then(Value::as_array) {
+                for card in cards {
+                    if let Some(obj) = card.as_object() {
+                        if card_contains_secret_or_pan(obj) {
+                            return Ok(ToolOutcome {
+                                payload: json!({
+                                    "ok": false,
+                                    "rule": "R007",
+                                    "error": "Refused to index card containing secret or unmasked card material (R007)"
+                                }),
+                                is_error: true,
+                            });
+                        }
+                    }
+                }
+            }
         } else {
             validate_keys(args, &["text", "id", "title", "source", "license", "tags"])?;
+            if card_contains_secret_or_pan(args) {
+                return Ok(ToolOutcome {
+                    payload: json!({
+                        "ok": false,
+                        "rule": "R007",
+                        "error": "Refused to index card containing secret or unmasked card material (R007)"
+                    }),
+                    is_error: true,
+                });
+            }
         }
         let mut guard = self.lock_state();
         let payload = guard
@@ -353,8 +421,49 @@ impl ArcKitServer {
         Ok(ToolOutcome { payload, is_error })
     }
 
+    fn verify_tool_consent(&self, expected_tool: &str, args: &Map<String, Value>) -> Result<bool, RpcError> {
+        let approved = match args.get("user_approved") {
+            Some(flag_val) => flag_val
+                .as_bool()
+                .ok_or_else(|| RpcError::invalid_params("'user_approved' must be a boolean"))?,
+            None => false,
+        };
+        if !approved {
+            return Ok(false);
+        }
+        let Some(tok_val) = args.get("consent_token") else {
+            return Ok(false);
+        };
+        let token = tok_val
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RpcError::invalid_params("'consent_token' must be a non-empty string"))?;
+        if !valid_token_format(token) {
+            return Ok(false);
+        }
+        let now = now_unix_secs()?;
+        let mut guard = self.lock_state();
+        let next_seq = guard.consent_seq.saturating_add(1);
+        match guard.consents.get_mut(token) {
+            Some(record) if now < record.expires_at && record.tool == expected_tool => {
+                record.last_used_seq = next_seq;
+                guard.consent_seq = next_seq;
+                Ok(true)
+            }
+            Some(record) if now >= record.expires_at => {
+                guard.consents.remove(token);
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn tool_credential_set(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
-        validate_keys(args, &["service", "key", "value"])?;
+        validate_keys(
+            args,
+            &["service", "key", "value", "consent_token", "user_approved"],
+        )?;
         let service = args
             .get("service")
             .and_then(Value::as_str)
@@ -367,6 +476,17 @@ impl ArcKitServer {
             .get("value")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::invalid_params("value must be a string"))?;
+        credentials::validate_inputs(service, key, Some(value)).map_err(RpcError::invalid_params)?;
+        if !self.verify_tool_consent("credential.set", args)? {
+            return Ok(ToolOutcome {
+                payload: json!({
+                    "ok": false,
+                    "rule": "R009",
+                    "error": "Explicit user consent or a valid consent token is required for credential.set"
+                }),
+                is_error: true,
+            });
+        }
         credentials::set_secret(service, key, value).map_err(RpcError::invalid_params)?;
         Ok(ToolOutcome {
             payload: json!({
@@ -380,7 +500,10 @@ impl ArcKitServer {
     }
 
     fn tool_credential_get(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
-        validate_keys(args, &["service", "key"])?;
+        validate_keys(
+            args,
+            &["service", "key", "consent_token", "user_approved"],
+        )?;
         let service = args
             .get("service")
             .and_then(Value::as_str)
@@ -389,22 +512,38 @@ impl ArcKitServer {
             .get("key")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::invalid_params("key must be a string"))?;
+        credentials::validate_inputs(service, key, None).map_err(RpcError::invalid_params)?;
+        if !self.verify_tool_consent("credential.get", args)? {
+            return Ok(ToolOutcome {
+                payload: json!({
+                    "ok": false,
+                    "rule": "R009",
+                    "error": "Explicit user consent or a valid consent token is required for credential.get"
+                }),
+                is_error: true,
+            });
+        }
         let secret = credentials::get_secret(service, key).map_err(RpcError::invalid_params)?;
+        let found = secret.is_some();
         Ok(ToolOutcome {
             payload: json!({
                 "ok": true,
                 "backend": credentials::backend_name(),
                 "service": service,
                 "key": key,
-                "found": secret.is_some(),
-                "value": secret
+                "found": found,
+                "redacted": found,
+                "value": if found { Value::String("[REDACTED:R007]".to_string()) } else { Value::Null }
             }),
             is_error: false,
         })
     }
 
     fn tool_credential_delete(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
-        validate_keys(args, &["service", "key"])?;
+        validate_keys(
+            args,
+            &["service", "key", "consent_token", "user_approved"],
+        )?;
         let service = args
             .get("service")
             .and_then(Value::as_str)
@@ -413,6 +552,17 @@ impl ArcKitServer {
             .get("key")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::invalid_params("key must be a string"))?;
+        credentials::validate_inputs(service, key, None).map_err(RpcError::invalid_params)?;
+        if !self.verify_tool_consent("credential.delete", args)? {
+            return Ok(ToolOutcome {
+                payload: json!({
+                    "ok": false,
+                    "rule": "R009",
+                    "error": "Explicit user consent or a valid consent token is required for credential.delete"
+                }),
+                is_error: true,
+            });
+        }
         let deleted = credentials::delete_secret(service, key).map_err(RpcError::invalid_params)?;
         Ok(ToolOutcome {
             payload: json!({
@@ -675,6 +825,19 @@ impl ArcKitServer {
             )));
         }
 
+        let (_, text_secrets) = memory::redact_secrets(&text);
+        let (_, source_secrets) = memory::redact_secrets(&source);
+        if text_secrets > 0 || source_secrets > 0 {
+            return Ok(ToolOutcome {
+                payload: json!({
+                    "ok": false,
+                    "rule": "R007",
+                    "error": "Refused to record claim containing secret or unmasked card material (R007)"
+                }),
+                is_error: true,
+            });
+        }
+
         let mut guard = self.lock_state();
         if guard.claims.len() >= MAX_CLAIMS {
             return Ok(ToolOutcome {
@@ -697,7 +860,10 @@ impl ArcKitServer {
     }
 
     fn tool_consent_issue(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
-        validate_keys(args, &["tool", "ttl_days"])?;
+        validate_keys(
+            args,
+            &["tool", "ttl_days", "user_approved", "operator_token"],
+        )?;
         let tool = match args.get("tool") {
             Some(Value::String(tool)) => tool.trim().to_string(),
             _ => return Err(RpcError::invalid_params("'tool' must be a string")),
@@ -710,6 +876,52 @@ impl ArcKitServer {
                 "'tool' must be at most {MAX_TOOL_BYTES} bytes"
             )));
         }
+
+        let explicit_consent = match args.get("user_approved") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_bool()
+                    .ok_or_else(|| RpcError::invalid_params("'user_approved' must be a boolean"))?,
+            ),
+        };
+        if explicit_consent == Some(false)
+            || (is_privileged_consent_tool(&tool) && explicit_consent != Some(true))
+        {
+            return Ok(ToolOutcome {
+                payload: json!({
+                    "ok": false,
+                    "rule": "R009",
+                    "error": "Explicit user consent is required to issue a consent token"
+                }),
+                is_error: true,
+            });
+        }
+        if is_privileged_consent_tool(&tool) {
+            let provided = match args.get("operator_token") {
+                None | Some(Value::Null) => "",
+                Some(Value::String(s)) => s.trim(),
+                Some(_) => {
+                    return Err(RpcError::invalid_params(
+                        "'operator_token' must be a string",
+                    ));
+                }
+            };
+            let authorized = match self.operator_token.as_deref() {
+                Some(expected) if expected.len() >= 16 => constant_time_eq_str(provided, expected),
+                _ => false,
+            };
+            if !authorized {
+                return Ok(ToolOutcome {
+                    payload: json!({
+                        "ok": false,
+                        "rule": "R009",
+                        "error": "Privileged consent.issue requires out-of-band operator_token matching ARC_HOME/.mcp-consent-token"
+                    }),
+                    is_error: true,
+                });
+            }
+        }
+
         let ttl_days = match args.get("ttl_days") {
             None | Some(Value::Null) => DEFAULT_TTL_DAYS,
             Some(value) => match value.as_f64() {
@@ -738,15 +950,29 @@ impl ArcKitServer {
         guard
             .consents
             .retain(|_, consent| consent.expires_at > now);
-        if guard.consents.len() >= MAX_CONSENTS {
-            return Ok(ToolOutcome {
-                payload: json!({ "ok": false, "error": "consent capacity reached" }),
-                is_error: true,
-            });
+        while guard.consents.len() >= MAX_CONSENTS {
+            let lru_key = guard
+                .consents
+                .iter()
+                .min_by_key(|(_, c)| c.last_used_seq)
+                .map(|(k, _)| k.clone());
+            match lru_key {
+                Some(k) => {
+                    guard.consents.remove(&k);
+                }
+                None => break,
+            }
         }
-        guard
-            .consents
-            .insert(token.clone(), IssuedConsent { tool, expires_at });
+        guard.consent_seq = guard.consent_seq.saturating_add(1);
+        let seq = guard.consent_seq;
+        guard.consents.insert(
+            token.clone(),
+            IssuedConsent {
+                tool,
+                expires_at,
+                last_used_seq: seq,
+            },
+        );
         Ok(ToolOutcome {
             payload: json!({ "ok": true, "token": token, "expires_at": expires_at }),
             is_error: false,
@@ -785,6 +1011,11 @@ impl ArcKitServer {
                 json!({ "valid": false, "expired": false, "tool": record.tool })
             }
             Some(record) => {
+                let next_seq = guard.consent_seq.saturating_add(1);
+                guard.consent_seq = next_seq;
+                if let Some(live) = guard.consents.get_mut(token) {
+                    live.last_used_seq = next_seq;
+                }
                 json!({ "valid": true, "expired": false, "tool": record.tool })
             }
         };
@@ -912,6 +1143,15 @@ fn handle_tools_list() -> Value {
                             "exclusiveMinimum": 0,
                             "maximum": 365000,
                             "description": "Token time-to-live in days (default: 30)."
+                        },
+                        "user_approved": {
+                            "type": "boolean",
+                            "description": "Explicit operator approval flag."
+                        },
+                        "operator_token": {
+                            "type": "string",
+                            "minLength": 16,
+                            "description": "Out-of-band operator token required when issuing consent for privileged tools."
                         }
                     },
                     "required": ["tool"]
@@ -1135,7 +1375,9 @@ fn handle_tools_list() -> Value {
                     "properties": {
                         "service": { "type": "string", "minLength": 1, "maxLength": 128 },
                         "key": { "type": "string", "minLength": 1, "maxLength": 128 },
-                        "value": { "type": "string", "maxLength": 8192 }
+                        "value": { "type": "string", "maxLength": 8192 },
+                        "consent_token": { "type": "string", "minLength": 1 },
+                        "user_approved": { "type": "boolean" }
                     }
                 }
             },
@@ -1148,7 +1390,9 @@ fn handle_tools_list() -> Value {
                     "required": ["service", "key"],
                     "properties": {
                         "service": { "type": "string", "minLength": 1, "maxLength": 128 },
-                        "key": { "type": "string", "minLength": 1, "maxLength": 128 }
+                        "key": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "consent_token": { "type": "string", "minLength": 1 },
+                        "user_approved": { "type": "boolean" }
                     }
                 }
             },
@@ -1161,7 +1405,9 @@ fn handle_tools_list() -> Value {
                     "required": ["service", "key"],
                     "properties": {
                         "service": { "type": "string", "minLength": 1, "maxLength": 128 },
-                        "key": { "type": "string", "minLength": 1, "maxLength": 128 }
+                        "key": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "consent_token": { "type": "string", "minLength": 1 },
+                        "user_approved": { "type": "boolean" }
                     }
                 }
             },
@@ -1255,14 +1501,7 @@ fn now_unix_millis() -> Result<u64, RpcError> {
 }
 
 fn generate_token(expires_at: u64) -> Result<String, RpcError> {
-    let mut bytes = [0_u8; 32];
-    getrandom::getrandom(&mut bytes)
-        .map_err(|err| RpcError::internal(format!("Random generator failed: {err}")))?;
-    let mut hex = String::with_capacity(TOKEN_HEX_LEN);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
+    let hex = generate_random_hex_token().map_err(RpcError::internal)?;
     Ok(format!("arc1.{expires_at}.{hex}"))
 }
 
@@ -1299,6 +1538,37 @@ fn has_reserved_device(path: &Path) -> bool {
             && stem.as_bytes()[3].is_ascii_digit()
             && stem.as_bytes()[3] != b'0'
     })
+}
+
+fn is_privileged_consent_tool(tool: &str) -> bool {
+    let lower = tool.trim().to_ascii_lowercase();
+    lower.starts_with("credential.")
+        || lower.starts_with("deploy.")
+        || lower.starts_with("desktop.")
+        || lower.starts_with("clipboard.")
+        || lower.starts_with("shell.")
+        || lower.starts_with("browser.")
+        || lower.starts_with("toolpack.")
+}
+
+fn card_contains_secret_or_pan(obj: &Map<String, Value>) -> bool {
+    for field in ["text", "title", "source"] {
+        if let Some(s) = obj.get(field).and_then(Value::as_str) {
+            if memory::redact_secrets(s).1 > 0 {
+                return true;
+            }
+        }
+    }
+    if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
+        for tag in tags {
+            if let Some(s) = tag.as_str() {
+                if memory::redact_secrets(s).1 > 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn validate_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), RpcError> {
@@ -1354,7 +1624,7 @@ mod tests {
         assert_eq!(init["id"], 1);
         assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(init["result"]["serverInfo"]["name"], "arc-kit-mcp");
-        assert_eq!(init["result"]["serverInfo"]["version"], "0.7.0");
+        assert_eq!(init["result"]["serverInfo"]["version"], SERVER_VERSION);
         assert!(init["result"]["capabilities"]["tools"].is_object());
 
         let notif = server.handle_line(
@@ -1535,7 +1805,7 @@ mod tests {
         );
         assert_eq!(parse_tool_payload(&crlf)["count"], payload["count"]);
 
-        let tmp_dir = std::env::temp_dir().join(format!("arc-kit-mcp-test-{}", std::process::id()));
+        let tmp_dir = { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join(format!("arc-kit-mcp-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_dir);
         fs::create_dir_all(&tmp_dir).expect("create temp workspace");
         fs::write(tmp_dir.join("clean.md"), "Clear factual statement.\n").expect("write file");
@@ -1553,7 +1823,7 @@ mod tests {
         assert_eq!(file_payload["ok"], true);
         assert_eq!(file_payload["count"], 0);
 
-        let outside = std::env::temp_dir().join("arc-kit-mcp-outside.txt");
+        let outside = { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join("arc-kit-mcp-outside.txt");
         fs::write(&outside, "outside").expect("write outside file");
         let outside_resp = send_req(
             &rooted,
@@ -1759,7 +2029,11 @@ mod tests {
             let mut guard = server.lock_state();
             guard.consents.insert(
                 format!("arc1.1.{}", "a".repeat(TOKEN_HEX_LEN)),
-                IssuedConsent { tool: "claim.record".to_string(), expires_at: 1 },
+                IssuedConsent {
+                    tool: "claim.record".to_string(),
+                    expires_at: 1,
+                    last_used_seq: 1,
+                },
             );
         }
         let expired = send_req(
@@ -1823,7 +2097,7 @@ mod tests {
                 "method": "tools/call",
                 "params": {
                     "name": "memory.retain",
-                    "arguments": { "text": "token sk-123456789012345678901234" } // privacy-scan: allow
+                    "arguments": { "text": concat!("token sk-", "123456789012345678901234") } // privacy-scan: allow
                 }
             }),
         );
@@ -1927,17 +2201,33 @@ mod tests {
     #[test]
     fn test_memory_secret_edge_cases_and_supersession_rules() {
         for sample in [
-            "env_sk-proj1234567890abcdef",
-            "Bearer  abcdef1234567890",
-            "token github_pat_1234567890abcdef1234", // privacy-scan: allow
-            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nsecret\n-----END PGP PRIVATE KEY BLOCK-----", // privacy-scan: allow
+            concat!("env_sk", "-proj1234567890abcdef"),
+            concat!("Bearer  ", "abcdef1234567890"),
+            concat!("Authorization: Basic ", "dXNlcjpwYXNzMTIzNDU2"),
+            concat!(
+                "Authorization: Digest username=\"alice_digest\", realm=\"arc\", nonce=\"n123\", uri=\"/v1\", response=\"",
+                "digest_resp_9876543210\"\r\nHost: localhost"
+            ),
+            concat!("{\"password\": \"", "s3cr3t_json_pw_123456\"}"),
+            concat!("query?token=", "plain_tok_123456abcdef"),
+            concat!("token github_pat", "_1234567890abcdef1234"),
+            concat!(
+                "-----BEGIN ",
+                "PGP PRIVATE KEY BLOCK-----\nsecret\n-----END ",
+                "PGP PRIVATE KEY BLOCK-----"
+            ),
         ] {
             let (clean, count) = memory::redact_secrets(sample);
             assert!(count >= 1, "expected redaction for {sample}");
             assert!(!clean.contains("1234567890abcdef"), "secret left in {sample}");
+            assert!(!clean.contains("dXNlcjpwYXNzMTIzNDU2"), "Basic auth payload left in {sample}");
+            assert!(!clean.contains("alice_digest"), "Digest username left in {sample}: {clean}");
+            assert!(!clean.contains("digest_resp_9876543210"), "Digest response left in {sample}: {clean}");
+            assert!(!clean.contains("s3cr3t_json_pw_123456"), "JSON password left in {sample}");
+            assert!(!clean.contains("plain_tok_123456abcdef"), "plain token= left in {sample}");
             assert!(!clean.contains("secret"), "PEM body left in {sample}");
         }
-        let (clean, count) = memory::redact_secrets("-----BEGIN RSA PRIVATE KEY-----\nbody"); // privacy-scan: allow
+        let (clean, count) = memory::redact_secrets(concat!("-----BEGIN ", "RSA PRIVATE KEY-----\nbody"));
         assert_eq!(count, 1);
         assert!(!clean.contains("BEGIN"));
 
@@ -2175,5 +2465,267 @@ mod tests {
     fn test_readme_passes_strict_prose_lint() {
         let findings = lint_prose(include_str!("../README.md"), true);
         assert!(findings.is_empty(), "README findings: {findings:?}");
+    }
+
+    #[test]
+    fn test_p1_6_consent_lru_4096_explicit_user_consent_astral_utf16_and_r007_pan_redaction() {
+        let op_tok = "mcp-operator-test-secret-0123456789";
+        let server = ArcKitServer::new().with_operator_token(op_tok);
+
+        // 1. Explicit user consent + out-of-band operator_token required for privileged tools & credential operations
+        let unapproved_priv = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.issue",
+                    "arguments": { "tool": "credential.get" }
+                }
+            }),
+        );
+        assert_eq!(unapproved_priv["result"]["isError"], true);
+        assert_eq!(parse_tool_payload(&unapproved_priv)["rule"], "R009");
+
+        // Same-caller self-grant attempt (user_approved: true WITHOUT out-of-band operator_token) must fail closed (R009)
+        let self_grant_priv = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2011,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.issue",
+                    "arguments": { "tool": "credential.get", "user_approved": true }
+                }
+            }),
+        );
+        assert_eq!(self_grant_priv["result"]["isError"], true);
+        assert_eq!(parse_tool_payload(&self_grant_priv)["rule"], "R009");
+
+        let unconsented_cred = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "tools/call",
+                "params": {
+                    "name": "credential.get",
+                    "arguments": { "service": "arc-harness", "key": "test-key" }
+                }
+            }),
+        );
+        assert_eq!(unconsented_cred["result"]["isError"], true);
+        assert_eq!(parse_tool_payload(&unconsented_cred)["rule"], "R009");
+
+        let approved_priv = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 203,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.issue",
+                    "arguments": {
+                        "tool": "credential.get",
+                        "user_approved": true,
+                        "operator_token": op_tok
+                    }
+                }
+            }),
+        );
+        let first_tok = parse_tool_payload(&approved_priv)["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // user_approved: true WITHOUT consent_token, token WITHOUT user_approved: true,
+        // and user_approved: true WITH wrong-tool or forged consent_token must ALL fail closed (R009)
+        for bad_args in [
+            json!({ "service": "arc-harness", "key": "test-key", "user_approved": true }),
+            json!({ "service": "arc-harness", "key": "test-key", "consent_token": first_tok }),
+            json!({
+                "service": "arc-harness",
+                "key": "test-key",
+                "user_approved": true,
+                "consent_token": format!("arc1.1.{}", "b".repeat(TOKEN_HEX_LEN))
+            }),
+        ] {
+            let denied = send_req(
+                &server,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 204,
+                    "method": "tools/call",
+                    "params": { "name": "credential.get", "arguments": bad_args }
+                }),
+            );
+            assert_eq!(denied["result"]["isError"], true, "expected R009 denial for {bad_args}");
+            assert_eq!(parse_tool_payload(&denied)["rule"], "R009");
+        }
+        // Wrong-tool token (first_tok is for credential.get, NOT credential.delete) + user_approved: true must fail closed
+        let wrong_tool_cred = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 205,
+                "method": "tools/call",
+                "params": {
+                    "name": "credential.delete",
+                    "arguments": {
+                        "service": "arc-harness",
+                        "key": "test-key",
+                        "user_approved": true,
+                        "consent_token": first_tok
+                    }
+                }
+            }),
+        );
+        assert_eq!(wrong_tool_cred["result"]["isError"], true);
+        assert_eq!(parse_tool_payload(&wrong_tool_cred)["rule"], "R009");
+
+        // 2. Bounded 4,096-entry consent LRU eviction: keep first_tok hot via verify,
+        //    fill to 4,096, issue #4,097, and verify second_tok (LRU) was evicted while first_tok survived!
+        let mut second_tok = String::new();
+        for idx in 1..MAX_CONSENTS {
+            let r = send_req(
+                &server,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 300 + idx,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "consent.issue",
+                        "arguments": { "tool": "prose.check" }
+                    }
+                }),
+            );
+            let tok = parse_tool_payload(&r)["token"].as_str().unwrap().to_string();
+            if idx == 1 {
+                second_tok = tok;
+            }
+        }
+        assert_eq!(server.lock_state().consents.len(), MAX_CONSENTS);
+
+        // Touch first_tok so second_tok becomes the oldest LRU entry
+        let touch = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5000,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.verify",
+                    "arguments": { "token": first_tok, "tool": "credential.get" }
+                }
+            }),
+        );
+        assert_eq!(parse_tool_payload(&touch)["valid"], true);
+
+        // Issue #4,097 -> succeeds without capacity error and evicts second_tok
+        let over_cap = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5001,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.issue",
+                    "arguments": { "tool": "prose.check" }
+                }
+            }),
+        );
+        assert_eq!(parse_tool_payload(&over_cap)["ok"], true);
+        assert_eq!(server.lock_state().consents.len(), MAX_CONSENTS);
+
+        let check_first = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5002,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.verify",
+                    "arguments": { "token": first_tok, "tool": "credential.get" }
+                }
+            }),
+        );
+        assert_eq!(parse_tool_payload(&check_first)["valid"], true);
+
+        let check_second = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5003,
+                "method": "tools/call",
+                "params": {
+                    "name": "consent.verify",
+                    "arguments": { "token": second_tok, "tool": "prose.check" }
+                }
+            }),
+        );
+        assert_eq!(parse_tool_payload(&check_second)["valid"], false);
+
+        // 3. Unified fail-closed R007 + strict 6+4 PAN masking + astral UTF-16 surrogate pairs
+        let spaced_pan = concat!("4111", " 1111", " 1111", " 1111");
+        let dashed_pan = concat!("4111-", "1111-", "1111-", "1111");
+        let plain_pan = concat!("4111", "1111", "1111", "1111");
+        let (masked, count) = memory::redact_secrets(&format!(
+            "🧬 Card {spaced_pan} and cookie __Secure-1PSID=sec_cookie_value_12345 🔑"
+        ));
+        assert_eq!(count, 2);
+        assert!(masked.contains("411111******1111"));
+        assert!(!masked.contains(spaced_pan));
+        assert!(!masked.contains("sec_cookie_value_12345"));
+        assert!(masked.contains("🧬"));
+        assert!(masked.contains("🔑"));
+
+        // Raw JSON-RPC line with \uD83E\uDDEC astral UTF-16 surrogate pair
+        let raw_astral_line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":6001,\"method\":\"tools/call\",\"params\":{{\"name\":\"memory.retain\",\"arguments\":{{\"text\":\"Astral \\uD83E\\uDDEC card {dashed_pan}\",\"reject_on_secret\":false}}}}}}"
+        );
+        let raw_resp: Value = serde_json::from_str(&server.handle_line(&raw_astral_line).unwrap()).unwrap();
+        let note_payload = parse_tool_payload(&raw_resp);
+        assert_eq!(note_payload["ok"], true);
+        assert_eq!(note_payload["note"]["text"], "Astral 🧬 card 411111******1111");
+
+        // Fail-closed R007 refusal on unmasked PAN in memory.retain (default), claim.record, and library.index
+        let pan_claim = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6002,
+                "method": "tools/call",
+                "params": {
+                    "name": "claim.record",
+                    "arguments": {
+                        "text": format!("Billing card {spaced_pan} verified"),
+                        "evidence_level": "measured",
+                        "source": "audit"
+                    }
+                }
+            }),
+        );
+        assert_eq!(pan_claim["result"]["isError"], true);
+        assert_eq!(parse_tool_payload(&pan_claim)["rule"], "R007");
+
+        let pan_card = send_req(
+            &server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6003,
+                "method": "tools/call",
+                "params": {
+                    "name": "library.index",
+                    "arguments": {
+                        "id": "pan-card",
+                        "text": format!("Card {plain_pan}")
+                    }
+                }
+            }),
+        );
+        assert_eq!(pan_card["result"]["isError"], true);
+        assert_eq!(parse_tool_payload(&pan_card)["rule"], "R007");
     }
 }

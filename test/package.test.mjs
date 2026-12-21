@@ -54,3 +54,23 @@ test('stage refuses a folder with no app archive, and a stage that keeps an old 
   fs.writeFileSync(path.join(from, 'resources', 'deepseek-notes.txt'), 'x');
   assert.throws(() => stage(from, to), /old names left in the stage: resources.deepseek-notes.txt/);
 });
+
+test('every first-party Cordis plugin declares engines.arc, arc.bundle.patch, and a top-level YAML array overlay', () => {
+  const pluginsRoot = path.resolve(import.meta.dirname, '..', 'plugins');
+  const dirs = fs.readdirSync(pluginsRoot).filter((d) => fs.existsSync(path.join(pluginsRoot, d, 'package.json')));
+  assert.ok(dirs.length >= 10, `expected >= 10 plugins, found ${dirs.length}`);
+  for (const dir of dirs) {
+    const pkgPath = path.join(pluginsRoot, dir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    assert.ok(typeof pkg.engines?.arc === 'string' && pkg.engines.arc.length > 0, `${dir}/package.json missing engines.arc`);
+    const patchRel = pkg.arc?.bundle?.patch;
+    assert.ok(typeof patchRel === 'string' && patchRel.length > 0, `${dir}/package.json missing arc.bundle.patch`);
+    const patchPath = path.resolve(path.join(pluginsRoot, dir), patchRel);
+    assert.ok(fs.existsSync(patchPath), `${dir} bundle patch ${patchRel} does not exist`);
+    const firstEntry = fs.readFileSync(patchPath, 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0 && !line.startsWith('#'));
+    assert.ok(firstEntry && firstEntry.startsWith('- '), `${dir}/${patchRel} must be a top-level YAML array, saw: ${firstEntry}`);
+  }
+});

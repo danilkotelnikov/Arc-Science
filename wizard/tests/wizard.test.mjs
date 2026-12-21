@@ -76,10 +76,12 @@ test('local sessions expose summaries only and sorted newest first', () => {
   }
 });
 
-test('QR generator produces SVG with no scripts', () => {
+test('QR generator produces SVG with no scripts across mixed segment modes', () => {
   const svg = qrSvg('http://127.0.0.1:7430/?pair=test-token');
   assert.match(svg, /^<svg /);
   assert.ok(!/<script/i.test(svg));
+  const mixedSvg = qrSvg('HTTPS://ARC.SCIENCE/PAIR/1234567890?b=abc_def-9876543210&u=%D0%94');
+  assert.match(mixedSvg, /^<svg /);
 });
 
 test('wizard HTTP API serves UI, sessions, pairing, sync and build plan', async () => {
@@ -173,4 +175,7 @@ test('UI palette stays warm and responsive', () => {
   assert.match(html, /data-tab="setup"/);
   assert.match(html, /data-tab="sessions"/);
   assert.match(html, /data-tab="phone"/);
+  const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.ok(!html.includes('\u00b7'), 'index.html must not contain U+00B7 middle dots');
+  assert.ok(!appJs.includes('\u00b7'), 'app.js must not contain U+00B7 middle dots');
 });

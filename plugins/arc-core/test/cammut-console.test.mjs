@@ -242,10 +242,10 @@ test('15. Route guard: actions are POST only from a loopback page; state needs a
   assert.equal((await req({ clean: 'api/arc-core/cammut/nothing' })).ok, false);
 });
 
-test('16. serveConsoleRoute hands cammut routes to extra.cammut and lists the Cammut connector', async () => {
-  assert.ok(CONNECTORS.includes('Cammut'));
+test('16. serveConsoleRoute hands cammut routes to extra.cammut while revoking Cammut from CONNECTORS', async () => {
+  assert.equal(CONNECTORS.includes('Cammut'), false);
   const store = createResearchSessionStore({ live: false, persist: false });
-  assert.equal(store.selectConnector('Cammut').ok, true);
+  assert.equal(store.selectConnector('Cammut').ok, false);
   const seen = [];
   const out = await serveConsoleRoute({ url: 'http://127.0.0.1:8080/api/arc-core/cammut/state', method: 'GET', headers: new Headers({ origin: 'http://127.0.0.1:8080' }) }, {}, store, { cammut: async (r) => { seen.push(r); return { ok: true }; } });
   assert.equal(out.ok, true);

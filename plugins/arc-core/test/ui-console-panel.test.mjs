@@ -17,7 +17,9 @@ const createElement = (type, props, ...children) => ({ type, props: props ?? {},
 
 function loadPanel(React, globals = {}) {
   let loaded;
-  vm.runInNewContext(source, { window: { __ModuleLoader__: { load: (m) => { loaded = m; } } }, ...globals });
+  const win = globals.window || {};
+  win.__ModuleLoader__ = { load: (m) => { loaded = m; } };
+  vm.runInNewContext(source, { ...globals, window: win });
   return loaded.factory((name) => (name === 'react' ? React : {}));
 }
 const still = { createElement, Fragment: 'fragment', useState: (v) => [v, () => {}], useEffect: () => {}, useRef: () => ({ current: null }) };
@@ -55,20 +57,25 @@ const alerts = (tree) => all(tree, (n) => n.props?.role === 'alert').map(text);
 const plain = (x) => JSON.parse(JSON.stringify(x)); // values made inside the panel come from another realm
 const click = (node, e = {}) => node.props.onClick({ currentTarget: null, ...e });
 
+function seedRealLedger(tmp, hash = 'sha256:9a8b7c6d5e4f') {
+  fs.mkdirSync(path.join(tmp, 'hoh'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'hoh', 'ledger.jsonl'), JSON.stringify({ seq: 1, type: 'gate', verdict: 'accepted', candidateHash: hash }) + '\n', 'utf8');
+}
 function withStore(run, opts = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-panel-'));
+  if (opts.seedLedger !== false) seedRealLedger(tmp);
   try { return run(createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, "no-library"), live: false, ...opts })); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 const snap = (over = {}) => withStore((store) => ({ ...store.snapshot(), ...over }));
 
-test('the panel is one kit root with five views; the old top controls are gone', () => {
+test('the panel is one kit root with six views including standalone Releases; the old top controls are gone', () => {
   const tree = mount({ data: snap() }).render();
   assert.equal(tree.props['data-arc-kit'], 'true');
   assert.equal(tree.props['data-arc-panel'], 'console');
   assert.equal(tree.props['data-arc-console'], undefined, 'the old style rules must not reach the new panel');
-  assert.deepEqual(tabs(tree).map(text), ['Research', 'Memory', 'Figures', 'Prose', 'Status']);
-  assert.deepEqual(tabs(tree).map((n) => n.props['aria-selected']), [true, false, false, false, false]);
-  assert.deepEqual(tabs(tree).map((n) => n.props.tabIndex), [0, -1, -1, -1, -1]);
+  assert.deepEqual(tabs(tree).map(text), ['Research', 'Memory', 'Figures', 'Prose', 'Releases', 'Status']);
+  assert.deepEqual(tabs(tree).map((n) => n.props['aria-selected']), [true, false, false, false, false, false]);
+  assert.deepEqual(tabs(tree).map((n) => n.props.tabIndex), [0, -1, -1, -1, -1, -1]);
   const list = all(tree, (n) => n.props?.role === 'tablist')[0];
   assert.equal(list.props['aria-label'], 'Console views');
   assert.equal(typeof list.props.onKeyDown, 'function');
@@ -109,7 +116,7 @@ test('Research: one row for each decision, claim and release of the store, with 
     'CDR3 active-site insertion geometry', 'Flat framework contact patch', 'Unconstrained loop length sampling',
     'PDB 1MEL forms 55 heavy-atom residue pairs within 4.5 A between camel VH and lysozyme.',
     'Combined autoencoder and denoiser Adam training states occupy 6.54 GB (8.2% of an 80 GB N…',
-    'Release candidate 4fcea07',
+    'Release candidate 9a8b7c6d5e4f',
   ]);
   assert.deepEqual(rows.map((r) => text(all(r, (n) => has(n, 'sub'))[0])), ['Decision', 'Decision', 'Decision', 'Claim', 'Claim', 'Release']);
   assert.deepEqual(rows.map(statusOf), ['Pursued', 'Parked', 'Dropped', 'Published', 'Architecture', 'Waits for you']);
@@ -184,6 +191,7 @@ test('Research, a claim: the detail shows the whole text and its source; a claim
 test('Research, the release: the verdict goes to the store and the state follows the saved verdict', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-panel-'));
   try {
+    seedRealLedger(tmp);
     const store = createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, 'no-library'), live: false });
     const sent = [];
     const p = mount({ data: store.snapshot(), item: 'release:candidate', onVerdict: (r) => sent.push(r) });
@@ -294,20 +302,19 @@ test('Figures on a real store: a pin made through the store shows as Pinned', ()
   assert.deepEqual(rowsOf(tree, 'source').map(nameOf), ['Paul Tol colour schemes Pinned']);
 }));
 
-test('Prose on a real store: Check text sends the draft, the marks show with a plain reason, and the replace step is offered', async () => {
+test('Prose on a real store: Check text sends the draft, the marks show with a plain reason, and no synonym paraphraser is offered', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-panel-'));
   try {
     const store = createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, 'no-library'), live: false });
     const calls = [];
     const p = mount({ data: store.snapshot(), view: 'prose',
-      onProseCheck: async (x) => { calls.push(['check', x]); store.updateProseDraft(x); p.set({ data: store.snapshot() }); return true; },
-      onProseRewrite: async (x) => { calls.push(['rewrite', x]); store.rewriteProseDraft(x); p.set({ data: store.snapshot() }); return true; } });
+      onProseCheck: async (x) => { calls.push(['check', x]); store.updateProseDraft(x); p.set({ data: store.snapshot() }); return true; } });
     let tree = p.render();
     const area = all(tree, (n) => n.type === 'textarea')[0];
     assert.equal(area.props['aria-label'], 'Text to check');
     assert.equal(area.props.value, store.snapshot().prose.text);
     assert.equal(statusOf(all(tree, (n) => has(n, 'ak-acts'))[0]), 'Clean');
-    assert.equal(button(tree, 'Replace with plain words'), undefined, 'a clean text offers no replace step');
+    assert.equal(button(tree, 'Replace with plain words'), undefined, 'no regex synonym paraphraser button exists');
     const draft = 'The method is not a shortcut, but a careful protocol.';
     assert.ok(store.updateProseDraft(draft).report.findings.length > 0, 'the test text must hold a mark of the word rules');
     store.updateProseDraft('The bath holds 40 C.');
@@ -324,21 +331,21 @@ test('Prose on a real store: Check text sends the draft, the marks show with a p
     assert.equal(statusOf(all(tree, (n) => has(n, 'ak-acts'))[0]), `To fix: ${marks.length}`);
     assert.equal(all(marks[0], (n) => n.type === 'q').length, 1);
     assert.equal(text(all(marks[0], (n) => has(n, 'sub'))[0]), 'A contrast frame. Say what the thing is.');
-    await click(button(tree, 'Replace with plain words'));
-    assert.deepEqual(calls[1], ['rewrite', draft]);
-    tree = p.render();
-    assert.equal(all(tree, (n) => n.type === 'textarea')[0].props.value, store.snapshot().prose.text);
-    assert.notEqual(store.snapshot().prose.text, draft);
+    assert.equal(button(tree, 'Replace with plain words'), undefined, 'flagged prose offers diagnostics only, never synonym-swapping');
     // the sample only fills the box, as in the approved preview: nothing is sent and the stored text stays
     const stored = store.snapshot().prose.text;
+    store.updateProseDraft('The bath holds 40 C.');
+    p.set({ data: store.snapshot() });
+    tree = p.render();
+    const cleanStored = store.snapshot().prose.text;
     click(button(tree, 'Use a sample'));
-    assert.equal(calls.length, 2, 'the sample was sent as a check');
-    assert.equal(store.snapshot().prose.text, stored);
+    assert.equal(calls.length, 1, 'the sample only fills the box until Check text runs');
+    assert.equal(store.snapshot().prose.text, cleanStored);
     tree = p.render();
     const sample = all(tree, (n) => n.type === 'textarea')[0].props.value;
-    assert.notEqual(sample, stored);
+    assert.notEqual(sample, stored || '');
     await click(button(tree, 'Check text'));
-    assert.deepEqual(calls[2], ['check', sample]);
+    assert.deepEqual(calls[1], ['check', sample]);
     assert.ok(store.snapshot().prose.report.findings.length > 0, 'the sample shows the check at work');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
@@ -404,7 +411,8 @@ test('the app mounts the new panel in the side pane, with every action wired to 
   const pane = source.slice(source.indexOf('function makePane('), source.indexOf('const SETTINGS_SECTIONS'));
   assert.match(pane, /h\(ConsolePanel, \{/);
   assert.ok(!/h\(View, \{/.test(pane), 'the old view is no longer mounted');
-  for (const kind of ['workspace', 'decision', 'verdict', 'molecullage-pin', 'prose', 'prose-rewrite', 'memory-search', 'molecullage-search', 'refresh']) assert.ok(pane.includes(`kind: "${kind}"`), `the pane does not send ${kind}`);
+  for (const kind of ['workspace', 'decision', 'verdict', 'molecullage-pin', 'prose', 'memory-search', 'molecullage-search', 'refresh']) assert.ok(pane.includes(`kind: "${kind}"`), `the pane does not send ${kind}`);
+  assert.ok(!pane.includes('kind: "prose-rewrite"'), 'prose-rewrite action removed');
 });
 
 // ---- after the isolated review of f8a44a8 (S062): one test for each confirmed finding
@@ -477,6 +485,7 @@ test('the evidence level of a claim reads from the dictionary, and an unknown le
 test('the side pane that the app registers runs the new panel on the console route: a decision and a text check reach the store', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-panel-'));
   try {
+    seedRealLedger(tmp);
     const store = createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, 'no-library'), live: false });
     const posts = [];
     const fetch = async (url, init) => { const body = JSON.parse(init.body); posts.push([String(url), body]); const out = await serveConsoleRoute(String(url), body, store); return { ok: true, json: async () => JSON.parse(JSON.stringify(out)) }; };
@@ -545,6 +554,7 @@ function registered(store) {
 const tmpStore = (t0, opts = {}) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-panel-'));
   t0.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  if (opts.seedLedger !== false) seedRealLedger(tmp);
   return createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, 'no-library'), live: false, ...opts });
 };
 const menuOf = (node) => all(node, (n) => n.props?.['aria-haspopup'] === 'menu')[0];
@@ -572,7 +582,7 @@ test('Figures: a source without a licence field says nothing about a licence', (
   assert.ok(!/licen/i.test(chat[0]), `the text states a licence that the row does not hold: ${chat[0]}`);
 });
 
-test('the registered pane: a verdict, a rewrite and a source search reach the store, and a refused memory search keeps its one line', async (t0) => {
+test('the registered pane: a verdict, a prose check and a source search reach the store, and a refused memory search keeps its one line', async (t0) => {
   const store = tmpStore(t0);
   const { p, settle, kinds } = registered(store);
   p.render(); await settle();
@@ -585,8 +595,8 @@ test('the registered pane: a verdict, a rewrite and a source search reach the st
   const draft = 'The method is not a shortcut, but a careful protocol.';
   all(p.render(), (n) => n.type === 'textarea')[0].props.onChange({ target: { value: draft } });
   await click(button(p.render(), 'Check text')); await settle();
-  await click(button(p.render(), 'Replace with plain words')); await settle();
-  assert.notEqual(store.snapshot().prose.text, draft, 'the rewrite reached the store');
+  assert.equal(store.snapshot().prose.text, draft, 'the prose check reached the store');
+  assert.ok(rowsOf(p.render(), 'finding').length >= 1);
   click(tabs(p.render()).find((n) => n.props['data-view'] === 'figures'));
   await settle();
   all(p.render(), (n) => n.type === 'input')[0].props.onChange({ target: { value: 'tol' } });
@@ -601,7 +611,7 @@ test('the registered pane: a verdict, a rewrite and a source search reach the st
   all(p.render(), (n) => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
   await settle();
   assert.deepEqual(alerts(p.render()), ['Live gateway probing is turned off'], 'a refused search shows its line once and keeps it');
-  assert.deepEqual(kinds(), ['verdict', 'workspace', 'prose', 'prose-rewrite', 'workspace', 'molecullage-search', 'workspace', 'memory-search']);
+  assert.deepEqual(kinds(), ['verdict', 'workspace', 'prose', 'workspace', 'molecullage-search', 'workspace', 'memory-search']);
 });
 
 test('the registered pane: the action buttons stay held until the state that follows the action has arrived', async (t0) => {
@@ -738,7 +748,7 @@ test('Figures: a source without an id is pinned and unpinned under the key that 
 
 // ---- the Cammut console inside the panel, and own icons in the Settings list of the app (D-20261124-51)
 
-test('the panel shows the Cammut console as its own view when the app passes it', () => {
+test('the panel shows the Cammut console only when explicitly passed, and defaults to six views with standalone Releases', () => {
   const Cammut = () => createElement('section', { 'data-cammut-stand-in': 'true' }, 'console');
   const sent = [];
   const p = mount({ data: snap(), Cammut, onSelectView: (w) => sent.push(w) });
@@ -748,17 +758,46 @@ test('the panel shows the Cammut console as its own view when the app passes it'
   assert.equal(all(tree, (n) => n.props?.['data-cammut-stand-in']).length, 1);
   assert.deepEqual(tabs(tree).filter((n) => n.props['aria-selected']).map(text), ['Cammut']);
   assert.deepEqual(sent, [], 'the Cammut view has no workspace in the store');
-  assert.deepEqual(tabs(mount({ data: snap() }).render()).map(text), ['Research', 'Memory', 'Figures', 'Prose', 'Status'], 'without the console the panel keeps its five views');
+  assert.deepEqual(tabs(mount({ data: snap() }).render()).map(text), ['Research', 'Memory', 'Figures', 'Prose', 'Releases', 'Status'], 'without Cammut the panel mounts standalone Releases');
 });
 
-test('the registered pane carries the Cammut console of the app as a view, and the console reads its own state', async (t0) => {
-  const store = tmpStore(t0);
-  const { p, settle, posts } = registered(store);
+test('the registered pane revokes Cammut, mounts standalone Releases with 7 SVG slash flags, omits fake 4fcea07 release when ledger is empty, and formats Memory table-cards with Roman dates', async (t0) => {
+  const store = tmpStore(t0, { seedLedger: false });
+  assert.equal(store.snapshot().release.candidateHash, '');
+  const { p, settle } = registered(store);
   p.render(); await settle();
-  click(tabs(p.render()).find((n) => n.props['data-view'] === 'cammut'));
+  assert.equal(tabs(p.render()).some((n) => n.props['data-view'] === 'cammut'), false, 'Cammut tab revoked from registered pane');
+  assert.equal(rowsOf(p.render(), 'research').length, 5, 'no fake 4fcea07 release candidate when ledger is empty');
+  click(tabs(p.render()).find((n) => n.props['data-view'] === 'releases'));
   await settle();
-  assert.equal(all(p.render(), (n) => n.props?.['data-connector-view'] === 'Cammut').length, 1);
-  assert.ok(posts.some(([url]) => url === 'api/arc-core/cammut/state'), 'the console did not ask for its state');
+  const relTree = p.render();
+  const flags = all(relTree, (n) => n.props?.['data-slash-flag']).map((n) => n.props['data-slash-flag']);
+  assert.deepEqual(flags, ['/muse', '/gpt', '/goal', '/plan', '/grill-me', '/boost', '/learn']);
+  assert.ok(all(relTree, (n) => n.props?.['data-slash-flag']).every((n) => all(n, (x) => x.type === 'svg').length === 1), 'every slash flag carries an inline SVG icon');
+
+  assert.equal(mod.formatRomanDate('2026-12-17'), '17.XII.2026');
+  const memBase = snap();
+  const memTree = mount({
+    view: 'memory',
+    data: {
+      ...memBase,
+      memory: {
+        ...memBase.memory,
+        lastQuery: 'harness',
+        results: [
+          {
+            id: 'm-1',
+            text: 'Stage 1 unified across three trees. | When: 2026-12-17 | Where: arc-wt-archer | Involving: operator | Marks Stage 1 completion milestone',
+            tags: ['project:arc-harness', 'date:2026-12-17', 'version:4.7.0-b1bfa7-18', 'world', 'observation', 'source:agy', 'topic:stage1'],
+          },
+        ],
+      },
+    },
+  }).render();
+  assert.equal(all(memTree, (n) => n.props?.['data-memory-table'] === 'true').length, 1);
+  assert.equal(all(memTree, (n) => n.props?.['data-roman-date'] === '17.XII.2026').length, 1);
+  assert.equal(nameOf(rowsOf(memTree, 'note')[0]), 'Stage 1 unified across three trees.');
+  assert.deepEqual(all(rowsOf(memTree, 'note')[0], (n) => has(n, 'ak-chip')).map(text), ['project:arc-harness', 'source:agy', 'topic:stage1']);
 });
 
 // a stand-in for one entry of the Settings list of the app: a button with the icon that the app drew, and its label
@@ -798,4 +837,120 @@ test('Settings icons: the pass starts with the add-on, runs again when the app d
   assert.equal(cells[2].svg.attrs['data-arc-icon'], 'update');
   for (const end of ends) if (typeof end === 'function') end();
   assert.equal(stopped, 1);
+});
+
+test('Browser OAuth sign-in for Google AI Ultra (Pi) and Muse Code renders in right-hand Console Status and Settings Connections Providers', async () => {
+  const started = [], loggedOut = [];
+  const flows = [
+    { key: 'oauth:pi-ai:google-ai-ultra', provider: 'google-ai-ultra', label: 'Google AI Ultra (Pi)', configured: false, writable: true, methods: [{ id: 'oauth', label: 'Sign in' }] },
+    { key: 'oauth:pi-ai:meta', provider: 'meta', label: 'Muse Code', configured: true, writable: true, methods: [{ id: 'oauth', label: 'Sign in' }] },
+    { key: 'oauth:pi-ai:openai', provider: 'openai', label: 'OpenAI', configured: false, writable: true, methods: [{ id: 'oauth', label: 'Sign in' }] },
+  ];
+  const bridge = {
+    list: async () => flows,
+    start: async (key, method) => { started.push([key, method]); return { ok: true, state: { attemptId: 'att-1', status: 'running', notices: [{ kind: 'auth_url', url: 'https://accounts.google.com/o/oauth2/v2/auth', message: 'Authorize in browser' }], pendingPrompt: null } }; },
+    poll: async () => ({ ok: true, state: { attemptId: 'att-1', status: 'running', notices: [], pendingPrompt: null } }),
+    answer: async () => undefined,
+    cancel: async () => {},
+    logout: async (key) => { loggedOut.push(key); return undefined; },
+    finalizeSignIn: async () => {},
+    subscribe: () => () => {},
+  };
+  const oauth = { bridge, flows, reload: async () => {} };
+
+  // 1. Right-hand Arc console -> Status view (compact mode: shows Google AI Ultra (Pi) and Muse Code)
+  const consoleMount = mount({ view: 'status', data: snap(), oauth });
+  let cTree = consoleMount.render();
+  const cRows = rowsOf(cTree, 'oauth-provider');
+  assert.deepEqual(cRows.map(nameOf), ['Google AI Ultra (Pi)', 'Muse Code']);
+  assert.deepEqual(cRows.map(statusOf), ['Ready', 'Signed in']);
+  await button(cRows[0], 'Sign in').props.onClick();
+  assert.deepEqual(started, [['oauth:pi-ai:google-ai-ultra', 'oauth']]);
+  await button(cRows[1], 'Sign out').props.onClick();
+  assert.deepEqual(loggedOut, ['oauth:pi-ai:meta']);
+
+  // 2. Settings -> Connections -> Providers view (full mode: shows Ultra Pi, Muse Code, and OpenAI)
+  const connMount = mount({ data: snap(), oauth }, { pick: (m) => () => m.kit.ConnectionsPage({ data: snap(), oauth, t }) });
+  const pTree = connMount.render();
+  const pRows = rowsOf(pTree, 'oauth-provider');
+  assert.deepEqual(pRows.map(nameOf), ['Google AI Ultra (Pi)', 'Muse Code', 'OpenAI (ChatGPT)']);
+});
+
+test('Browser OAuth renders non-empty key SVG icon, unclipped PKCE+DPoP select options and terms link, and recovers from late bridge registration', async () => {
+  assert.ok(typeof mod.kit.ICONS.key === 'string' && mod.kit.ICONS.key.includes('<path'), 'ICONS.key must hold a 16x16 SVG path');
+
+  const longNotice = 'Sign in with Google AI Ultra to provision Gemini 3.1 Pro, Claude, and Quota scopes without manual token paste.';
+  const selectLabel = 'Browser OAuth (PKCE + DPoP with Arc Desktop OAuth client)';
+  const flows = [
+    { key: 'oauth:pi-ai:google-ai-ultra', provider: 'google-ai-ultra', label: 'Google AI Ultra (Pi)', configured: false, writable: true, methods: [{ id: 'oauth', label: 'Sign in' }] },
+    { key: 'oauth:pi-ai:meta', provider: 'meta', label: 'Muse Code', configured: false, writable: true, methods: [{ id: 'oauth', label: 'Sign in' }] },
+  ];
+  const bridge = {
+    list: async () => flows,
+    start: async () => ({
+      ok: true,
+      state: {
+        attemptId: 'att-ultra',
+        status: 'running',
+        notices: [
+          { kind: 'info', message: longNotice, url: 'https://policies.google.com/terms', linkLabel: 'Unpaid Services terms' },
+        ],
+        pendingPrompt: {
+          id: 'p-1',
+          kind: 'select',
+          message: 'Choose how Arc Harness authenticates your Google AI Ultra subscription across local profiles and models:',
+          options: [
+            { id: 'browser', label: selectLabel },
+            { id: 'cli', label: 'Import existing Official Pi CLI session' },
+          ],
+        },
+      },
+    }),
+    poll: async () => ({ ok: true, state: { attemptId: 'att-ultra', status: 'running', notices: [], pendingPrompt: null } }),
+    answer: async () => undefined,
+    cancel: async () => {},
+    logout: async () => undefined,
+    finalizeSignIn: async () => {},
+    subscribe: () => () => {},
+  };
+
+  // 1. Late bridge registration: mount before __ARC_OAUTH_BRIDGE__ exists, then register & fire arc:oauth-bridge
+  const listeners = {};
+  const winRef = {
+    addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+    removeEventListener: (ev, fn) => { listeners[ev] = (listeners[ev] || []).filter((x) => x !== fn); },
+  };
+  const lateMount = mount({}, {
+    globals: { window: winRef },
+    pick: (m) => function HostProbe() {
+      const hostOauth = m.kit.useHostOAuth();
+      return m.kit.ConsolePanel({ view: 'status', data: snap(), oauth: hostOauth, t });
+    },
+  });
+  let tree = lateMount.render();
+  assert.equal(rowsOf(tree, 'oauth-provider').length, 0, 'before bridge registration no OAuth group renders');
+
+  // Attach bridge dynamically and fire arc:oauth-bridge
+  winRef.__ARC_OAUTH_BRIDGE__ = bridge;
+  for (const fn of listeners['arc:oauth-bridge'] || []) fn();
+  await tick();
+  tree = lateMount.render();
+  await tick();
+  tree = lateMount.render();
+
+  const rows = rowsOf(tree, 'oauth-provider');
+  assert.deepEqual(rows.map(nameOf), ['Google AI Ultra (Pi)', 'Muse Code']);
+  for (const r of rows) {
+    const keySvg = all(r, (n) => n.type === 'svg' && n.props?.['data-ic'] === 'key')[0];
+    assert.ok(keySvg && keySvg.props?.dangerouslySetInnerHTML?.__html?.includes('<path'), 'each OAuth row must render a non-empty key SVG');
+  }
+
+  // 2. Click Sign in on Google AI Ultra (Pi) and verify unclipped prompt options + infoLinkNotice
+  await button(rows[0], 'Sign in').props.onClick();
+  tree = lateMount.render();
+  assert.ok(button(tree, selectLabel), '57-char PKCE+DPoP option label must render unclipped');
+  const termsLink = all(tree, (n) => n.type === 'a' && n.props?.href === 'https://policies.google.com/terms')[0];
+  assert.ok(termsLink, 'infoLinkNotice anchor must render');
+  assert.equal(text(termsLink), 'Unpaid Services terms');
+  assert.ok(text(tree).includes('without manual token paste.'), 'full notice text must render without ellipsis truncation');
 });

@@ -55,6 +55,106 @@ export function migrateHome(home = process.env.ARC_HOME?.trim() || path.join(os.
   for (const l of st.skippedLinks) console.log('  not copied (a link):', l);
 }
 
+// Refresh any first-party plugins inside ~/.arc/local-plugins and ~/.arc/profiles/*/node_modules so profile copies never shadow a newer app.asar.
+export function syncInstalledProfilePlugins(home = process.env.ARC_HOME?.trim() || path.join(os.homedir(), '.arc')) {
+  const profilesDir = path.join(home, 'profiles');
+  const localPluginsDir = path.join(home, 'local-plugins');
+  const pluginsDir = path.join(root, 'plugins');
+  if (!fs.existsSync(pluginsDir)) return 0;
+  const repoPlugins = fs.readdirSync(pluginsDir).filter((d) => fs.existsSync(path.join(pluginsDir, d, 'package.json')));
+  let refreshed = 0;
+  const syncTarget = (src, dst, createMissing = false) => {
+    if (!createMissing && !fs.existsSync(dst)) return;
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    const tmp = `${dst}.arc-new`;
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.cpSync(src, tmp, {
+      recursive: true,
+      filter: (s) => !/[\\/](?:test|_scratch|node_modules|__pycache__)(?:[\\/]|$)/.test(s.slice(src.length)),
+    });
+    fs.rmSync(dst, { recursive: true, force: true });
+    fs.renameSync(tmp, dst);
+    refreshed += 1;
+  };
+  for (const plug of repoPlugins) {
+    syncTarget(path.join(pluginsDir, plug), path.join(localPluginsDir, plug), true);
+  }
+  if (fs.existsSync(profilesDir)) {
+    for (const prof of fs.readdirSync(profilesDir)) {
+      const nm = path.join(profilesDir, prof, 'node_modules');
+      if (!fs.existsSync(nm)) continue;
+      for (const plug of repoPlugins) {
+        const src = path.join(pluginsDir, plug);
+        for (const dst of [path.join(nm, plug), path.join(nm, '@arc-harness', plug)]) {
+          syncTarget(src, dst, false);
+        }
+      }
+    }
+  }
+  return refreshed;
+}
+
+// Install compiled pure-Rust workspace binaries into <appDir>/bin, ~/.arc/bin, and %LOCALAPPDATA%/Programs/ArcGateway/arc-gateway.exe.
+export function installNativeBinaries({
+  home = process.env.ARC_HOME?.trim() || path.join(os.homedir(), '.arc'),
+  appDir = path.dirname(res),
+  gatewayDir = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'ArcGateway'),
+} = {}) {
+  const rustDir = path.join(root, 'build', 'rust');
+  if (!fs.existsSync(rustDir)) return 0;
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const stems = [
+    'arc',
+    'arc-validators',
+    'arc-runtime',
+    'arc-ui',
+    'arc-gateway-rs',
+    'arc-kit-mcp',
+    'archer',
+    'donut-browser-daemon',
+    'donutbrowser',
+  ];
+  const appBin = path.join(appDir, 'bin');
+  const homeBin = path.join(home, 'bin');
+  fs.mkdirSync(appBin, { recursive: true });
+  fs.mkdirSync(homeBin, { recursive: true });
+  let installed = 0;
+  const placeExe = (src, dst) => {
+    const tmp = `${dst}.arc-new`;
+    fs.copyFileSync(src, tmp);
+    try {
+      fs.renameSync(tmp, dst);
+    } catch (e) {
+      if (['EPERM', 'EBUSY', 'EACCES'].includes(e.code) && fs.existsSync(dst)) {
+        const stale = `${dst}.stale-${Date.now()}`;
+        try { fs.renameSync(dst, stale); } catch { /* locked without rename */ }
+        fs.renameSync(tmp, dst);
+      } else {
+        fs.rmSync(tmp, { force: true });
+        throw e;
+      }
+    }
+    installed += 1;
+  };
+  for (const stem of stems) {
+    const file = `${stem}${ext}`;
+    const src = path.join(rustDir, file);
+    if (!fs.existsSync(src)) continue;
+    placeExe(src, path.join(appBin, file));
+    placeExe(src, path.join(homeBin, file));
+    if (stem === 'arc-gateway-rs' && process.platform === 'win32') {
+      fs.mkdirSync(gatewayDir, { recursive: true });
+      placeExe(src, path.join(gatewayDir, `arc-gateway${ext}`));
+      for (const f of fs.readdirSync(gatewayDir)) {
+        if (/\.exe\.(?:arc-backup|stale-)/.test(f)) {
+          try { fs.rmSync(path.join(gatewayDir, f), { force: true }); } catch { /* still open */ }
+        }
+      }
+    }
+  }
+  return installed;
+}
+
 // The folder beside the archive: the original (with its dsh folder) moves into pristine/ (same drive, so a rename),
 // and the Arc copy from the build (hard links and rewritten texts) takes its place.
 function installUnpacked() {
@@ -134,14 +234,16 @@ if (cmd === 'status') {
   if (fs.existsSync(prev)) known.add(fs.readFileSync(prev, 'utf8').trim());
   if (!known.has(now)) throw new Error('the live app.asar is neither the original nor a known Arc build; stop and look');
   migrateHome(); // first: a failed copy must not leave a new app without its data
+  const syncedPlugins = syncInstalledProfilePlugins();
   swap(built, live('app.asar'));
   swap(path.join(root, 'brand', 'dist', 'icon.png'), live('icon.png'));
   swap(path.join(root, 'brand', 'dist', 'tray.ico'), live('tray.ico'));
   if (fs.existsSync(live('app-update.yml'))) fs.unlinkSync(live('app-update.yml')); // no update feed: the app checks that this file exists
   installUnpacked();
   const rt = installRuntime();
+  const nativeBins = installNativeBinaries();
   fs.writeFileSync(prev, sha(live('app.asar')));
-  console.log('installed Arc Harness build', sha(live('app.asar')).slice(0, 16), `(side folder with Arc names; ${rt} runtime files with Arc names)`);
+  console.log('installed Arc Harness build', sha(live('app.asar')).slice(0, 16), `(side folder with Arc names; ${rt} runtime files with Arc names; ${syncedPlugins} plugin copies synced; ${nativeBins} pure-Rust binaries installed)`);
 } else if (cmd === 'rollback') {
   for (const n of Object.keys(pristineSums)) { swap(pristine(n), live(n)); }
   const u = rollbackUnpacked(), rt = rollbackRuntime();

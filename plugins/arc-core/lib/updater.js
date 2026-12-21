@@ -19,8 +19,19 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 
-export const UPDATE_PLUGINS = Object.freeze(['arc-arxloit', 'arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-redroom', 'arc-theme', 'arc-web-crawler']);
-const BINARIES = Object.freeze({ 'arc-gateway.exe': 'gateway', 'arc-validators.exe': 'validators' });
+export const UPDATE_PLUGINS = Object.freeze(['arc-a2api', 'arc-arxloit', 'arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-redroom', 'arc-theme', 'arc-web-crawler']);
+const BINARIES = Object.freeze({
+  'arc-gateway.exe': 'gateway',
+  'arc-gateway-rs.exe': 'gateway',
+  'arc-validators.exe': 'validators',
+  'arc.exe': 'cli',
+  'arc-runtime.exe': 'rust-version',
+  'arc-ui.exe': 'rust-version',
+  'arc-kit-mcp.exe': 'rust-version',
+  'archer.exe': 'rust-version',
+  'donut-browser-daemon.exe': 'rust-version',
+  'donutbrowser.exe': 'rust-version',
+});
 const MODES = Object.freeze(['off', 'notify', 'auto']);
 const HOSTS = new Set(['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com']);
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -473,9 +484,10 @@ export function createUpdater(opts = {}) {
   function smoke(file, name, version) {
     const kind = BINARIES[name];
     let r;
-    try { r = run(file, kind === 'gateway' ? ['version'] : ['sha256', 'abc']); } catch (e) { throw fail('ERR_UPDATE_HEALTH', `${name} could not start: ${clean(e.message, 100)}`); }
+    try { r = run(file, kind === 'validators' ? ['sha256', 'abc'] : ['version']); } catch (e) { throw fail('ERR_UPDATE_HEALTH', `${name} could not start: ${clean(e.message, 100)}`); }
     if (!r || r.status !== 0) throw fail('ERR_UPDATE_HEALTH', `${name} did not run (${r && r.status !== null ? `exit ${r.status}` : 'no answer in time'})`);
-    if (kind === 'gateway' && !new RegExp(`(^|\\s)${version.replace(/\./g, '\\.')}(\\s|$)`).test(String(r.stdout))) throw fail('ERR_UPDATE_HEALTH', `${name} reports another version than ${version}`);
+    if ((kind === 'gateway' || kind === 'rust-version') && !new RegExp(`(^|\\s)${version.replace(/\./g, '\\.')}(\\s|$)`).test(String(r.stdout))) throw fail('ERR_UPDATE_HEALTH', `${name} reports another version than ${version}`);
+    if (kind === 'cli') { let j; try { j = JSON.parse(r.stdout); } catch { j = null; } if (!j || j.version !== version) throw fail('ERR_UPDATE_HEALTH', `${name} reports another version than ${version}`); }
     if (kind === 'validators') { let j; try { j = JSON.parse(r.stdout); } catch { j = null; } if (!j || j.sha256 !== sha256('abc')) throw fail('ERR_UPDATE_HEALTH', `${name} gave a wrong answer`); }
   }
 

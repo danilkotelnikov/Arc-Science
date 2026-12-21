@@ -8,3 +8,8 @@
 - insert:
     - id: arc-web-crawler
       name: arc-web-crawler
+      config:
+        autoIndex: true
+        captchaProvider: !!js process.env.ARC_CAPTCHA_PROVIDER
+        captchaApiKey: !!js process.env.ARC_CAPTCHA_API_KEY
+        proxy: !!js process.env.ARC_WEB_PROXY

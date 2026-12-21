@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SKIP_DIRS = new Set(['.git', 'node_modules', '_work', 'pristine', 'build', 'target', 'arc-donut']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', '_work', '_scratch', 'pristine', 'build', 'target']);
 const BINARY = /\.(png|jpe?g|gif|webp|ico|asar|zip|xz|gz|tgz|7z|woff2?|ttf|otf|pdf|mp4|webm)$/i;
 const ALLOW_MARK = 'privacy-scan: allow';
 
@@ -85,7 +85,7 @@ export function scanText(text, deny, { binary = false } = {}) {
 
 function* walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(e.name)) continue;
+    if (SKIP_DIRS.has(e.name) || e.isSymbolicLink()) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) yield* walk(p); else if (e.isFile()) yield p;
   }

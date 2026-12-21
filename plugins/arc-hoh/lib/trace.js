@@ -42,6 +42,7 @@ function summary(row) {
   }
   if (row.type === 'freeze') return clip(`${row.files} file(s), candidate ${String(row.candidate).slice(0, 19)}`, 160);
   if (row.type === 'propose') return clip(row.hypothesis, 160);
+  if (row.type === 'research') return clip(`${row.domain} ${row.state}${row.decision ? `: ${row.decision}${row.name ? ' ' + row.name : ''}` : ''}, ${row.probes} probe(s)`, 160);
   if (row.type === 'decide') {
     const parts = [row.id, row.action, row.outcome, row.effectiveTaint].filter(Boolean);
     if (row.gateSeq !== null && row.gateSeq !== undefined) parts.push(`gate #${row.gateSeq}`);
@@ -138,6 +139,20 @@ export async function handleTraceAction(input = {}, opts = {}) {
   return { ok: true, seq, hash, ...(isDup ? { duplicate: true } : {}), entry, retained };
 }
 
+function isAllowedActionOrigin(req) {
+  const rawOrigin = req?.headers?.get?.('origin');
+  if (!rawOrigin) return true;
+  if (rawOrigin === 'null') return false;
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol === 'app:' || parsed.protocol === 'file:') return true;
+    const host = parsed.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 /** Register `/api/arc-hoh/action` and `/api/arc-hoh/trace` on Cordis `connection.fetch`. */
 export function registerTraceRoutes(ctx, state = { brief: '' }, opts = {}) {
   if (!ctx || typeof ctx.inject !== 'function') return;
@@ -147,6 +162,7 @@ export function registerTraceRoutes(ctx, state = { brief: '' }, opts = {}) {
     if (typeof register === 'function') c.effect(() => register.call(c.get('connection').fetch, { path, methods: ['POST'], requestBody: 'buffered', fetch: handler }), label);
   });
   mount('/api/arc-hoh/action', 'arc-hoh: action route', async (req) => {
+    if (!isAllowedActionOrigin(req)) return jsonRes({ ok: false, error: 'Cross-origin trace action blocked' }, 403);
     try {
       const res = await handleTraceAction(await readJsonBody(req), opts);
       return jsonRes(res, res.ok ? 200 : (res.status || 400));

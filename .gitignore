@@ -1,5 +1,7 @@
 # large or generated files stay out of the history
 /pristine/app.asar
+/pristine/app.asar.unpacked/
+/pristine/*.exe
 /pristine/*.png
 /pristine/*.ico
 /build/
@@ -26,5 +28,9 @@ __pycache__/
 target/
 
 
-# arc-gateway build output
-native/arc-gateway/*.exe
+# crawler native build outputs
+/plugins/arc-web-crawler/bin/
+/plugins/arc-web-crawler/_build/
+pip-build-tracker-*/
+pip-ephem-wheel-cache-*/
+pip-install-*/

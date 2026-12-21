@@ -273,6 +273,17 @@ test('Slice D1: 13-state task graph checkpoints and resumes with intact ledger h
   assert.equal(resumed.verifyLedger().ok, true);
   resumed.transition('t1', 'Done', 'verified');
   assert.equal(resumed.getTask('t1').state, 'Done');
+
+  // Terminal states and self-transitions must fail closed, and corrupted initial ledgers must throw on load
+  assert.throws(() => resumed.transition('t1', 'Running', 'illegal reopen from Done'), /Invalid task transition/);
+  const gCancel = createTaskGraph();
+  gCancel.addTask({ id: 't2', title: 'Cancelled branch', state: 'Planned' });
+  assert.throws(() => gCancel.transition('t2', 'Planned', 'no-op self transition'), /Invalid task transition/);
+  gCancel.transition('t2', 'Cancelled', 'dropped');
+  assert.throws(() => gCancel.transition('t2', 'Running', 'illegal reopen from Cancelled'), /Invalid task transition/);
+  const tamperedSnap = gCancel.snapshot();
+  tamperedSnap.ledger[0].hash = 'f'.repeat(64);
+  assert.throws(() => createTaskGraph(tamperedSnap), /Corrupted initial task ledger/);
 });
 
 test('Slice D2: System One intuition router enforces R009 and computes Brier calibration', () => {

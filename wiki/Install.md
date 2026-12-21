@@ -55,7 +55,7 @@ An installed Arc Harness can fetch newer plugins and native programs from [GitHu
 
 What an update replaces:
 
-- the seven kit plugins in `~/.arc/local-plugins`, and the copy of each in the profile folders (`~/.arc/profiles/<name>/node_modules`), because the app loads that copy;
+- the ten kit plugins in `~/.arc/local-plugins`, and the copy of each in the profile folders (`~/.arc/profiles/<name>/node_modules`), because the app loads that copy;
 - `arc-gateway.exe` where it is installed, and `arc-validators.exe` where a copy already exists.
 
 What it never touches: your data in `~/.arc` (conversations, keys, settings), the app archive (`app.asar`), and plugins that are not in the kit.

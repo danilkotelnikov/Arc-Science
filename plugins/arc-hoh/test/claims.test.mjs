@@ -306,5 +306,23 @@ test('Slice C1: recordToolpackEvidence requires source and date and updates only
   assert.equal(evalL3.ok, true);
   assert.equal(evalL3.rungReached, 'L3');
   assert.deepEqual(evalL3.untracedNumbers, []);
+
+  // Multi-hop transitive retraction (dataset -> experiment -> evidence -> claim) and retracted claim itself must fail L1
+  const gMulti = buildGraph([
+    claim('c-deep', { text: 'Deep pipeline result', numbers: ['42'] }),
+    source('raw-dataset'),
+    node('exp-step', 'experiment'),
+    evidence('ev-arxiv', { level: 'published', doi: 'arXiv:2612.27189', numbers: ['42'] }),
+    evidence('ev-pmid', { level: 'published', doi: 'PMID:39481234', numbers: ['42'] }),
+    link('exp-step', 'depends_on', 'raw-dataset'),
+    link('ev-arxiv', 'depends_on', 'exp-step'),
+    link('ev-arxiv', 'supports', 'c-deep', 8),
+  ]);
+  assert.equal(gMulti.refused.length, 0, 'arXiv and PMID identifiers must be accepted on published evidence');
+  assert.equal(evaluateEvidenceEngine(gMulti, 'c-deep').passedL1, true);
+  applyEvent(gMulti, { type: 'retract', id: 'raw-dataset', reason: 'contaminated calibration split' });
+  const afterDeepRetract = evaluateEvidenceEngine(gMulti, 'c-deep');
+  assert.equal(afterDeepRetract.passedL1, false);
+  assert.ok(afterDeepRetract.retractedSources.includes('raw-dataset'));
 });
 

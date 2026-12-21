@@ -1,6 +1,6 @@
 [package]
 name = "arc-gateway-rs"
-version = "0.8.0-alpha.1"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 
@@ -9,6 +9,7 @@ name = "arc-gateway-rs"
 path = "src/main.rs"
 
 [dependencies]
+arc-validators = { path = "../arc-validators", features = ["csprng"] }
 serde_json = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "0.26"

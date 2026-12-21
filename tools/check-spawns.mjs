@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SCAN_DIRS = ['lib', 'plugins', 'scripts', 'tools', 'brandtext', 'theme'];
+const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCAN_DIRS = ['lib', 'plugins', 'scripts', 'tools', 'brandtext', 'theme', 'wizard', 'native/archer/scripts'];
 const R012_EXEMPT = new Set(['tools/build.mjs', 'tools/install.mjs']);
 const SPAWN_APIS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']);
 const CALL_RE = /(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:\?\.\s*)?\(/g;
@@ -189,7 +190,7 @@ function hasEffectiveWindowsHide(fnName, codeOnly, codeWithStrings, openIdx) {
 }
 
 /** Check all JS child_process spawn sites (with explicit R012 exemptions) and Go CREATE_NO_WINDOW (G6.4/G6.6). */
-export function auditWindowlessSpawns(rootDir) {
+export function auditWindowlessSpawns(rootDir = DEFAULT_ROOT) {
   const files = [];
   for (const d of SCAN_DIRS) walkJsFiles(rootDir, d, files);
 
@@ -228,12 +229,15 @@ export function auditWindowlessSpawns(rootDir) {
     }
   }
 
-  const hideGoPath = path.join(rootDir, 'native', 'arc-gateway', 'hide_windows.go');
-  const goCode = fs.existsSync(hideGoPath) ? stripCommentsAndStrings(fs.readFileSync(hideGoPath, 'utf8')) : '';
-  const goHasHide = /SysProcAttr\s*\{[\s\S]*\bCreationFlags\s*:\s*(?:0x0*8000000\b|[\w.]*CREATE_NO_WINDOW\b)/.test(goCode);
-  if (!goHasHide) return { ok: false, state: 'fail_missing_create_no_window', checkedCalls, exempt, violations, goHasHide };
-  if (violations.length > 0) return { ok: false, state: 'fail_unhidden_spawn', checkedCalls, exempt, violations, goHasHide };
-  return { ok: true, state: 'pass', checkedCalls, exempt, violations: [], goHasHide };
+  const gwMainRsPath = path.join(rootDir, 'native', 'arc-gateway-rs', 'src', 'main.rs');
+  const rtSandboxRsPath = path.join(rootDir, 'native', 'arc-runtime', 'src', 'sandbox.rs');
+  const gwCode = fs.existsSync(gwMainRsPath) ? fs.readFileSync(gwMainRsPath, 'utf8') : '';
+  const rtCode = fs.existsSync(rtSandboxRsPath) ? fs.readFileSync(rtSandboxRsPath, 'utf8') : '';
+  const rustHasHide = /creation_flags\s*\(\s*(?:0x0*800_?0000\b|CREATE_NO_WINDOW\b)\s*\)/.test(gwCode)
+    && (!fs.existsSync(rtSandboxRsPath) || /\bCREATE_NO_WINDOW\b/.test(rtCode));
+  if (!rustHasHide) return { ok: false, state: 'fail_missing_create_no_window', checkedCalls, exempt, violations, rustHasHide };
+  if (violations.length > 0) return { ok: false, state: 'fail_unhidden_spawn', checkedCalls, exempt, violations, rustHasHide };
+  return { ok: true, state: 'pass', checkedCalls, exempt, violations: [], rustHasHide };
 }
 
 function runSelfTest() {
@@ -242,7 +246,7 @@ function runSelfTest() {
     fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
     fs.mkdirSync(path.join(tmp, 'brandtext'), { recursive: true });
     fs.mkdirSync(path.join(tmp, 'theme'), { recursive: true });
-    fs.mkdirSync(path.join(tmp, 'native', 'arc-gateway'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'native', 'arc-gateway-rs', 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'scripts', 'good.mjs'),
       "import { /* c */ spawnSync as exec } from 'node:child_process';\nexec(`node ${1, 2}`, ['-v'], { ...{}, encoding: 'utf8', 'windowsHide': true });\n");
     fs.writeFileSync(path.join(tmp, 'scripts', 'good-ns.mjs'),
@@ -251,8 +255,8 @@ function runSelfTest() {
       "import { spawnSync } from 'node:child_process';\nconst tar = (...a) => spawnSync('tar', a, { cwd: '.', encoding: 'utf8', windowsHide: true });\n");
     fs.writeFileSync(path.join(tmp, 'theme', 'good.mjs'),
       "import { spawnSync } from 'node:child_process';\nspawnSync('tar', ['-cJf', 'a.tar.xz', 'arc-theme'], { encoding: 'utf8', windowsHide: true });\n");
-    fs.writeFileSync(path.join(tmp, 'native', 'arc-gateway', 'hide_windows.go'),
-      'package main\nfunc hide(c *Cmd) { c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} }\n');
+    fs.writeFileSync(path.join(tmp, 'native', 'arc-gateway-rs', 'src', 'main.rs'),
+      'fn spawn_hidden() { const CREATE_NO_WINDOW: u32 = 0x0800_0000; cmd.creation_flags(CREATE_NO_WINDOW); }\n');
     const passRes = auditWindowlessSpawns(tmp);
     assert.equal(passRes.state, 'pass');
     assert.equal(passRes.checkedCalls, 4);
@@ -273,8 +277,8 @@ function runSelfTest() {
     checkBad('bad-tar.mjs', "import { spawnSync } from 'node:child_process';\nconst tar = (...a) => spawnSync('tar', a, { cwd: '.', encoding: 'utf8' });\n", 1, 'brandtext');
     checkBad('bad-archive.mjs', "import { spawnSync } from 'node:child_process';\nspawnSync('tar', ['-cJf', 'a.tar.xz', 'arc-theme'], { encoding: 'utf8' });\n", 1, 'theme');
 
-    fs.writeFileSync(path.join(tmp, 'native', 'arc-gateway', 'hide_windows.go'),
-      'package main\n// c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: CREATE_NO_WINDOW}\n');
+    fs.writeFileSync(path.join(tmp, 'native', 'arc-gateway-rs', 'src', 'main.rs'),
+      'fn spawn_unhidden() { /* missing creation_flags */ }\n');
     assert.equal(auditWindowlessSpawns(tmp).state, 'fail_missing_create_no_window');
     console.log('check-spawns self-test: PASS');
   } finally {
@@ -288,7 +292,9 @@ if (isMain) {
     runSelfTest();
   } else {
     const idx = process.argv.indexOf('--root');
-    const rootDir = idx > 0 ? path.resolve(process.argv[idx + 1]) : process.cwd();
+    const positional = process.argv.slice(2).find((arg, i, arr) => !arg.startsWith('-') && arr[i - 1] !== '--root');
+    const explicitRoot = idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : positional;
+    const rootDir = explicitRoot ? path.resolve(explicitRoot) : DEFAULT_ROOT;
     const res = auditWindowlessSpawns(rootDir);
     console.log(JSON.stringify(res, null, 2));
     process.exit(res.ok ? 0 : 1);

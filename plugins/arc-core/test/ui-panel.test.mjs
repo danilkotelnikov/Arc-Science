@@ -142,7 +142,7 @@ test('1. Built-in session read routes (head, timeline, tree, decisions) mount vi
   const headJson = await headRes.json();
   assert.equal(headJson.ok, true);
   assert.deepEqual(headJson.workspaces, ['Research', 'Memory', 'Molecullage', 'Prose']);
-  assert.deepEqual(headJson.connectors, ['Servers', 'Keys', 'Apps', 'Audit', 'Cammut', 'Updates']);
+  assert.deepEqual(headJson.connectors, ['Servers', 'Keys', 'Apps', 'Audit', 'Updates']);
   assert.deepEqual(headJson.seats, ['Planner', 'Reviewer', 'Falsifier', 'Vision', 'Prose']);
   assert.equal(headJson.ladderRungs.find((r) => r.id === 'L5').active, false);
   assert.equal(headJson.ladderRungs.find((r) => r.id === 'L6').active, false);
@@ -320,7 +320,7 @@ test('4. Workspaces, Connectors, local Prose rewrite, and Settings render with S
           failed: false,
           skin: skinId,
           pendingConsent: { appId: 'apps-connector', scopes: ['read'] },
-          onProseRewrite: () => store.rewriteProseDraft(),
+          onProseChange: (txt) => store.updateProseDraft(txt),
           t,
         },
         children: [],
@@ -330,8 +330,8 @@ test('4. Workspaces, Connectors, local Prose rewrite, and Settings render with S
       if (ws === 'Prose') {
         assert.ok(allWords(tree).includes('Formulaic phrasing detected'));
         const rewriteBtn = allNodes(tree).find((n) => n.props?.['data-prose-rewrite'] === 'true');
-        assert.ok(rewriteBtn, 'local prose rewrite button rendered');
-        rewriteBtn.props.onClick();
+        assert.equal(rewriteBtn, undefined, 'local synonym paraphraser button removed');
+        store.updateProseDraft('The wax bath holds 40 to 41 C for a 42 minute simulated window.');
         const cleanedTree = renderTree({
           type: mod.View,
           props: { data: store.snapshot(), failed: false, skin: skinId, t },
@@ -564,7 +564,7 @@ test('9. Console navigation has at most six top-level controls, tab roles, a sec
   const second = nodes.find((n) => n.props?.['data-console-tabs'] === 'connectors');
   assert.equal(second.props.role, 'tablist');
   const subTabs = allNodes(second).filter((n) => n.props?.role === 'tab');
-  assert.deepEqual(subTabs.map((n) => n.props['data-connector']), ['Servers', 'Keys', 'Apps', 'Audit', 'Cammut', 'Updates']);
+  assert.deepEqual(subTabs.map((n) => n.props['data-connector']), ['Servers', 'Keys', 'Apps', 'Audit', 'Updates']);
   assert.deepEqual(allNodes(nodes.find((n) => n.props?.['data-console-tabs'] === 'primary')).filter((n) => n.props?.['aria-selected'] === true).map((n) => n.props['data-top-control']), ['Connectors']);
   assert.equal(topOf(nodes).length, 6);
   // Refresh sits in the title row of the view it refreshes
@@ -689,7 +689,7 @@ test('11. Settings dialog gets Memory, Connectors, Access, Add-ons and Updates s
     return sections;
   };
   const sections = registerAll();
-  assert.deepEqual(sections.map((s) => s.id), ['memory', 'connectors', 'access', 'add-ons', 'updates']);
+  assert.deepEqual(sections.map((s) => s.id), ['memory', 'connectors', 'access', 'add-ons', 'releases', 'updates']);
   for (const s of sections) {
     assert.ok(s.order > 10 && s.order < 20, `${s.id} sits between Models (10) and Advanced (20)`);
     assert.match(s.label(), /^[A-Z][a-z-]+$/, `${s.id} label is one plain word`);
@@ -698,7 +698,7 @@ test('11. Settings dialog gets Memory, Connectors, Access, Add-ons and Updates s
   assert.deepEqual(sections.map((s) => s.order), [...sections.map((s) => s.order)].sort((a, b) => a - b));
   const savedConnectors = [...mod.CONNECTORS];
   mod.CONNECTORS.length = 4;
-  assert.deepEqual(registerAll().map((s) => s.id), ['memory', 'connectors', 'access', 'add-ons']);
+  assert.deepEqual(registerAll().map((s) => s.id), ['memory', 'connectors', 'access', 'add-ons', 'releases']);
   mod.CONNECTORS.length = 0;
   mod.CONNECTORS.push(...savedConnectors);
 

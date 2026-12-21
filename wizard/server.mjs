@@ -19,7 +19,7 @@ const SvgRenderer = require('./vendor/qrcode/lib/renderer/svg-tag.js');
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const DEFAULT_PORT = 7430;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_LOG_CHARS = 200_000;

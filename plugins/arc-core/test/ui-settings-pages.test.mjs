@@ -311,7 +311,7 @@ test('Settings draws the new page for its Memory entry: it reads the console sta
   assert.ok(r.posts.some(([url]) => url === 'api/arc-core/cammut/state'), 'the page reads the servers through the Cammut route');
   assert.ok(gw.calls.every(([method]) => method === 'GET'), 'reading the page changes nothing on the gateway');
   assert.deepEqual(nodes(tree).map((n) => n.props['data-node']), ['arc', 'gateway', 'store', 'server:0', 'server:1']);
-  assert.deepEqual(tabs(tree).map(text), ['Map', 'Cammut', 'Rules']);
+  assert.deepEqual(tabs(tree).map(text), ['Map', 'Rules']);
   // Check again sends the refresh of the console and reads the servers once more
   const seen = r.posts.length;
   click(button(tree, 'Check again'));
@@ -586,16 +586,17 @@ test('a server that the gateway has not tried yet says so, on the map and in the
   assert.deepEqual(rows.map((r) => all(r, (n) => has(n, 'ak-dot'))[0].props.className), ['ak-dot', 'ak-dot']);
 });
 
-test('Settings, Memory: the Cammut view mounts the real Cammut console, with its four parts', async (t0) => {
-  const r = section('memory', tmpStore(t0), gateway());
+test('Settings, Releases: standalone Releases page promotes 0.8.0 capabilities out of Add-ons and mounts 7 SVG slash flags', async (t0) => {
+  const r = section('releases', tmpStore(t0), gateway());
   r.p.render(); await r.settle();
-  click(tabs(r.p.render()).find((n) => text(n) === 'Cammut'));
-  r.p.render(); await r.settle();
+  assert.equal(r.label(), 'Releases');
+  assert.equal(mod.SETTINGS_ICON.releases, 'flag');
   const tree = r.p.render();
-  const consoles = all(tree, (n) => n.props?.['data-connector-view'] === 'Cammut');
-  assert.equal(consoles.length, 1);
-  assert.deepEqual(all(consoles[0], (n) => n.props?.['data-cammut-tab']).map((n) => n.props['data-cammut-tab']), ['servers', 'tools', 'observer', 'parts']);
-  assert.equal(all(consoles[0], (n) => n.props?.['data-cammut-server']).length, 2, 'the console lists the servers of the stand-in gateway');
+  assert.equal(tree.props['data-arc-settings'], 'releases');
+  assert.equal(tree.props['data-arc-kit'], 'true');
+  assert.equal(rowsOf(tree, 'capability').length, 7);
+  assert.deepEqual(all(tree, (n) => n.props?.['data-slash-flag']).map((n) => n.props['data-slash-flag']), ['/muse', '/gpt', '/goal', '/plan', '/grill-me', '/boost', '/learn']);
+  assert.ok(!r.posts.some(([url]) => url.includes('cammut')), 'the Releases page reads no Cammut server list');
 });
 
 const controls = (tree) => all(tree, (n) => ['input', 'select', 'textarea'].includes(n.type) || ['switch', 'checkbox', 'menuitem', 'option'].includes(n.props?.role) || n.props?.['aria-haspopup']);

@@ -164,3 +164,23 @@ test('the screen cannot post a file as a comment: it returns its comment, and th
   assert.match(post, /run: gh pr comment "\$PR" -R "\$REPO" --body "\$BODY"\n/, 'the text travels in a variable, never inside the command');
   assert.equal((post.match(/\$\{\{/g) || []).length, (post.match(/^ +(if|GH_TOKEN|PR|REPO|BODY): .*\$\{\{/gm) || []).length, 'no expression is pasted into the script line');
 });
+
+test('ci.yml and release.yml pin every action to a 40-char commit, lock permissions, and omit retired macos-14', () => {
+  const ci = read('ci.yml');
+  const release = read('release.yml');
+  for (const [label, text] of [['ci.yml', ci], ['release.yml', release]]) {
+    assert.match(text, /^permissions: \{\}$/m, `${label} must reset default GITHUB_TOKEN permissions`);
+    assert.doesNotMatch(text, /\bmacos-14\b/, `${label} must not reference retired macos-14`);
+    assert.match(text, /\bmacos-15\b/, `${label} must build aarch64-apple-darwin on macos-15`);
+    assert.doesNotMatch(text, /sk-ant-|ghp_|gho_/);
+    const uses = [...text.matchAll(/uses: (\S+)/g)].map((m) => m[1]);
+    assert.ok(uses.length >= 2, `${label} must declare pinned actions`);
+    for (const u of uses) assert.match(u, /@[0-9a-f]{40}$/, `${label}: ${u}`);
+    for (const job of jobs(text.slice(text.indexOf('jobs:')))) {
+      assert.match(job, /timeout-minutes: \d+/, `${label} job missing timeout-minutes`);
+      assert.match(job, /permissions:\n/, `${label} job missing explicit permissions`);
+    }
+  }
+  assert.match(ci, /npm run doctor/);
+  assert.match(release, /node tools\/release-bundle\.mjs/);
+});

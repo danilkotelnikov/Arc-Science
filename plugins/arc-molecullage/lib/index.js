@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const name = "arc-molecullage";
-export const version = "0.2.0";
+export const version = "0.8.0";
 
 export const ATLAS_DOMAINS = Object.freeze([
   Object.freeze({ id: "structure", label: "Structure", tools: Object.freeze(["ChimeraX", "PDB", "AlphaFold"]) }),

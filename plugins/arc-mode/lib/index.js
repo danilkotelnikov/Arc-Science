@@ -7,6 +7,7 @@
 import { homes, promptText, serve } from './mode.js';
 
 export const name = 'arc-mode';
+export const version = '0.8.0';
 
 export function apply(ctx) {
   const h = homes();

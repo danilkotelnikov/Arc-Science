@@ -120,7 +120,8 @@ export function createCammutConsole(opts = {}) {
 
   // ---- servers ----
   async function readServers() {
-    const r = await gw('/api/config');
+    const token = await readToken();
+    const r = await gw('/api/config', token ? { headers: { 'X-Arc-Gateway-Token': token } } : {});
     if (r.status === 0) return { ok: false, error: 'The gateway is not running.' };
     const c = r.data?.cammut;
     if (!r.ok || !c || !Array.isArray(c.upstreams)) return { ok: false, old: true, error: 'The running gateway is older. Update it in the Updates tab.' };

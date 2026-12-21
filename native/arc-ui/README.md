@@ -1,8 +1,11 @@
 # arc-ui
 
-`arc-ui` is the R5a clean-room Rust UI foundation for the Arc Harness. It provides a self-contained loopback HTTP browser shell (`127.0.0.1`), a warm Paper/Dark palette validator and stylesheet generator, a deterministic Mermaid flowchart-to-SVG layout engine, a Molecullage five-gate studio panel, and six Console views.
+The arc-ui crate (0.8.0) provides the pure-Rust loopback server and desktop shell for Arc Harness.
+It binds to localhost and launches an app-mode WebView window without legacy DSH packages.
+The shell enforces warm Paper and Dark palettes, deterministic Mermaid SVG layout, and the five Molecullage studio gates.
+It renders 19 monochrome inline SVG slash commands, Roman-month Memory table-cards, standalone Releases, and Browser-OAuth provider rows.
 
-## Limits
+## Scope
 
-- **R5a Scope**: Loopback browser shell as a clean-room Rust UI foundation with six Console views (`Research`, `Memory`, `Cammut`, `Figures`, `Prose`, `Status`), Paper/Dark palette, 7.4s skippable intro, four panes, deterministic Mermaid SVG layout, and the Molecullage five-gate studio panel.
-- **R5b Scope**: Native desktop WebView/wgpu shell, real terminal process execution, and live backend wiring remain in R5b.
+Pure-Rust zero-DSH UI and desktop shell wired directly to arc-runtime, arc-validators, and arc-kit-mcp.
+Covers all five Console views (Research, Memory, Figures, Prose, Status) and primary navigation pages.

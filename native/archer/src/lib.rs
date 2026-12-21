@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod desktop;
+pub mod donut_daemon;
 pub mod policy;
 pub mod research;
 pub mod scheduler;

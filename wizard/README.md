@@ -33,7 +33,7 @@ Options:
 - `--port <n>` (default 7430)
 - `--lan` (bind `0.0.0.0`; default `127.0.0.1`)
 - `--home <dir>` (Arc data folder; default `ARC_HOME` or `~/.arc`)
-- `--source-dir <dir>` (build from a trusted local checkout instead of git clone)
+- `--source-dir <dir>` (build directly from a trusted local checkout)
 - `--repo-url <https-url>` (override the default Arc-Science repository)
 - `--public-url <url>` (base URL encoded in QR codes, useful behind an HTTPS tunnel)
 - `--allow-remote-install` (allow paired devices to start builds; default local host only)
@@ -50,7 +50,7 @@ Build an install archive:
 node wizard/build-bundle.mjs
 ```
 
-Output is written under `build/Arc-Harness-Wizard-0.7.0.zip` with `SHA256SUMS.txt`.
+Output is written under `build/Arc-Harness-Wizard-0.8.0.zip` with `SHA256SUMS.txt`.
 
 ## Safety notes
 

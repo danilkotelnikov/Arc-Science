@@ -59,9 +59,11 @@ function render(mod, props, t) {
   return renderTree({ type: mod.CammutView, props: { info: INFO, error: '', busy: false, tab: 'servers', onTab: () => {}, onAction: () => {}, t, ...props }, children: [] });
 }
 
-test('1. Cammut is a connector and the tab shows servers, with key names and no key field', () => {
-  const { mod } = loadPanel();
-  assert.ok(mod.CONNECTORS.includes('Cammut'));
+test('1. Cammut is revoked from CONNECTORS while CammutView shows servers with key names and zero raw observer keys', () => {
+  const { mod, source } = loadPanel();
+  assert.equal(mod.CONNECTORS.includes('Cammut'), false);
+  assert.doesNotMatch(source, /cammut\.observer/);
+  assert.doesNotMatch(source, /100vw/);
   const t = makeTranslator(mod.en);
   const tree = render(mod, {}, t);
   assert.equal(tree.props['data-connector-view'], 'Cammut');
@@ -169,15 +171,17 @@ test('8. Three themes, zero nested boxes, no middle dot, no password field', () 
   }
 });
 
-test('9. The Cammut connector renders inside the console and the pane is a container', () => {
+test('9. Console connectors omit Cammut tab after revocation while ConnectorView still isolates Cammut directly', () => {
   const { mod } = loadPanel();
   const t = makeTranslator(mod.en);
   const store = createResearchSessionStore({ live: false, persist: false });
-  store.selectConnector('Cammut');
+  assert.equal(store.selectConnector('Cammut').ok, false);
+  store.selectConnector('Servers');
   const tree = renderTree({ type: mod.View, props: { data: store.snapshot(), failed: false, skin: 'arc', t }, children: [] });
   const nodes = allNodes(tree);
-  assert.ok(nodes.some((n) => n.props?.['data-connector'] === 'Cammut' && n.props['aria-selected'] === true));
-  assert.ok(nodes.some((n) => n.props?.['data-connector-view'] === 'Cammut'));
+  assert.equal(nodes.some((n) => n.props?.['data-connector'] === 'Cammut'), false);
+  const isolated = renderTree({ type: mod.ConnectorView, props: { connector: 'Cammut', t }, children: [] });
+  assert.ok(allNodes(isolated).some((n) => n.props?.['data-connector-view'] === 'Cammut'));
 });
 
 test('10. The Cammut tab has the look of the Cammut sign-in page: turning AS cube, accent main button, theme colours only', () => {

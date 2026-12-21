@@ -10,7 +10,6 @@ members = [
     "arc-ui",
     "archer",
 ]
-exclude = ["arc-donut"]
 
 [profile.release]
 strip = true

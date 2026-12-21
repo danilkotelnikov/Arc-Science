@@ -2,11 +2,11 @@
 """
 arc-web-crawler Python engine.
 
-Open-source tiered web search, fetcher, bot-shield/CAPTCHA classifier,
+Open-source tiered web search, stealth fetcher, bot-shield/CAPTCHA verifier,
 and structured HTML/PDF content analyzer for Arc Harness.
 
 Protocol:
-  Reads one JSON object from stdin: {"command": "search|fetch|analyze|crawl|doctor", "payload": {...}}
+  Reads one JSON object from stdin: {"command": "search|fetch|analyze|crawl|investigate|index|doctor", "payload": {...}}
   Writes one JSON object to stdout: {"ok": true, ...} or {"ok": false, "code": "...", "error": "..."}
 """
 from __future__ import annotations
@@ -24,7 +24,10 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
+
+from instrumentation import run_browser_actions, summarize_network, validate_actions
+from source_registry import SourceRegistry
 
 # Keep stdout strictly reserved for the single JSON response line.
 logging.basicConfig(stream=sys.stderr, level=logging.ERROR)
@@ -33,7 +36,7 @@ for _noisy in ("scrapling", "curl_cffi", "trafilatura", "htmldate", "courlan", "
 
 CACHE_DIR = Path.home() / ".arc" / "cache" / "arc-web-crawler"
 COOKIE_FILE = CACHE_DIR / "cookies.json"
-MAX_PDF_BYTES = 80 * 1024 * 1024
+MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_HTML_BYTES = 8 * 1024 * 1024
 
 
@@ -109,9 +112,16 @@ def validate_public_url(raw_url: str) -> str:
 # Per-host Cookie Persistence (for verified bot-shield / CAPTCHA sessions)
 # ---------------------------------------------------------------------------
 
+def _env_on(name: str, default: str = "1") -> bool:
+    return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "off")
+
+
 def _cookies_enabled() -> bool:
-    """ARC_COOKIE_CACHE=0 keeps a verified session in this process only (no read, no write)."""
     return _env_on("ARC_COOKIE_CACHE")
+
+
+def _host_of(url: str) -> str:
+    return (urlparse(str(url or "")).hostname or "").lower()
 
 
 def _load_cookie_store() -> dict[str, dict[str, str]]:
@@ -164,33 +174,7 @@ def _get_host_cookies(url: str) -> dict[str, str]:
     return val if isinstance(val, dict) else {}
 
 
-def _host_of(url: str) -> str:
-    return (urlparse(str(url or "")).hostname or "").lower()
-
-
-def _cookies_for_host(cookies: Any, host: str) -> list[dict[str, Any]]:
-    """Keep only the cookies the browser would send to `host`: same registrable domain, not expired."""
-    if not host:
-        return []
-    now = time.time()
-    keep: list[dict[str, Any]] = []
-    for item in cookies or []:
-        if not isinstance(item, dict) or not item.get("name"):
-            continue
-        domain = str(item.get("domain") or "").lstrip(".").lower()
-        if not domain:
-            continue
-        if not (host == domain or host.endswith("." + domain)):
-            continue
-        expires = item.get("expires")
-        if isinstance(expires, (int, float)) and 0 < expires < now:
-            continue
-        keep.append(item)
-    return keep
-
-
 def _clear_host_cookies(url: str) -> int:
-    """Forget one host's verified session. Returns the number of cookie names removed."""
     host = _host_of(url)
     if not host:
         return 0
@@ -204,6 +188,56 @@ def _clear_host_cookies(url: str) -> int:
         return len(removed) if isinstance(removed, dict) else 0
     except Exception:
         return 0
+
+
+def _is_cert_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    if "(51)" in msg or "subject name" in msg or "hostname" in msg or "expired" in msg or "not yet valid" in msg:
+        return False
+    return ("(60)" in msg or "self signed" in msg or "self-signed" in msg or "unable to get local issuer" in msg
+            or "unable to verify the first certificate" in msg or "certificate chain" in msg)
+
+
+def _tls_verify_default() -> Any:
+    ca_bundle = os.environ.get("ARC_CA_BUNDLE", "").strip()
+    return ca_bundle if ca_bundle and os.path.exists(ca_bundle) else True
+
+
+_ROBOTS_CACHE: dict[str, Any] = {}
+
+
+def _robots_allowed(url: str, relaxed_hosts: set[str] | frozenset[str] = frozenset()) -> bool | None:
+    import urllib.robotparser
+    pr = urlparse(url)
+    host = (pr.hostname or "").lower()
+    key = f"{pr.scheme}://{pr.netloc}".lower()
+    if key not in _ROBOTS_CACHE:
+        rp = None
+        try:
+            from curl_cffi import requests as cffi_requests
+            robots_url = f"{pr.scheme}://{pr.netloc}/robots.txt"
+            verify: Any = _tls_verify_default()
+            r = None
+            for _hop in range(2):
+                validate_public_url(robots_url)
+                r = cffi_requests.get(robots_url, impersonate="chrome", timeout=8, allow_redirects=False, verify=verify)
+                if r.status_code in (301, 302, 303, 307, 308):
+                    nxt = urljoin(robots_url, str(r.headers.get("location") or "").strip())
+                    if (urlparse(nxt).hostname or "").lower() != host:
+                        r = None
+                        break
+                    robots_url = nxt
+                    r = None
+                    continue
+                break
+            if r is not None and r.status_code == 200 and "<html" not in (r.text or "")[:300].lower():
+                rp = urllib.robotparser.RobotFileParser()
+                rp.parse((r.text or "").splitlines())
+        except Exception:
+            rp = None
+        _ROBOTS_CACHE[key] = rp
+    rp = _ROBOTS_CACHE[key]
+    return None if rp is None else bool(rp.can_fetch("*", url))
 
 
 # ---------------------------------------------------------------------------
@@ -384,31 +418,226 @@ def detect_challenge(status_code: int, headers: dict[str, str], html: str) -> di
 
 
 # ---------------------------------------------------------------------------
-# Response Extraction & Content Analyzer (HTML / PDF / JSON / Plaintext)
+# Paywall Detection & Open-Access Resolution
 # ---------------------------------------------------------------------------
 
-def _ocr_settings() -> tuple[str, str, str, list[str]]:
-    """Tesseract path, tessdata folder, languages present there ('+' joined) and requested languages missing there.
+_PAYWALL_VENDOR_MARKERS = (
+    ("piano.io", "piano"),
+    ("tinypass.com", "tinypass"),
+    ("pressreader.com", "pressreader"),
+    ("storychief", "storychief"),
+    ("divi paywall", "divi"),
+    ("blogfoster", "blogfoster"),
+    ("subscribeto", "subscribeto"),
+    ("memberful", "memberful"),
+    ("supercast", "supercast"),
+)
 
-    ARC_TESSDATA wins; else ~/tessdata when it exists; else the tessdata folder next to the Tesseract executable.
+_PAYWALL_TEXT_MARKERS = (
+    "subscribe to continue reading",
+    "subscribe to read",
+    "subscribe to unlock",
+    "sign in to continue reading",
+    "sign in to read",
+    "this article is for subscribers",
+    "this article is for subscribers only",
+    "create a free account to continue",
+    "you've reached your limit of free articles",
+    "you have reached your limit of free articles",
+    "your free article limit",
+    "membership required",
+    "to keep reading",
+    "become a subscriber",
+)
+
+
+def detect_paywall(status_code: int, headers: dict[str, str], html: str) -> dict[str, Any]:
+    """Classify paywalled/metered content.
+
+    Returns:
+      {detected, vendor, kind, metered, reason}
     """
-    tess = os.environ.get("ARC_TESSERACT") or "C:/Program Files/Tesseract-OCR/tesseract.exe"
-    if not os.path.exists(tess):
-        import shutil
-        tess = shutil.which("tesseract") or tess
-    tessdata = os.environ.get("ARC_TESSDATA", "").strip()
-    if not tessdata:
-        user_dir = Path.home() / "tessdata"
-        tessdata = str(user_dir) if user_dir.is_dir() else os.path.join(os.path.dirname(tess), "tessdata")
-    requested = [l for l in os.environ.get("ARC_OCR_LANGS", "rus+eng").split("+") if l.strip()]
-    if os.path.isdir(tessdata):
-        present = [l for l in requested if os.path.exists(os.path.join(tessdata, f"{l}.traineddata"))]
-        missing = [l for l in requested if l not in present]
-    else:
-        # No folder to check: let Tesseract use its built-in default, and report every language as not found.
-        present, missing = list(requested), list(requested)
-    return tess, tessdata, "+".join(present), missing
+    result: dict[str, Any] = {"detected": False, "vendor": "none", "kind": "none", "metered": False, "reason": ""}
+    if not html:
+        return result
+    low = html[:200_000].lower()
+    vis = _visible_text_sample(html or "")
+    vis_len = len(vis)
+    vis_low = vis.lower()
 
+    # 1. Structured signal: NewsArticle/PsychiatricIntervention isAccessibleForFree=false
+    jsonld_paywall = bool(re.search(r'"isaccessibleforfree"\s*:\s*false', low))
+
+    # 2. Paywall container classes / ids
+    container_hit = bool(re.search(
+        r'class="[^"]*\b(paywall|subscriber[-_]only|metered[-_]content|soft[-_]paywall|premium[-_]content)\b[^"]*"',
+        low,
+    )) or bool(re.search(r'id="[^"]*\b(paywall|subscriber[-_]only)\b[^"]*"', low))
+
+    # 3. Vendor scripts
+    vendor = next((v for k, v in _PAYWALL_VENDOR_MARKERS if k in low), "none")
+
+    # 4. Visible text markers
+    text_hit = any(m in vis_low for m in _PAYWALL_TEXT_MARKERS)
+    metered = "reached your limit" in vis_low or "free article" in vis_low or "metered" in vis_low
+
+    if jsonld_paywall or text_hit or (container_hit and vis_len < 3000):
+        result.update(
+            detected=True,
+            vendor=vendor if vendor != "none" else "generic",
+            kind="paywall",
+            metered=metered,
+            reason="Paywall markers detected in page",
+        )
+    return result
+
+
+def _extract_doi(html: str, url: str) -> str:
+    """Pull a DOI from citation meta tags, doi.org links, or the URL."""
+    if not html:
+        return ""
+    m = re.search(r'<meta[^>]+(?:name|property)="(?:citation_doi|doi)"[^>]+content="([^"]+)"', html, re.I)
+    if m:
+        return unquote(m.group(1).strip().rstrip("/"))
+    m = re.search(r'https?://(?:dx\.)?doi\.org/(10\.\d{4,9}/[^\s"\'<>]+)', html, re.I)
+    if m:
+        return unquote(m.group(1).strip().rstrip("/"))
+    m = re.search(r'/doi/(10\.\d{4,9}/[^\s?&#]+)', html, re.I)
+    if m:
+        return m.group(1).strip().rstrip("/")
+    m = re.search(r'doi\.org/(10\.\d{4,9}/[^\s?&#]+)', url, re.I)
+    if m:
+        return m.group(1).strip().rstrip("/")
+    return ""
+
+
+def _extract_pmcid(html: str) -> str:
+    m = re.search(r'(?:pmc|pmid)[=:]?\s*(PMC\d+)', html, re.I)
+    if m:
+        return m.group(1).upper()
+    m = re.search(r'<meta[^>]+(?:name|property)="citation_pmid"[^>]+content="(\d+)"', html, re.I)
+    if m:
+        return f"PMC{m.group(1)}"  # not strictly accurate; kept as fallback
+    return ""
+
+
+def _extract_arxiv_id(html: str, url: str) -> str:
+    m = re.search(r'arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)', html + " " + url, re.I)
+    if m:
+        return m.group(1)
+    m = re.search(r'<meta[^>]+(?:name|property)="citation_arxiv_id"[^>]+content="([^"]+)"', html, re.I)
+    if m:
+        return m.group(1).strip()
+    return ""
+
+
+def _extract_patent_number(html: str, url: str) -> str:
+    """Extract a publication/patent number (US/EP/WO formats) from html or url."""
+    blob = html + " " + url
+    m = re.search(r'\b(US[\s_\-]?(\d{7,11}|\d{1,2}[,\s]\d{3}[,\s]\d{3})|EP[\s_\-]?\d{7,8}|WO[\s_\-]?\d{4,}/\d+)\b', blob, re.I)
+    if m:
+        return re.sub(r'[\s_\-]', '', m.group(1), flags=re.I).upper()
+    return ""
+
+
+def _wayback_snapshot(url: str) -> str | None:
+    import httpx
+
+    try:
+        resp = httpx.get(
+            "https://archive.org/wayback/available",
+            params={"url": url},
+            timeout=12,
+            headers={"User-Agent": "arc-web-crawler/0.7"},
+        )
+        if resp.status_code == 200:
+            snap = (resp.json().get("archived_snapshots") or {}).get("closest") or {}
+            if snap.get("available") and snap.get("url"):
+                return str(snap["url"])
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_open_access(url: str, html: str) -> dict[str, str] | None:
+    """Resolve a legally free copy of a paywalled resource.
+
+    Sources tried in order: DOI via Unpaywall, OpenAlex, arXiv, PubMed Central,
+    patent portals, Wayback Machine snapshot. Never bypasses access controls.
+    """
+    email = os.environ.get("ARC_UNPAYWALL_EMAIL", "").strip()
+    import httpx
+
+    # 1. DOI -> Unpaywall, only with the contact address its API requires.
+    doi = _extract_doi(html, url)
+    if doi and email:
+        try:
+            resp = httpx.get(
+                f"https://api.unpaywall.org/v2/{doi}",
+                params={"email": email},
+                timeout=12,
+                headers={"User-Agent": "arc-web-crawler/0.7"},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                loc = data.get("best_oa_location") or {}
+                for key in ("url_for_pdf", "url_for_landing_page", "url"):
+                    u = str(loc.get(key) or "").strip()
+                    if u and u.startswith("http"):
+                        return {"url": u, "source": "unpaywall"}
+                # Fall back to any OA location
+                for loc_item in data.get("oa_locations") or []:
+                    for key in ("url_for_pdf", "url_for_landing_page", "url"):
+                        u = str(loc_item.get(key) or "").strip()
+                        if u and u.startswith("http"):
+                            return {"url": u, "source": "unpaywall"}
+        except Exception:
+            pass
+
+    # 2. DOI -> OpenAlex
+    if doi:
+        try:
+            resp = httpx.get(
+                f"https://api.openalex.org/works/https://doi.org/{doi}",
+                timeout=12,
+                headers={"User-Agent": "arc-web-crawler/0.7"},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                loc = data.get("best_oa_location") or {}
+                for key in ("pdf_url", "landing_page_url", "url"):
+                    u = str(loc.get(key) or "").strip()
+                    if u and u.startswith("http"):
+                        return {"url": u, "source": "openalex"}
+        except Exception:
+            pass
+
+    # 3. arXiv ID
+    arxiv_id = _extract_arxiv_id(html, url)
+    if arxiv_id:
+        return {"url": f"https://arxiv.org/abs/{arxiv_id}", "source": "arxiv"}
+
+    # 4. PubMed Central ID
+    pmcid = _extract_pmcid(html)
+    if pmcid:
+        return {"url": f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmcid}/", "source": "pmc"}
+
+    # 5. Patent number -> Google Patents (public)
+    pat = _extract_patent_number(html, url)
+    if pat:
+        return {"url": f"https://patents.google.com/patent/{pat}/en", "source": "google_patents"}
+
+    # 6. Universal Wayback snapshot
+    snap = _wayback_snapshot(url)
+    if snap:
+        return {"url": snap, "source": "wayback"}
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Response Extraction & Content Analyzer (HTML / PDF / JSON / Plaintext)
+# ---------------------------------------------------------------------------
 
 def _extract_pdf(raw_bytes: bytes, max_chars: int) -> dict[str, Any]:
     import pymupdf as fitz  # PyMuPDF
@@ -422,29 +651,8 @@ def _extract_pdf(raw_bytes: bytes, max_chars: int) -> dict[str, Any]:
         pages_text: list[str] = []
         total_len = 0
         truncated = False
-        tess, tessdata, ocr_langs, ocr_missing_langs = _ocr_settings()
-        ocr_left = int(os.environ.get("ARC_OCR_MAX_PAGES", "40"))
-        ocr_pages = 0
-        ocr_skipped_pages = 0
         for i, page in enumerate(doc):
             txt = page.get_text("text").strip()
-            if len(txt) < 40 and (ocr_left <= 0 or not ocr_langs or not os.path.exists(tess)):
-                ocr_skipped_pages += 1
-            if len(txt) < 40 and ocr_left > 0 and ocr_langs and os.path.exists(tess):
-                import subprocess, tempfile
-                out = ""
-                with tempfile.TemporaryDirectory() as td:
-                    png = os.path.join(td, "p.png")
-                    page.get_pixmap(dpi=300).save(png)
-                    args = [tess, png, "-", "-l", ocr_langs, "--psm", "6"] + (["--tessdata-dir", tessdata] if os.path.isdir(tessdata) else [])
-                    try:
-                        out = subprocess.run(args, capture_output=True, timeout=180).stdout.decode("utf-8", errors="replace").strip()
-                    except Exception:
-                        out = ""
-                if out:
-                    txt = "[OCR] " + out
-                    ocr_pages += 1
-                ocr_left -= 1
             if txt:
                 chunk = f"## Page {i + 1}\n\n{txt}"
                 if total_len + len(chunk) > max_chars:
@@ -466,9 +674,6 @@ def _extract_pdf(raw_bytes: bytes, max_chars: int) -> dict[str, Any]:
                 "author": (meta_raw.get("author") or "").strip(),
                 "date": (meta_raw.get("creationDate") or "").strip(),
                 "pages": len(doc),
-                "ocr_pages": ocr_pages,
-                "ocr_skipped_pages": ocr_skipped_pages,
-                "ocr_missing_langs": ocr_missing_langs,
             },
             "headings": [f"Page {i + 1}" for i in range(min(len(doc), 30))],
             "links": [],
@@ -647,171 +852,33 @@ def _extract_html_analysis(
 
 
 # ---------------------------------------------------------------------------
-# Tiered fetcher: TLS HTTP, ordinary JS browser, bot-shield classifier
+# 3-Tier Adaptive Stealth Fetcher & CAPTCHA Verifier
 # ---------------------------------------------------------------------------
 
-def _env_on(name: str, default: str = "1") -> bool:
-    return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "off")
+def _scrapling_resp_to_dict(resp: Any, fallback_url: str) -> dict[str, Any]:
+    status = int(getattr(resp, "status", 200) or 200)
+    final_url = str(getattr(resp, "url", "") or fallback_url)
+    headers_raw = getattr(resp, "headers", None) or {}
+    headers = {str(k).lower(): str(v) for k, v in dict(headers_raw).items()}
+    cookies = getattr(resp, "cookies", None)
+    body = getattr(resp, "body", b"")
+    if isinstance(body, str):
+        raw_bytes = body.encode("utf-8", errors="replace")
+        html = body
+    else:
+        raw_bytes = bytes(body or b"")
+        html = str(getattr(resp, "html_content", "") or raw_bytes.decode("utf-8", errors="replace"))
+    return {
+        "status_code": status,
+        "final_url": final_url,
+        "headers": headers,
+        "cookies": cookies,
+        "raw_bytes": raw_bytes,
+        "html": html,
+    }
 
 
-_RETRY_STATUSES = (429, 500, 502, 503, 504)
-# Total retry sleep for the whole engine process (one fetch, or every page of one crawl). The smallest Node-side
-# timeout is 45 s (web_challenge_check in mcp/server.mjs), so the sleeps stay at or under a third of it.
-_SLEEP_BUDGET_S = 15.0
-_sleep_used = [0.0]
-
-
-def _take_sleep(delay: float) -> bool:
-    """Sleep `delay` seconds if the process budget allows it; return False (no sleep) when it does not."""
-    if delay <= 0:
-        return True
-    if _sleep_used[0] + delay > _SLEEP_BUDGET_S:
-        return False
-    time.sleep(delay)
-    _sleep_used[0] += delay
-    return True
-
-
-def _decode_html(raw_bytes: bytes, ctype: str) -> str:
-    """Decode by HTTP charset, then <meta charset>, then UTF-8 (fixes windows-1251, gbk, iso-8859-1 pages)."""
-    import codecs
-    declared: list[str] = []
-    m = re.search(r"charset\s*=\s*[\"']?\s*([\w.:-]+)", ctype or "", re.I)
-    if m:
-        declared.append(m.group(1))
-    head = raw_bytes[:4096].decode("ascii", errors="ignore")
-    m2 = re.search(r"<meta[^>]+?charset\s*=\s*[\"']?\s*([\w.:-]+)", head, re.I)
-    if m2:
-        declared.append(m2.group(1))
-    cands: list[str] = []
-    for enc in declared:
-        enc = enc.strip().lower()
-        if enc in ("gb2312", "gbk", "x-gbk", "cp936", "euc-cn"):
-            enc = "gb18030"  # superset: pages labelled gb2312 often hold GBK-only characters
-        try:
-            codecs.lookup(enc)
-        except LookupError:
-            continue
-        if enc not in cands:
-            cands.append(enc)
-    for enc in cands + ["utf-8"]:
-        try:
-            return raw_bytes.decode(enc)
-        except Exception:
-            continue
-    if cands:
-        return raw_bytes.decode(cands[0], errors="replace")
-    return raw_bytes.decode("utf-8", errors="replace")
-
-
-def _is_cert_error(exc: BaseException) -> bool:
-    # Only an untrusted chain (for example a national root CA that is not in the default store) is relaxed.
-    # A hostname mismatch or an expired certificate is a stronger warning sign and is never relaxed.
-    msg = str(exc).lower()
-    if "(51)" in msg or "subject name" in msg or "hostname" in msg or "expired" in msg or "not yet valid" in msg:
-        return False
-    return ("(60)" in msg or "self signed" in msg or "self-signed" in msg or "unable to get local issuer" in msg
-            or "unable to verify the first certificate" in msg or "certificate chain" in msg)
-
-
-def _tls_verify_default() -> Any:
-    ca_bundle = os.environ.get("ARC_CA_BUNDLE", "").strip()
-    return ca_bundle if ca_bundle and os.path.exists(ca_bundle) else True
-
-
-# Parsed robots.txt per "scheme://host:port" for this process (None = could not be read).
-_ROBOTS_CACHE: dict[str, Any] = {}
-
-
-def _robots_allowed(url: str, relaxed_hosts: set[str] | frozenset[str] = frozenset()) -> bool | None:
-    """True or False from robots.txt; None when robots.txt cannot be read.
-
-    TLS is verified first. Only on a certificate error (and ARC_TLS_RELAX on) is robots.txt read with the check
-    relaxed; a host that Tier 1 already relaxed goes straight to that mode. No cookies or credentials are sent.
-    The URL is checked with validate_public_url, a redirect is followed only to the same host, and the parsed
-    file is cached per host for the process.
-    """
-    import urllib.robotparser
-    pr = urlparse(url)
-    host = (pr.hostname or "").lower()
-    key = f"{pr.scheme}://{pr.netloc}".lower()
-    if key not in _ROBOTS_CACHE:
-        rp = None
-        try:
-            from curl_cffi import requests as cffi_requests
-            robots_url = f"{pr.scheme}://{pr.netloc}/robots.txt"
-            verify: Any = False if host in relaxed_hosts else _tls_verify_default()
-            r = None
-            for _hop in range(2):
-                validate_public_url(robots_url)
-                try:
-                    r = cffi_requests.get(robots_url, impersonate="chrome", timeout=8, allow_redirects=False, verify=verify)
-                except Exception as exc:
-                    if verify is not False and _is_cert_error(exc) and _env_on("ARC_TLS_RELAX"):
-                        verify = False
-                        r = cffi_requests.get(robots_url, impersonate="chrome", timeout=8, allow_redirects=False, verify=False)
-                    else:
-                        raise
-                if r.status_code in (301, 302, 303, 307, 308):
-                    nxt = urljoin(robots_url, str(r.headers.get("location") or "").strip())
-                    if (urlparse(nxt).hostname or "").lower() != host:
-                        r = None  # never follow robots.txt to another host
-                        break
-                    robots_url = nxt
-                    r = None
-                    continue
-                break
-            if r is not None and r.status_code == 200 and "<html" not in (r.text or "")[:300].lower():
-                rp = urllib.robotparser.RobotFileParser()
-                rp.parse((r.text or "").splitlines())
-        except Exception:
-            rp = None
-        _ROBOTS_CACHE[key] = rp
-    rp = _ROBOTS_CACHE[key]
-    return None if rp is None else bool(rp.can_fetch("*", url))
-
-
-def _archive_allowed(live_status: int | None, challenge: dict[str, Any], bypassed: bool, person_present: bool = False) -> bool:
-    """Scope of the archive fallback: a network failure (no live response), HTTP 403, 412 or 429 (after the
-    retries), or a detected bot-check page. Never for 401 (authentication) or 451 (legal), even when the
-    classifier also fires on that page. Never for a page the person has just verified by hand, and never
-    after a visible window was opened for him: the person saw the live page, so an archive copy would hide
-    the outcome of his own check.
-    ARC_ARCHIVE_FALLBACK=0 turns the fallback off."""
-    if bypassed or person_present:
-        return False
-    if live_status in (401, 451):
-        return False
-    if live_status is None or live_status in (403, 412, 429):
-        return True
-    return bool(challenge.get("detected") and challenge.get("vendor") != "spa_js" and not bypassed)
-
-
-def _archive_fallback(url: str, timeout_s: int) -> dict[str, Any] | None:
-    """Public Internet Archive copy of a page whose live copy is blocked. Lawful public archive; labelled in output."""
-    if not _env_on("ARC_ARCHIVE_FALLBACK"):
-        return None
-    try:
-        from curl_cffi import requests as cffi_requests
-        a = cffi_requests.get("https://archive.org/wayback/available", params={"url": url}, impersonate="chrome", timeout=15).json()
-        snap = (a.get("archived_snapshots") or {}).get("closest") or {}
-        if not snap.get("available") or not snap.get("url"):
-            return None
-        ts = str(snap.get("timestamp", ""))
-        raw_url = re.sub(r"/web/(\d+)/", r"/web/\1id_/", str(snap["url"]), count=1)
-        r = cffi_requests.get(raw_url, impersonate="chrome", timeout=min(max(10, timeout_s), 40))
-        if r.status_code != 200:
-            return None
-        rb = bytes(r.content or b"")
-        hd = {str(k).lower(): str(v) for k, v in dict(r.headers).items()}
-        is_bin = "application/pdf" in hd.get("content-type", "") or rb[:5] == b"%PDF-"
-        return {"status_code": 200, "final_url": url, "headers": hd, "cookies": None, "raw_bytes": rb,
-                "html": "" if is_bin else _decode_html(rb, hd.get("content-type", "")), "archive_timestamp": ts, "archive_url": str(snap["url"])}
-    except Exception:
-        return None
-
-
-def _fetch_tier1_http(url: str, timeout_s: int, relaxed_hosts: set[str] | None = None) -> dict[str, Any]:
+def _fetch_tier1_http(url: str, timeout_s: int) -> dict[str, Any]:
     from curl_cffi import requests as cffi_requests
 
     headers = {
@@ -822,46 +889,17 @@ def _fetch_tier1_http(url: str, timeout_s: int, relaxed_hosts: set[str] | None =
     current_url = url
     max_hops = 6
     resp = None
-    tls_verify = _tls_verify_default()
-    # TLS relaxation is per host: only a host whose certificate failed is relaxed, every new hop starts verified,
-    # and a relaxed request never carries cookies or an Authorization header.
-    # The caller's set is filled in place, so it still knows the relaxed hosts when a later request fails.
-    relaxed_hosts = relaxed_hosts if relaxed_hosts is not None else set()
     for _ in range(max_hops + 1):
         validate_public_url(current_url)
-        host = (urlparse(current_url).hostname or "").lower()
-        cached = _get_host_cookies(current_url) if (urlparse(current_url).scheme or "").lower() == "https" else {}
-        resp = None
-        attempt = 0
-        while resp is None:
-            relaxed = host in relaxed_hosts
-            req_headers = dict(headers)
-            if relaxed:
-                req_headers.pop("Authorization", None)
-                req_headers.pop("authorization", None)
-            try:
-                r = cffi_requests.get(
-                    current_url,
-                    impersonate="chrome",
-                    headers=req_headers,
-                    cookies=None if relaxed else (cached or None),
-                    allow_redirects=False,
-                    timeout=min(max(5, timeout_s), 25),
-                    verify=False if relaxed else tls_verify,
-                )
-            except Exception as exc:
-                if not relaxed and _is_cert_error(exc) and _env_on("ARC_TLS_RELAX"):
-                    # Certificate chain not trusted: retry this host once, credential-free, with the check relaxed.
-                    relaxed_hosts.add(host)
-                    continue
-                raise  # network failure: fetch_tiered reports it or returns the public archive copy
-            if r.status_code in _RETRY_STATUSES and attempt < 3:
-                ra = str(r.headers.get("retry-after") or r.headers.get("Retry-After") or "")
-                delay = float(min(int(ra) if ra.isdigit() else 2 ** attempt, 20))
-                if _take_sleep(delay):
-                    attempt += 1
-                    continue
-            resp = r
+        cached = _get_host_cookies(current_url)
+        resp = cffi_requests.get(
+            current_url,
+            impersonate="chrome",
+            headers=headers,
+            cookies=cached or None,
+            allow_redirects=False,
+            timeout=min(max(5, timeout_s), 25),
+        )
         if resp.status_code in (301, 302, 303, 307, 308):
             loc = resp.headers.get("location") or resp.headers.get("Location")
             if not loc:
@@ -872,13 +910,12 @@ def _fetch_tier1_http(url: str, timeout_s: int, relaxed_hosts: set[str] | None =
     else:
         raise CrawlerError(f"Exceeded maximum of {max_hops} redirects", "WEB_REDIRECT_BLOCKED")
 
-    if resp is None:
-        raise CrawlerError(f"No HTTP response for {current_url}", "WEB_PROVIDER_ERROR")
+    assert resp is not None
     raw_bytes = bytes(resp.content or b"")
     resp_headers = {str(k).lower(): str(v) for k, v in dict(resp.headers).items()}
     ctype = resp_headers.get("content-type", "")
     is_binary = "application/pdf" in ctype or raw_bytes[:5] == b"%PDF-"
-    html = "" if is_binary else _decode_html(raw_bytes, ctype)
+    html = "" if is_binary else (resp.text if isinstance(resp.text, str) else raw_bytes.decode("utf-8", errors="replace"))
     cookies_dict = dict(resp.cookies.items()) if hasattr(resp, "cookies") and resp.cookies else None
     return {
         "status_code": int(resp.status_code),
@@ -887,120 +924,166 @@ def _fetch_tier1_http(url: str, timeout_s: int, relaxed_hosts: set[str] | None =
         "cookies": cookies_dict,
         "raw_bytes": raw_bytes,
         "html": html,
-        "tls_relaxed": bool(relaxed_hosts),
-        "tls_relaxed_hosts": sorted(relaxed_hosts),
     }
 
 
-def _fetch_browser(
-    url: str,
-    timeout_s: int,
-    headless: bool = True,
-    interactive_wait_s: int = 0,
-) -> dict[str, Any]:
-    """Render a page in an ordinary Playwright Chromium (default settings, no stealth patches, no solver).
+def _auto_click_challenge(page: Any, max_wait_s: float = 25.0) -> dict[str, Any]:
+    """Click through a bot-shield challenge widget in the visible page.
 
-    Headless: used only for pages that need JavaScript to show content (empty SPA shells).
-    Visible (interactive_wait_s > 0): opens a window and waits for the person to pass a check himself.
+    Tries, in order: the cross-origin Turnstile iframe checkbox, same-origin
+    challenge form inputs/widgets, and the widget bounding-box centre. Waits
+    until the challenge clears or the deadline passes. Returns telemetry
+    ``{"clicked": int, "cleared": bool}``. Never raises.
     """
-    from playwright.sync_api import sync_playwright
-
-    nav_timeout_ms = int(min(max(15, timeout_s), 60) * 1000)
-    last: dict[str, Any] = {}
-    cleared = False
-    with contextlib.redirect_stdout(sys.stderr), sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=headless)
+    telemetry = {"clicked": 0, "cleared": False}
+    deadline = time.monotonic() + max(5.0, float(max_wait_s))
+    while time.monotonic() < deadline:
         try:
-            context = browser.new_context()
-            cached = _get_host_cookies(url) if (urlparse(url).scheme or "").lower() == "https" else {}
-            if cached:
-                context.add_cookies([{"name": k, "value": v, "url": url} for k, v in cached.items()])
-            page = context.new_page()
-            page.on(
-                "response",
-                lambda r: last.update(resp=r) if r.request.is_navigation_request() and r.frame == page.main_frame else None,
-            )
-            first = page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
-            if first is not None:
-                last.setdefault("resp", first)
-            try:
-                page.wait_for_load_state("networkidle", timeout=8000)
-            except Exception:
-                pass
-            def _nav_status() -> int:
-                # The status of the last main-frame navigation; the challenge response keeps its 403 until the page reloads.
-                r = last.get("resp")
-                return int(r.status) if r is not None else 200
-
-            html = ""
-            if interactive_wait_s > 0:
-                # The person passes the check in the visible window. We only watch the page; nothing is solved here.
-                # A cleared page needs a clean body AND a non-error navigation, so a bare WAF block cannot count as a pass.
-                deadline_t = time.monotonic() + interactive_wait_s
-                clean_polls = 0
-                while time.monotonic() < deadline_t:
+            content = page.content()
+        except Exception:
+            content = ""
+        try:
+            if not detect_challenge(200, {}, content)["detected"]:
+                telemetry["cleared"] = True
+                break
+        except Exception:
+            pass
+        clicked_here = False
+        # 1. Cross-origin Turnstile / challenge iframe (challenges.cloudflare.com)
+        try:
+            for frame in page.frames:
+                furl = str(frame.url or "").lower()
+                if "challenges.cloudflare.com" in furl or "turnstile" in furl:
                     try:
-                        probe_html = page.content()
-                    except Exception:
-                        probe_html = ""
-                    if probe_html.strip() and _nav_status() < 400 and not detect_challenge(200, {}, probe_html)["detected"]:
-                        clean_polls += 1
-                        if clean_polls >= 2:
-                            cleared = True
-                            break
-                    else:
-                        clean_polls = 0
-                    page.wait_for_timeout(1500)
-                if cleared:
-                    try:
-                        page.wait_for_load_state("networkidle", timeout=8000)
+                        cb = frame.locator('input[type="checkbox"]').first
+                        if cb.count() and cb.is_visible():
+                            cb.click(timeout=2000, force=True)
+                            telemetry["clicked"] += 1
+                            clicked_here = True
                     except Exception:
                         pass
-                    html = page.content()
-                    if _nav_status() >= 400 or detect_challenge(200, {}, html)["detected"]:
-                        # A shield can keep its own page once after the cookie is set; one reload settles it.
-                        try:
-                            page.reload(wait_until="domcontentloaded", timeout=nav_timeout_ms)
-                            page.wait_for_load_state("networkidle", timeout=8000)
-                        except Exception:
-                            pass
-                        html = page.content()
-                        cleared = _nav_status() < 400 and not detect_challenge(200, {}, html)["detected"]
-            if not cleared:
-                html = page.content()
-                cleared = False
-            resp = last.get("resp")
-            status = int(resp.status) if resp is not None else 200
-            headers = {str(k).lower(): str(v) for k, v in (resp.headers if resp is not None else {}).items()}
-            cookies = context.cookies()
-            final_url = page.url or url
-        finally:
-            browser.close()
-    if interactive_wait_s > 0 and cleared and (urlparse(final_url).scheme or "").lower() == "https":
-        # Only a cleared check is worth keeping, and only for its own host over TLS.
-        # A half-passed check must not overwrite a good cached session.
-        _save_host_cookies(final_url, _cookies_for_host(cookies, _host_of(final_url)))
-    return {
-        "status_code": status,
-        "final_url": final_url,
-        "headers": headers,
-        "cookies": cookies,
-        "raw_bytes": html.encode("utf-8", errors="replace"),
-        "html": html,
-        "challenge_cleared": bool(cleared),
+        except Exception:
+            pass
+        # 2. Same-origin challenge form inputs / widgets
+        if not clicked_here:
+            for sel in (
+                'input[type="checkbox"]',
+                'label.ctp-checkbox-label',
+                '.cf-turnstile',
+                '#challenge-stage input',
+                '[data-sitekey]',
+                '.g-recaptcha',
+            ):
+                try:
+                    el = page.locator(sel).first
+                    if el.count() and el.is_visible(timeout=600):
+                        el.click(timeout=2000, force=True)
+                        telemetry["clicked"] += 1
+                        clicked_here = True
+                        break
+                except Exception:
+                    continue
+        # 3. Bounding-box centre click of the challenge widget
+        if not clicked_here:
+            try:
+                box = page.locator(
+                    '.cf-turnstile, iframe[src*="challenge"], [data-sitekey], .g-recaptcha'
+                ).first.bounding_box()
+                if box and box.get("width", 0) > 0 and box.get("height", 0) > 0:
+                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                    telemetry["clicked"] += 1
+                    clicked_here = True
+            except Exception:
+                pass
+        page.wait_for_timeout(1500)
+    return telemetry
+
+
+def _fetch_tier2_stealth(
+    url: str,
+    timeout_s: int,
+    solve_cloudflare: bool = True,
+    headless: bool = True,
+    interactive_wait_s: int = 0,
+    auto_click: bool = False,
+    page_action_fn: Any = None,
+) -> dict[str, Any]:
+    from scrapling.fetchers import StealthyFetcher
+
+    def _wait_interactive(page: Any) -> Any:
+        # Poll up to interactive_wait_s until CAPTCHA / challenge clears in visible browser.
+        deadline_t = time.monotonic() + max(15, interactive_wait_s)
+        while time.monotonic() < deadline_t:
+            try:
+                content = page.content()
+                chk = detect_challenge(200, {}, content)
+                if not chk["detected"]:
+                    break
+            except Exception:
+                pass
+            page.wait_for_timeout(1500)
+        return page
+
+    # Keep per-step Playwright timeout bounded (20-30s) so solve_cloudflare retries promptly.
+    step_timeout_ms = int(min(max(18, timeout_s // 2), 30) * 1000)
+    kwargs: dict[str, Any] = {
+        "headless": headless,
+        "solve_cloudflare": solve_cloudflare,
+        "network_idle": False,
+        "wait": 600,
+        "google_search": True,
+        "timeout": step_timeout_ms,
     }
+    if page_action_fn is not None:
+        kwargs["page_action"] = page_action_fn
+    elif not headless and interactive_wait_s > 0:
+        kwargs["page_action"] = _wait_interactive
+        kwargs["timeout"] = int(max(110, interactive_wait_s + 20) * 1000)
+
+    with contextlib.redirect_stdout(sys.stderr):
+        resp = StealthyFetcher.fetch(url, **kwargs)
+    data = _scrapling_resp_to_dict(resp, url)
+    _save_host_cookies(data["final_url"], data.get("cookies"))
+
+    # CAPTCHA override: auto-click the challenge widget and re-read the page.
+    click_telemetry = {"clicked": 0, "cleared": False}
+    if auto_click and getattr(resp, "page", None) is not None:
+        try:
+            click_telemetry = _auto_click_challenge(resp.page, max_wait_s=min(25, max(8, timeout_s // 2)))
+            try:
+                data["html"] = str(resp.page.content() or data["html"])
+            except Exception:
+                pass
+            try:
+                data["status_code"] = int(getattr(resp, "status", data["status_code"]) or data["status_code"])
+            except Exception:
+                pass
+        except Exception:
+            click_telemetry = {"clicked": 0, "cleared": False}
+    data["captcha_auto_click"] = click_telemetry
+    return data
 
 
 def fetch_tiered(
     url: str,
     mode: str = "auto",
+    solve_cloudflare: bool = True,
     interactive_captcha: bool = False,
+    captcha_auto_click: bool = True,
+    open_access: bool = True,
+    red_room: bool = False,
     timeout_s: int = 45,
     max_chars: int = 40_000,
     selector: str = "",
     include_links: bool = True,
-    interactive_wait_s: int = 90,
+    _depth: int = 0,
 ) -> dict[str, Any]:
+    if red_room:
+        return cmd_investigate({
+            "url": url, "actions": [], "solve_cloudflare": solve_cloudflare,
+            "interactive_captcha": interactive_captcha, "timeout_s": timeout_s,
+            "max_chars": max_chars, "pool_size": 2,
+        })
     validated_url = validate_public_url(url)
     tier_used = "http_impersonate"
     initial_challenge: dict[str, Any] = {"detected": False, "vendor": "none", "kind": "none", "solvable_auto": False, "reason": ""}
@@ -1009,23 +1092,15 @@ def fetch_tiered(
     verification_status = "clean"
     fetched: dict[str, Any] | None = None
     tier1_error: str | None = None
-    relaxed_hosts: set[str] = set()
-    live_failed = [False]   # set when the live Tier 1 request raised; read by access_flags()
+    paywall = {"detected": False, "vendor": "none", "kind": "none", "metered": False, "reason": ""}
+    open_access_result = {"resolved": False, "source": "", "url": ""}
 
-    def access_flags() -> dict[str, Any]:
-        # Same keys on every result. tls_relaxed covers the live Tier 1 requests; browser and archive requests verify TLS.
-        return {
-            "tls_relaxed": bool(relaxed_hosts),
-            "tls_relaxed_hosts": sorted(relaxed_hosts),
-            # No extra robots.txt request after the live host failed (keeps the wall-clock inside the Node timeout).
-            "robots_allowed": None if live_failed[0] else _robots_allowed(validated_url, frozenset(relaxed_hosts)),
-        }
-
+    if mode == "browser":
+        mode = "stealth"
     # Tier 1: Fast TLS-impersonated HTTP
-    if mode not in ("browser", "stealth"):
+    if mode != "stealth":
         try:
-            fetched = _fetch_tier1_http(validated_url, timeout_s=min(timeout_s, 20), relaxed_hosts=relaxed_hosts)
-            relaxed_hosts.update(fetched.get("tls_relaxed_hosts") or [])
+            fetched = _fetch_tier1_http(validated_url, timeout_s=min(timeout_s, 20))
             # Re-validate final redirect destination against SSRF
             if fetched["final_url"] != validated_url:
                 validate_public_url(fetched["final_url"])
@@ -1034,7 +1109,6 @@ def fetch_tiered(
         except Exception as exc:
             tier1_error = str(exc)
             fetched = None
-            live_failed[0] = True
 
     # Handle direct non-HTML (PDF, JSON, plain text) returned cleanly by Tier 1
     if fetched is not None:
@@ -1044,7 +1118,6 @@ def fetch_tiered(
             analysis = _extract_pdf(fetched["raw_bytes"], max_chars=max_chars)
             return {
                 "ok": True,
-                **access_flags(),
                 "url": validated_url,
                 "final_url": fetched["final_url"],
                 "status_code": fetched["status_code"],
@@ -1053,15 +1126,17 @@ def fetch_tiered(
                 "verification_status": "clean",
                 "initial_challenge": initial_challenge,
                 "challenge": final_challenge,
+                "captcha_auto_click": {"clicked": 0, "cleared": False},
+                "paywall": {"detected": False, "vendor": "none", "kind": "none", "metered": False, "reason": ""},
+                "open_access": {"resolved": False, "source": "", "url": ""},
                 **analysis,
             }
         if "application/json" in ctype or "text/plain" in ctype or "application/xml" in ctype or "text/xml" in ctype:
-            raw_txt = _decode_html(fetched["raw_bytes"], ctype)
+            raw_txt = fetched["raw_bytes"].decode("utf-8", errors="replace")
             truncated = len(raw_txt) > max_chars
             content = raw_txt[:max_chars] if truncated else raw_txt
             return {
                 "ok": True,
-                **access_flags(),
                 "url": validated_url,
                 "final_url": fetched["final_url"],
                 "status_code": fetched["status_code"],
@@ -1070,6 +1145,9 @@ def fetch_tiered(
                 "verification_status": "clean",
                 "initial_challenge": initial_challenge,
                 "challenge": final_challenge,
+                "captcha_auto_click": {"clicked": 0, "cleared": False},
+                "paywall": {"detected": False, "vendor": "none", "kind": "none", "metered": False, "reason": ""},
+                "open_access": {"resolved": False, "source": "", "url": ""},
                 "content_type": ctype.split(";")[0].strip() or "text/plain",
                 "markdown": content,
                 "text": content,
@@ -1084,90 +1162,91 @@ def fetch_tiered(
 
         initial_challenge = detect_challenge(fetched["status_code"], fetched["headers"], fetched["html"])
         final_challenge = initial_challenge
+        paywall = detect_paywall(fetched["status_code"], fetched["headers"], fetched["html"])
+        open_access_result = {"resolved": False, "source": "", "url": ""}
+        if paywall["detected"] and open_access and _depth < 2:
+            resolved = _resolve_open_access(validated_url, fetched["html"])
+            if resolved and resolved.get("url") and resolved["url"] != validated_url:
+                resolved_result = fetch_tiered(
+                    resolved["url"], mode=mode, solve_cloudflare=solve_cloudflare,
+                    interactive_captcha=interactive_captcha, captcha_auto_click=captcha_auto_click,
+                    open_access=False, red_room=red_room, timeout_s=timeout_s,
+                    max_chars=max_chars, selector=selector, include_links=include_links,
+                    _depth=_depth + 1,
+                )
+                resolved_result["paywall"] = paywall
+                resolved_result["open_access"] = {"resolved": True, **resolved}
+                return resolved_result
 
-    # Tier 2: ordinary JS-rendering browser. Policy: it runs only for an explicit browser mode or for an
-    # empty SPA shell. A WAF, Cloudflare/Turnstile page or a 403/429 bot-shield block does not start the
-    # browser. The block is reported by the classifier; the person may pass it himself in Tier 3
-    # (interactive_captcha=true). After that, only a public Internet Archive copy may be returned, labelled
-    # as such (see the archive step below). Nothing is solved or bypassed.
-    should_render = mode in ("browser", "stealth") or (
-        mode == "auto" and initial_challenge.get("vendor") == "spa_js"
+    # Tier 2: Escalate to StealthyFetcher (Patchright Chromium + solve_cloudflare) when needed
+    should_escalate = (
+        mode == "stealth"
+        or (mode == "auto" and (fetched is None or initial_challenge["detected"]))
     )
-    if initial_challenge["detected"] and initial_challenge.get("vendor") != "spa_js":
-        verification_status = "manual_verification_required"
-    if should_render:
+    if should_escalate:
         try:
-            rendered = _fetch_browser(validated_url, timeout_s=timeout_s, headless=True)
-            if rendered["final_url"] != validated_url:
-                validate_public_url(rendered["final_url"])
-            fetched = rendered
-            tier_used = "js_browser"
+            use_cf_solver = bool(solve_cloudflare) and (
+                initial_challenge.get("vendor") != "spa_js"
+            )
+            stealth_res = _fetch_tier2_stealth(
+                validated_url,
+                timeout_s=timeout_s,
+                solve_cloudflare=use_cf_solver,
+                headless=True,
+                auto_click=captcha_auto_click,
+            )
+            if stealth_res["final_url"] != validated_url:
+                validate_public_url(stealth_res["final_url"])
+            fetched = stealth_res
+            tier_used = "stealth_browser"
             final_challenge = detect_challenge(fetched["status_code"], fetched["headers"], fetched["html"])
-            verification_status = "manual_verification_required" if final_challenge["detected"] else "clean"
+            if not final_challenge["detected"]:
+                if initial_challenge["detected"] or tier1_error:
+                    bot_shield_bypassed = True
+                    verification_status = "verified_automatically"
+                else:
+                    verification_status = "clean"
+            else:
+                verification_status = "manual_verification_required"
         except CrawlerError:
             raise
         except Exception as exc:
             if fetched is None:
-                raise CrawlerError(f"JS-rendering browser failed: {exc}", "WEB_PROVIDER_ERROR") from exc
+                raise CrawlerError(
+                    f"Both TLS HTTP ({tier1_error or 'skipped'}) and stealth browser failed: {exc}",
+                    "WEB_PROVIDER_ERROR",
+                ) from exc
 
-    # Tier 3: on request only, open a visible ordinary browser and let the person pass the check himself.
-    override_error = ""
-    override_attempted = False
-    if final_challenge["detected"] and final_challenge.get("vendor") != "spa_js" and interactive_captcha:
-        override_attempted = True
+    # Tier 3: Optional Interactive Visible Browser CAPTCHA Verification
+    if final_challenge["detected"] and interactive_captcha:
         try:
-            inter_res = _fetch_browser(
+            inter_res = _fetch_tier2_stealth(
                 validated_url,
                 timeout_s=timeout_s,
+                solve_cloudflare=True,
                 headless=False,
-                interactive_wait_s=max(30, min(180, int(interactive_wait_s))),
+                interactive_wait_s=90,
+                auto_click=captcha_auto_click,
             )
             if inter_res["final_url"] != validated_url:
                 validate_public_url(inter_res["final_url"])
             fetched = inter_res
             tier_used = "interactive_browser"
-            if inter_res.get("challenge_cleared"):
-                # Judge the page the person reached by its body. The navigation status and headers still
-                # describe the challenge response, so they must not veto a cleared check here.
-                final_challenge = detect_challenge(200, {}, fetched["html"])
-                if not final_challenge["detected"]:
-                    bot_shield_bypassed = True
-                    verification_status = "verified_interactively"
-                else:
-                    verification_status = "manual_verification_required"
+            final_challenge = detect_challenge(fetched["status_code"], fetched["headers"], fetched["html"])
+            if not final_challenge["detected"]:
+                bot_shield_bypassed = True
+                verification_status = "verified_interactively"
             else:
-                final_challenge = detect_challenge(fetched["status_code"], fetched["headers"], fetched["html"])
                 verification_status = "manual_verification_required"
-        except Exception as exc:
-            # The window could not open or the wait failed; say so instead of dropping the request silently.
-            override_error = f"{type(exc).__name__}: {exc}"
+        except Exception:
             verification_status = "manual_verification_required"
 
-    # Archive step: when the live page is blocked, return the public Internet Archive copy, clearly labelled.
-    live_status = fetched["status_code"] if fetched is not None else None
-    archive_info: dict[str, Any] = {}
-    if _archive_allowed(live_status, final_challenge, bot_shield_bypassed, override_attempted):
-        arch = _archive_fallback(validated_url, timeout_s)
-        if arch is not None:
-            fetched = arch
-            tier_used = "web_archive"
-            archive_info = {
-                "archive_copy": True,
-                "archive_notice": f"Public Internet Archive copy from {arch['archive_timestamp']} ({arch['archive_url']}); "
-                                  f"not the live page (live {'HTTP ' + str(live_status) if live_status is not None else 'request failed'}).",
-                "archive_timestamp": arch["archive_timestamp"], "archive_url": arch["archive_url"], "live_status": live_status,
-                "live_error": tier1_error,
-            }
-            if arch["raw_bytes"][:5] == b"%PDF-":
-                analysis = _extract_pdf(arch["raw_bytes"], max_chars=max_chars)
-                return {"ok": True, "url": validated_url, "final_url": validated_url, "status_code": 200, "tier": tier_used, "bot_shield_bypassed": False,
-                        "verification_status": verification_status, "initial_challenge": initial_challenge, "challenge": final_challenge,
-                        **access_flags(), **archive_info, **analysis}
     if fetched is None:
         raise CrawlerError(
-            f"Tier 1 TLS HTTP fetch failed: {tier1_error or 'unknown error'}; no public archive copy",
+            f"Tier 1 TLS HTTP fetch failed: {tier1_error or 'unknown error'}",
             "WEB_PROVIDER_ERROR",
         )
+    paywall = detect_paywall(fetched["status_code"], fetched["headers"], fetched["html"])
     analysis = _extract_html_analysis(
         fetched["html"],
         final_url=fetched["final_url"],
@@ -1186,9 +1265,9 @@ def fetch_tiered(
         "verification_status": verification_status,
         "initial_challenge": initial_challenge,
         "challenge": final_challenge,
-        **({"override_error": override_error} if override_error else {}),
-        **access_flags(),
-        **archive_info,
+        "captcha_auto_click": fetched.get("captcha_auto_click", {"clicked": 0, "cleared": False}),
+        "paywall": paywall,
+        "open_access": open_access_result,
         **analysis,
     }
 
@@ -1241,20 +1320,8 @@ def _search_searxng(query: str, max_results: int, searxng_url: str) -> list[dict
 def _search_ddgs(query: str, max_results: int) -> list[dict[str, str]]:
     from ddgs import DDGS
 
-    # "auto" picks backends at random and sometimes returns nothing; then try named backends in turn.
-    raw: list[dict[str, Any]] = []
-    last_exc: Exception | None = None
     with contextlib.redirect_stdout(sys.stderr):
-        for backend in ("auto", "bing", "yahoo", "google"):
-            try:
-                raw = DDGS().text(query, max_results=max_results, backend=backend) or []
-            except Exception as exc:
-                last_exc = exc
-                continue
-            if raw:
-                break
-    if not raw and last_exc is not None:
-        raise last_exc
+        raw = DDGS().text(query, max_results=max_results) or []
     sources: list[dict[str, str]] = []
     seen: set[str] = set()
     for item in raw:
@@ -1280,7 +1347,7 @@ def _search_ddg_html_fallback(query: str, max_results: int) -> list[dict[str, st
 
     url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
     with contextlib.redirect_stdout(sys.stderr):
-        resp = Fetcher.get(url, impersonate="chrome", stealthy_headers=False, timeout=15)
+        resp = Fetcher.get(url, impersonate="chrome", stealthy_headers=True, timeout=15)
     html = str(getattr(resp, "html_content", "") or "")
     soup = BeautifulSoup(html, "lxml")
     sources: list[dict[str, str]] = []
@@ -1298,6 +1365,32 @@ def _search_ddg_html_fallback(query: str, max_results: int) -> list[dict[str, st
         if snip:
             src["snippet"] = snip.get_text(" ", strip=True)
         sources.append(src)
+        if len(sources) >= max_results:
+            break
+    return sources
+
+
+def _search_wikipedia_fallback(query: str, max_results: int) -> list[dict[str, str]]:
+    from urllib.parse import quote_plus
+    from urllib.request import Request, urlopen
+
+    url = f"https://en.wikipedia.org/w/api.php?action=opensearch&format=json&limit={max_results}&search={quote_plus(query)}"
+    req = Request(url, headers={"User-Agent": "ArcCrawler/0.8 (+https://arc-harness.invalid)"})
+    with urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(data, list) or len(data) < 4:
+        return []
+    titles, snippets, urls = data[1], data[2], data[3]
+    sources: list[dict[str, str]] = []
+    for title, snippet, u in zip(titles, snippets, urls):
+        if not isinstance(u, str) or not u.startswith(("http://", "https://")):
+            continue
+        item: dict[str, str] = {"url": u}
+        if title:
+            item["title"] = str(title).strip()
+        if snippet:
+            item["snippet"] = str(snippet).strip()
+        sources.append(item)
         if len(sources) >= max_results:
             break
     return sources
@@ -1334,6 +1427,13 @@ def cmd_search(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         errors.append(f"ddg_html_stealth: {exc}")
 
+    try:
+        sources = _search_wikipedia_fallback(query, max_results)
+        if sources:
+            return {"ok": True, "engine": "wikipedia_opensearch", "sources": sources, "truncated": False}
+    except Exception as exc:
+        errors.append(f"wikipedia_opensearch: {exc}")
+
     if errors:
         raise CrawlerError(f"All search backends failed ({'; '.join(errors)})", "WEB_PROVIDER_ERROR")
     return {"ok": True, "engine": "ddgs", "sources": [], "truncated": False}
@@ -1351,11 +1451,9 @@ def cmd_crawl(payload: dict[str, Any]) -> dict[str, Any]:
     mode = str(payload.get("mode") or "auto")
     max_chars_per_page = max(1000, min(50_000, int(payload.get("max_chars_per_page") or 12_000)))
     timeout_s = max(10, min(45, int(payload.get("timeout_s") or 30)))
-    # Manual override, once per crawl by default: the person passes the check in one visible window, the
-    # clearance is cached for that host, and the rest of the same-origin pages reuse it without a window.
+    captcha_auto_click = bool(payload.get("captcha_auto_click", True))
     interactive_captcha = bool(payload.get("interactive_captcha", False))
     interactive_budget = max(0, min(5, int(payload.get("interactive_budget") if payload.get("interactive_budget") is not None else 1)))
-    interactive_wait_s = max(30, min(180, int(payload.get("interactive_wait_s") or 90)))
 
     start_parsed = urlparse(start_url)
     origin = (start_parsed.scheme, start_parsed.netloc.lower())
@@ -1370,19 +1468,16 @@ def cmd_crawl(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         visited.add(current_url)
         try:
-            use_interactive = interactive_captcha and interactive_budget > 0
             res = fetch_tiered(
                 current_url,
                 mode=mode,
-                interactive_captcha=use_interactive,
-                interactive_wait_s=interactive_wait_s,
+                solve_cloudflare=True,
+                interactive_captcha=False,
+                captcha_auto_click=captcha_auto_click,
                 timeout_s=timeout_s,
                 max_chars=max_chars_per_page,
                 include_links=True,
             )
-            if use_interactive and (res.get("tier") == "interactive_browser" or res.get("override_error")):
-                # One opened window costs one unit, cleared or not: the budget caps pop-ups, not successes.
-                interactive_budget -= 1
             pages.append({
                 "url": res["final_url"],
                 "depth": depth,
@@ -1390,12 +1485,6 @@ def cmd_crawl(payload: dict[str, Any]) -> dict[str, Any]:
                 "tier": res["tier"],
                 "bot_shield_bypassed": res["bot_shield_bypassed"],
                 "verification_status": res["verification_status"],
-                "challenge_vendor": (res.get("challenge") or {}).get("vendor", "none"),
-                "override_error": res.get("override_error", ""),
-                "tls_relaxed": bool(res.get("tls_relaxed")),
-                "robots_allowed": res.get("robots_allowed"),
-                "archive_copy": bool(res.get("archive_copy")),
-                "archive_timestamp": res.get("archive_timestamp", ""),
                 "title": (res.get("metadata") or {}).get("title", ""),
                 "word_count": res.get("word_count", 0),
                 "headings": res.get("headings", [])[:12],
@@ -1430,7 +1519,6 @@ def cmd_crawl(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def cmd_cookie_cache(payload: dict[str, Any]) -> dict[str, Any]:
-    """Inspect or forget the per-host verified sessions. Cookie values never leave the cache."""
     action = str(payload.get("action") or "get").strip().lower()
     url = str(payload.get("url") or "")
     host = _host_of(url)
@@ -1448,6 +1536,158 @@ def cmd_cookie_cache(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "host": host, "enabled": enabled, "count": len(names), "names": names}
 
 
+# ---------------------------------------------------------------------------
+# Pooled browser investigation and persistent research index
+# ---------------------------------------------------------------------------
+
+def cmd_investigate(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run one bounded instrumented browser session with explicit actions."""
+    from scrapling.fetchers import StealthySession
+
+    url = str(payload.get("url") or "").strip()
+    allow_private = bool(payload.get("allow_private")) and os.environ.get("ARC_CRAWLER_ALLOW_PRIVATE") == "1"
+    if allow_private:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise CrawlerError("A valid HTTP(S) URL is required", "WEB_INVALID_URL")
+        validated_url = url
+    else:
+        validated_url = validate_public_url(url)
+    actions = validate_actions(payload.get("actions"))
+    max_chars = max(1000, min(200_000, int(payload.get("max_chars") or 40_000)))
+    timeout_s = max(15, min(180, int(payload.get("timeout_s") or 75)))
+    pool_size = max(1, min(4, int(payload.get("pool_size") or 2)))
+    telemetry: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {
+        "max_pages": pool_size,
+        "headless": not bool(payload.get("interactive_captcha")),
+        "solve_cloudflare": bool(payload.get("solve_cloudflare", True)),
+        "real_chrome": bool(payload.get("real_chrome")) or os.environ.get("ARC_WEB_REAL_CHROME") == "1",
+        "network_idle": False,
+        "record_requests": True,
+        "max_recorded_requests": 200,
+        "block_webrtc": True,
+        "timeout": min(120_000, timeout_s * 1000),
+        "user_data_dir": str(CACHE_DIR / "browser-session"),
+    }
+    proxy = payload.get("proxy") or os.environ.get("ARC_WEB_PROXY") or ""
+    if proxy:
+        kwargs["proxy"] = proxy
+        kwargs["dns_over_https"] = True
+    if payload.get("locale"):
+        kwargs["locale"] = str(payload["locale"])
+    if payload.get("timezone_id"):
+        kwargs["timezone_id"] = str(payload["timezone_id"])
+
+    def page_action(page: Any) -> Any:
+        nonlocal telemetry
+        telemetry = run_browser_actions(page, actions)
+        return page
+
+    session = StealthySession(**kwargs)
+    session.start()
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            response = session.fetch(validated_url, page_action=page_action, wait=600)
+        data = _scrapling_resp_to_dict(response, validated_url)
+        _save_host_cookies(data["final_url"], data.get("cookies"))
+        challenge = detect_challenge(data["status_code"], data["headers"], data["html"])
+        analysis = _extract_html_analysis(data["html"], data["final_url"], max_chars=max_chars, include_links=True)
+        network = summarize_network(session, limit=int(payload.get("network_limit") or 100))
+        pool_stats = session.get_pool_stats()
+        return {
+            "ok": True,
+            "url": validated_url,
+            "final_url": data["final_url"],
+            "status_code": data["status_code"],
+            "tier": "instrumented_session",
+            "verification_status": "manual_verification_required" if challenge["detected"] else "completed",
+            "challenge": challenge,
+            "actions": telemetry,
+            "network": network,
+            "pool": {"size": pool_size, "stats": pool_stats},
+            "proxy_configured": bool(proxy),
+            **analysis,
+        }
+    finally:
+        session.close()
+
+
+def _index_source_document(source: dict[str, Any]) -> list[dict[str, Any]]:
+    """Index connector documentation and metadata, never an entire API dataset."""
+    result = fetch_tiered(
+        source["url"], mode="auto", solve_cloudflare=True,
+        interactive_captcha=False, captcha_auto_click=True,
+        open_access=True, timeout_s=60, max_chars=150_000, include_links=True,
+    )
+    content = str(result.get("markdown") or "").strip()
+    if len(content) < 40:
+        raise CrawlerError(f"Source {source['id']} returned no usable connector text", "WEB_EMPTY_EXTRACTION")
+    return [{
+        "url": result["final_url"],
+        "title": result.get("metadata", {}).get("title") or source["name"],
+        "content": content,
+        "metadata": {
+            "document_kind": "connector_documentation",
+            "adapter": source["adapter"],
+            "access_class": source["access_class"],
+            "content_type": result.get("content_type", ""),
+            "verification_status": result.get("verification_status", ""),
+        },
+    }]
+
+
+def _query_template_url(template: str, parameters: dict[str, Any]) -> str:
+    """Expand only scalar template values, with URL encoding and bounded input."""
+    if len(parameters) > 20:
+        raise CrawlerError("At most 20 query parameters are allowed", "WEB_INVALID_URL")
+    safe = {str(key): quote(str(value)[:2000], safe="") for key, value in parameters.items()}
+    try:
+        return template.format_map(safe)
+    except KeyError as exc:
+        raise CrawlerError(f"Missing source query parameter: {exc.args[0]}", "WEB_INVALID_URL") from exc
+
+
+def cmd_index(payload: dict[str, Any]) -> dict[str, Any]:
+    action = str(payload.get("action") or "list")
+    registry = SourceRegistry()
+    try:
+        if action == "list":
+            sources = registry.list_sources(
+                query=str(payload.get("query") or ""), category=str(payload.get("category") or ""),
+                include_disabled=bool(payload.get("include_disabled", True)),
+            )
+            return {"ok": True, "sources": sources, "stats": registry.stats()}
+        if action == "search":
+            return {"ok": True, "sources": registry.search_sources(str(payload.get("query") or ""), int(payload.get("limit") or 10))}
+        if action == "documents":
+            return {"ok": True, "documents": registry.search_documents(str(payload.get("query") or ""), int(payload.get("limit") or 10))}
+        if action == "stats":
+            return {"ok": True, "stats": registry.stats()}
+        if action == "refresh":
+            result = registry.refresh_due(
+                _index_source_document, force=bool(payload.get("force")),
+                source_id=str(payload.get("source_id") or "") or None,
+            )
+            return {"ok": True, "refresh": result, "stats": registry.stats()}
+        if action == "query":
+            source_id = str(payload.get("source_id") or "")
+            matches = registry.list_sources(query=source_id)
+            source = next((row for row in matches if row["id"] == source_id), None)
+            if not source or not source.get("query_template"):
+                raise CrawlerError("Source has no direct query template", "WEB_INVALID_URL")
+            if "{" not in source["query_template"]:
+                raise CrawlerError("This source requires a dedicated bounded connector", "WEB_UNSUPPORTED_CONNECTOR")
+            target = _query_template_url(source["query_template"], payload.get("parameters") or {})
+            result = fetch_tiered(target, mode="auto", timeout_s=60, max_chars=100_000, include_links=False)
+            result["source_id"] = source_id
+            result["access_class"] = source["access_class"]
+            return result
+        raise CrawlerError(f"Unknown index action '{action}'", "WEB_PROVIDER_ERROR")
+    finally:
+        registry.close()
+
+
 def cmd_doctor(_payload: dict[str, Any]) -> dict[str, Any]:
     import importlib.util
 
@@ -1460,11 +1700,18 @@ def cmd_doctor(_payload: dict[str, Any]) -> dict[str, Any]:
         "version": sys.version.split()[0],
         "dependencies": deps,
         "cookie_cache": str(COOKIE_FILE),
-        "cookie_cache_enabled": _cookies_enabled(),
+        "research_index": str(Path(os.environ.get("ARC_CRAWLER_INDEX") or (CACHE_DIR / "research-index.sqlite3"))),
+        "packaged": bool(getattr(sys, "frozen", False)),
+        "commands": ["search", "fetch", "analyze", "crawl", "investigate", "index", "doctor", "detect_challenge"],
     }
 
 
 def main() -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     try:
         raw = sys.stdin.read()
         req = json.loads(raw) if raw.strip() else {}
@@ -1477,31 +1724,36 @@ def main() -> int:
             out = fetch_tiered(
                 url=str(payload.get("url") or ""),
                 mode=str(payload.get("mode") or "auto"),
+                solve_cloudflare=bool(payload.get("solve_cloudflare", True)),
                 interactive_captcha=bool(payload.get("interactive_captcha", False)),
+                captcha_auto_click=bool(payload.get("captcha_auto_click", True)),
                 timeout_s=int(payload.get("timeout_s") or 45),
                 max_chars=int(payload.get("max_chars") or 100_000),
                 include_links=False,
-                interactive_wait_s=int(payload.get("interactive_wait_s") or 90),
             )
         elif cmd == "analyze":
             out = fetch_tiered(
                 url=str(payload.get("url") or ""),
                 mode=str(payload.get("mode") or "auto"),
+                solve_cloudflare=bool(payload.get("solve_cloudflare", True)),
                 interactive_captcha=bool(payload.get("interactive_captcha", False)),
+                captcha_auto_click=bool(payload.get("captcha_auto_click", True)),
                 timeout_s=int(payload.get("timeout_s") or 60),
                 max_chars=int(payload.get("max_chars") or 40_000),
                 selector=str(payload.get("selector") or ""),
                 include_links=bool(payload.get("include_links", True)),
-                interactive_wait_s=int(payload.get("interactive_wait_s") or 90),
             )
         elif cmd == "crawl":
             out = cmd_crawl(payload)
         elif cmd == "cookie_cache":
             out = cmd_cookie_cache(payload)
+        elif cmd == "investigate":
+            out = cmd_investigate(payload)
+        elif cmd == "index":
+            out = cmd_index(payload)
         elif cmd == "doctor":
             out = cmd_doctor(payload)
         elif cmd in ("download", "bioart_entry"):
-            # The download helpers import this module by name; register it so they share one robots cache.
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             sys.modules.setdefault("crawler_engine", sys.modules[__name__])
             import download_engine

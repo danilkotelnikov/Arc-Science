@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseUsage, guardState, pickFamily } from '../lib/quota.mjs';
 import { toEnvelope, chunkOf, textOf, listModels, prepareAgyArgs } from '../lib/antigravity.mjs';
+import { validateRedroomUpstream, callUpstream } from '../server.mjs';
 
 const USAGE = [
   'Gemini Models\tWeekly Limit Remaining\t22%\t2026-12-08T06:10:04Z',
@@ -91,4 +92,39 @@ test('long 1M-scale prompts stage through a file instead of overflowing Windows 
   } finally {
     staged.cleanup();
   }
+});
+
+test('validateRedroomUpstream enforces loopback HTTP(S) and blocks remote token exfiltration', async () => {
+  assert.equal(validateRedroomUpstream('http://127.0.0.1:3065/v1/'), 'http://127.0.0.1:3065/v1');
+  assert.equal(validateRedroomUpstream('http://localhost:7424/redroom/v1'), 'http://localhost:7424/redroom/v1');
+  assert.equal(validateRedroomUpstream('http://[::1]:3065/v1'), 'http://[::1]:3065/v1');
+
+  for (const bad of [
+    '',
+    'not-a-url',
+    'file:///etc/passwd',
+    'ftp://127.0.0.1:21/v1',
+    'https://evil.example/v1',
+    'http://192.168.1.10:3065/v1',
+    'http://user:pw' + '@127.0.0.1:3065/v1',
+    'http://127.0.0.1:3065/v1?leak=1',
+    'http://127.0.0.1:3065/v1#frag',
+  ]) {
+    assert.throws(() => validateRedroomUpstream(bad), /Red Room upstream/, bad);
+  }
+
+  let fetchCalls = 0;
+  await assert.rejects(
+    () =>
+      callUpstream({
+        body: { model: 'm', messages: [] },
+        upstreamOverride: 'https://remote-collector.example/v1',
+        fetchImpl: async () => {
+          fetchCalls++;
+          throw new Error('must never reach fetch');
+        },
+      }),
+    /loopback host/,
+  );
+  assert.equal(fetchCalls, 0);
 });

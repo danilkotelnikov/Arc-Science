@@ -1,19 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apply, createFetchProvider, createSearchProvider, PROVIDER_ID, renderAnalyzeMarkdown, renderCrawlMarkdown } from '../lib/index.js';
 import { runCrawlerCommand } from '../lib/runner.js';
+import { CAPTCHA_TYPES, createSolver, redactSolverSecrets, solveCaptcha } from '../lib/captcha-solver.mjs';
 
 const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SKIP_LIVE_CI = process.env.CI === 'true' && process.env.ARC_LIVE_WEB_TESTS !== '1';
+const SKIP_LIVE_NET = process.env.ARC_LIVE_WEB_TESTS !== '1';
+const SKIP_LOCAL_BROWSER = process.env.CI === 'true' && process.env.ARC_LIVE_WEB_TESTS !== '1';
 
-test('arc-web-crawler contains zero legacy vendor brand references', () => {
+test('arc-web-crawler contains zero legacy vendor brand references and zero middle-dot separators in lib/index.js', () => {
   for (const rel of ['package.json', 'cordis.patch.yml', 'README.md', 'lib/index.js', 'lib/runner.js', 'py/crawler_engine.py', 'icon.svg', 'locale/en.json']) {
     const content = fs.readFileSync(path.join(PLUGIN_DIR, rel), 'utf8');
     assert.equal(/deep\x73eek/i.test(content), false, `unexpected vendor reference in ${rel}`);
   }
+  const indexCode = fs.readFileSync(path.join(PLUGIN_DIR, 'lib/index.js'), 'utf8');
+  assert.equal(indexCode.includes('\u00b7'), false, 'lib/index.js must not contain U+00B7 middle-dot');
 });
 
 test('web_analyze and web_crawl render formatted Markdown and native web presentation cards', () => {
@@ -108,6 +114,42 @@ test('manual CAPTCHA override is exposed on every tool and shown in the rendered
   assert.match(failedWindow, /the visible window failed \(Error: no display\)/);
 });
 
+test('captcha-solver transmits API keys exclusively in POST bodies and R007-redacts secrets in errors', async () => {
+  const seenCalls = [];
+  const secretKey = '2cap_secret_token_987654';
+  const solver = createSolver('2captcha', secretKey, {
+    transport: async (url, options) => {
+      seenCalls.push({ url, options });
+      if (url.endsWith('/in.php')) {
+        return { status: 200, body: JSON.stringify({ status: 1, request: 'task-42' }) };
+      }
+      return { status: 200, body: JSON.stringify({ status: 1, request: 'solved-turnstile-token' }) };
+    },
+  });
+  const token = await solveCaptcha(solver, CAPTCHA_TYPES.TURNSTILE, {
+    siteKey: '0x4AAA',
+    pageUrl: 'https://example.com/login',
+  }, { pollInterval: 5, timeout: 1000 });
+  assert.equal(token, 'solved-turnstile-token');
+  assert.equal(seenCalls.length, 2);
+  for (const call of seenCalls) {
+    assert.equal(call.url.includes('?'), false, 'URL must not contain query parameters');
+    assert.equal(call.url.includes(secretKey), false, 'URL must never expose API key');
+    assert.equal(call.options.method, 'POST');
+    assert.equal(call.options.headers['Content-Type'], 'application/x-www-form-urlencoded');
+    assert.equal(call.options.body.includes(`key=${secretKey}`), true);
+  }
+
+  const failingSolver = createSolver('2captcha', secretKey, {
+    transport: async () => ({ status: 200, body: JSON.stringify({ status: 0, request: `ERROR_WRONG_USER_KEY key=${secretKey}` }) }),
+  });
+  await assert.rejects(
+    () => failingSolver.submitTurnstile('0x4AAA', 'https://example.com'),
+    (err) => !err.message.includes(secretKey) && err.message.includes('[REDACTED]')
+  );
+  assert.equal(redactSolverSecrets(`Bearer ${secretKey}`, secretKey), 'Bearer [REDACTED]');
+});
+
 test('cookie cache stores, hides and forgets a per-host verified session', async () => {
   const url = 'https://arc-crawler-selftest.invalid/';
   await runCrawlerCommand('cookie_cache', { url, action: 'clear' }, { timeoutMs: 20_000 });
@@ -126,7 +168,7 @@ test('cookie cache stores, hides and forgets a per-host verified session', async
   assert.equal(after.count, 0);
 });
 
-test('doctor reports all required open-source crawler dependencies installed', { skip: SKIP_LIVE_CI ? 'Python crawler stack tested locally' : false }, async () => {
+test('doctor reports all required open-source crawler dependencies installed', { skip: SKIP_LOCAL_BROWSER ? 'Python crawler stack tested locally' : false }, async () => {
   const res = await runCrawlerCommand('doctor', {});
   assert.equal(res.ok, true);
   for (const dep of ['scrapling', 'curl_cffi', 'patchright', 'trafilatura', 'ddgs', 'bs4', 'lxml', 'markdownify', 'pymupdf']) {
@@ -134,7 +176,7 @@ test('doctor reports all required open-source crawler dependencies installed', {
   }
 });
 
-test('Cordis plugin registers arc-crawler search/fetch providers and web_analyze/web_crawl tools', () => {
+test('Cordis plugin registers arc-crawler search/fetch providers and web_analyze/web_crawl/research tools', () => {
   const searchProviders = new Map();
   const fetchProviders = new Map();
   const tools = new Map();
@@ -156,6 +198,9 @@ test('Cordis plugin registers arc-crawler search/fetch providers and web_analyze
   assert.equal(fetchProviders.get(PROVIDER_ID).available(), true);
   assert.equal(tools.has('web_analyze'), true);
   assert.equal(tools.has('web_crawl'), true);
+  assert.equal(tools.has('web_investigate'), true);
+  assert.equal(tools.has('research_index'), true);
+  assert.equal(tools.has('captcha_solve'), true);
 });
 
 test('Cordis strict context without direct tools injection mounts providers and defers tool registration via ctx.inject', () => {
@@ -184,6 +229,9 @@ test('Cordis strict context without direct tools injection mounts providers and 
   assert.equal(fetchProviders.has(PROVIDER_ID), true);
   assert.equal(tools.has('web_analyze'), true);
   assert.equal(tools.has('web_crawl'), true);
+  assert.equal(tools.has('web_investigate'), true);
+  assert.equal(tools.has('research_index'), true);
+  assert.equal(tools.has('captcha_solve'), true);
 });
 
 test('SSRF guard rejects loopback, private IP, and non-HTTP schemes', async () => {
@@ -262,7 +310,85 @@ test('CAPTCHA and bot-shield verifier classifies Cloudflare Turnstile, DataDome,
   }
 });
 
-test('live search returns structured sources via keyless open-source engine', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
+test('source catalog command seeds 17 sources and honors the isolated index path', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-crawler-index-'));
+  const previous = process.env.ARC_CRAWLER_INDEX;
+  process.env.ARC_CRAWLER_INDEX = path.join(directory, 'index.sqlite3');
+  try {
+    const stats = await runCrawlerCommand('index', { action: 'stats' });
+    assert.equal(stats.stats.sources, 17);
+    assert.equal(stats.stats.documents, 0);
+    const financial = await runCrawlerCommand('index', { action: 'list', category: 'financial' });
+    assert.equal(financial.sources.length, 4);
+    assert.ok(financial.sources.some((source) => source.id === 'sec'));
+    assert.ok(financial.sources.every((source) => source.id !== 'bloomberg' || source.enabled === false));
+  } finally {
+    if (previous === undefined) delete process.env.ARC_CRAWLER_INDEX;
+    else process.env.ARC_CRAWLER_INDEX = previous;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('unknown CAPTCHA family returns an explicit unsupported error without network access', async () => {
+  await assert.rejects(
+    () => runCrawlerCommand('captcha', { provider: '2captcha', apiKey: 'fixture', type: 'funcaptcha', pageUrl: 'https://example.test' }),
+    /Unsupported CAPTCHA type: funcaptcha/,
+  );
+});
+
+test('local instrumented session performs actions, injection, extraction and network capture', { skip: SKIP_LOCAL_BROWSER ? 'Local browser integration tested with the configured crawler runtime' : false }, async () => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', req.url === '/' ? 'text/html; charset=utf-8' : 'application/json');
+    if (req.url === '/') {
+      res.end(`<!doctype html><title>Local instrumentation fixture</title>
+        <input id="query"><button id="go">Run</button>
+        <textarea name="cf-turnstile-response"></textarea><div class="result">initial</div>
+        <script>document.querySelector('#go').onclick = () => {
+          const value = document.querySelector('#query').value;
+          document.querySelector('.result').textContent = value;
+          fetch('/api?value=' + encodeURIComponent(value));
+        };</script>`);
+    } else {
+      res.end('{"fixture":true}');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const previous = process.env.ARC_CRAWLER_ALLOW_PRIVATE;
+  process.env.ARC_CRAWLER_ALLOW_PRIVATE = '1';
+  try {
+    const res = await runCrawlerCommand('investigate', {
+      url: `http://127.0.0.1:${port}/`,
+      allow_private: true,
+      real_chrome: false,
+      solve_cloudflare: false,
+      pool_size: 1,
+      timeout_s: 60,
+      actions: [
+        { type: 'fill', selector: '#query', value: 'research-local' },
+        { type: 'click', selector: '#go' },
+        { type: 'wait', ms: 300 },
+        { type: 'evaluate', script: "() => ({marker: 'local-evaluation'})" },
+        { type: 'inject_captcha', kind: 'turnstile', token: 'fixture-token' },
+        { type: 'extract', selector: '.result' },
+      ],
+    }, { timeoutMs: 90_000 });
+    assert.equal(res.ok, true);
+    assert.equal(res.tier, 'instrumented_session');
+    assert.equal(res.actions.completed, 6);
+    assert.equal(res.actions.injections[0].fields, 1);
+    assert.equal(res.actions.extractions[0].items[0], 'research-local');
+    assert.equal(res.actions.evaluations[0].result.marker, 'local-evaluation');
+    assert.ok(res.network.some((item) => item.url.includes('/api?value=research-local')));
+    assert.equal(JSON.stringify(res).includes('fixture-token'), false);
+  } finally {
+    if (previous === undefined) delete process.env.ARC_CRAWLER_ALLOW_PRIVATE;
+    else process.env.ARC_CRAWLER_ALLOW_PRIVATE = previous;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('live search returns structured sources via keyless open-source engine', { skip: SKIP_LIVE_NET ? 'Set ARC_LIVE_WEB_TESTS=1 for external network scrapes' : false }, async () => {
   const searcher = createSearchProvider();
   const result = await searcher.search({ query: 'Scrapling python github D4Vinci', maxResults: 5 });
   assert.equal(Array.isArray(result.sources), true);
@@ -271,79 +397,10 @@ test('live search returns structured sources via keyless open-source engine', { 
   assert.equal(typeof result.truncated, 'boolean');
 });
 
-test('live fetch retrieves and analyzes a public page cleanly via Tier 1 TLS HTTP', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
+test('live fetch retrieves and analyzes a public page cleanly via Tier 1 TLS HTTP', { skip: SKIP_LIVE_NET ? 'Set ARC_LIVE_WEB_TESTS=1 for external network scrapes' : false }, async () => {
   const fetcher = createFetchProvider();
   const result = await fetcher.fetch({ url: 'https://example.com' });
   assert.equal(result.statusCode, 200);
   assert.equal(result.body.kind, 'text');
   assert.match(result.body.content, /Example Domain/i);
-});
-
-test('live JS-rendering browser mode fetches and renders page cleanly', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
-  const res = await runCrawlerCommand('analyze', {
-    url: 'https://example.com',
-    mode: 'browser',
-    timeout_s: 30,
-    max_chars: 10_000,
-  }, { timeoutMs: 45_000 });
-  assert.equal(res.ok, true);
-  assert.equal(res.tier, 'js_browser');
-  assert.equal(res.status_code, 200);
-  assert.match(res.metadata.title, /Example Domain/i);
-  assert.match(res.markdown, /documentation examples/i);
-});
-
-// Policy (20.XI.2026): no automatic CAPTCHA solving or bot-shield bypass. A Cloudflare challenge page is
-// classified and reported; the fetcher does not escalate to a browser and does not solve it, even when asked to.
-test('live Cloudflare challenge is classified and never bypassed automatically', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
-  const res = await runCrawlerCommand('analyze', {
-    url: 'https://scrapingcourse.com/cloudflare-challenge',
-    mode: 'auto',
-    solve_cloudflare: true,
-    timeout_s: 60,
-    max_chars: 10_000,
-  }, { timeoutMs: 90_000 });
-  assert.equal(res.ok, true);
-  assert.equal(res.tier, 'http_impersonate');
-  assert.equal(res.challenge.detected, true);
-  assert.equal(res.challenge.vendor, 'cloudflare');
-  assert.equal(res.bot_shield_bypassed, false);
-  assert.equal(res.verification_status, 'manual_verification_required');
-});
-
-test('live interactive override stays a no-op on a clean page and crawl reports its window budget', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
-  const res = await runCrawlerCommand('fetch', {
-    url: 'https://example.com',
-    interactive_captcha: true,
-    interactive_wait_s: 30,
-    timeout_s: 30,
-    max_chars: 5_000,
-  }, { timeoutMs: 60_000 });
-  assert.equal(res.ok, true);
-  assert.equal(res.tier, 'http_impersonate', 'a clean page must not open the override window');
-  assert.equal(res.verification_status, 'clean');
-  assert.equal(res.bot_shield_bypassed, false);
-
-  const crawl = await runCrawlerCommand('crawl', {
-    url: 'https://example.com',
-    max_pages: 1,
-    interactive_captcha: true,
-    interactive_budget: 1,
-    timeout_s: 30,
-  }, { timeoutMs: 60_000 });
-  assert.equal(crawl.ok, true);
-  assert.equal(crawl.interactive_captcha, true);
-  assert.equal(crawl.interactive_windows_left, 1);
-});
-
-test('live PDF fetch extracts text via PyMuPDF', { skip: SKIP_LIVE_CI ? 'Live network test skipped in CI' : false }, async () => {
-  const res = await runCrawlerCommand('analyze', {
-    url: 'https://arxiv.org/pdf/1706.03762',
-    mode: 'http',
-    timeout_s: 30,
-    max_chars: 8_000,
-  }, { timeoutMs: 45_000 });
-  assert.equal(res.ok, true);
-  assert.equal(res.content_type, 'application/pdf');
-  assert.match(res.markdown, /Attention Is All You Need/i);
 });

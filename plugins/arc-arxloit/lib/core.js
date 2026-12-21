@@ -68,9 +68,10 @@ export function loadDatasets() {
 }
 
 export function luhnValid(digits) {
-  if (typeof digits !== 'string' || digits.length < 12 || digits.length > 19 || !/^\d+$/.test(digits)) {
+  if (typeof digits !== 'string' || digits.length < 13 || digits.length > 19 || !/^\d+$/.test(digits)) {
     return false;
   }
+  if (/^0+$/.test(digits)) return false;
   let sum = 0;
   let alt = false;
   for (let i = digits.length - 1; i >= 0; i--) {
@@ -92,14 +93,66 @@ export function maskPAN64(digits) {
 }
 
 const SECRET_RES = [
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi,
-  /\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,})/g,
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  /\bAQAAANCMnd8BFdERjHoAwE[A-Za-z0-9+/=_-]{16,}/g,
+  /\b((?:Set-)?Cookie[ \t]*:[ \t]*)[^\r\n]+/gi,
+  /\b(__Secure-1PSID(?:TS|CC)?|__Secure-3PSID|SAPISID|HSID|SSID|APISID|SID|OSID|cf_clearance|sessionid|connect\.sid)[ \t]*=[ \t]*[^;\s"']+/gi,
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\b(?:cmt_[0-9a-f]{16,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})/gi,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@/gi,
+  /\b[\w.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|apikey|private[_-]?key|credential)[\w.-]*[ \t]*[:=][ \t]*(?:"[^\s"']{4,}"|'[^\s"']{4,}'|[^\s"']{4,})/gi,
 ];
 
 const PAN_CANDIDATE_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
 
 export function redactAndMask(input) {
+  if (Array.isArray(input)) {
+    let secretsRedacted = 0;
+    let pansMasked = 0;
+    const content = input.map((part) => {
+      if (typeof part === 'string') {
+        const r = redactAndMask(part);
+        secretsRedacted += r.secretsRedacted;
+        pansMasked += r.pansMasked;
+        return r.text;
+      }
+      if (!part || typeof part !== 'object') return part;
+      const clone = { ...part };
+      if (typeof clone.text === 'string') {
+        const r = redactAndMask(clone.text);
+        clone.text = r.text;
+        secretsRedacted += r.secretsRedacted;
+        pansMasked += r.pansMasked;
+      }
+      if (typeof clone.content === 'string') {
+        const r = redactAndMask(clone.content);
+        clone.content = r.text;
+        secretsRedacted += r.secretsRedacted;
+        pansMasked += r.pansMasked;
+      } else if (Array.isArray(clone.content)) {
+        const r = redactAndMask(clone.content);
+        clone.content = r.content;
+        secretsRedacted += r.secretsRedacted;
+        pansMasked += r.pansMasked;
+      }
+      if (typeof clone.input === 'string') {
+        const r = redactAndMask(clone.input);
+        clone.input = r.text;
+        secretsRedacted += r.secretsRedacted;
+        pansMasked += r.pansMasked;
+      }
+      if (clone.function && typeof clone.function === 'object' && typeof clone.function.arguments === 'string') {
+        const r = redactAndMask(clone.function.arguments);
+        clone.function = { ...clone.function, arguments: r.text };
+        secretsRedacted += r.secretsRedacted;
+        pansMasked += r.pansMasked;
+      }
+      return clone;
+    });
+    return { text: '', content, secretsRedacted, pansMasked };
+  }
+
   let text = String(input ?? '');
   let secretsRedacted = 0;
   let pansMasked = 0;

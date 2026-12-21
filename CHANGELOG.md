@@ -1,29 +1,37 @@
 # Changelog
 
-All notable changes to Arc Harness are listed here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Starting with `0.6.0`, every Arc Harness package, plugin, native Go/Rust binary, Electron shell archive, and release bundle shares one canonical version defined in `VERSION` and enforced by `scripts/version-sync.mjs`.
+All notable changes to Arc Harness are listed here. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Starting with `0.6.0`, every Arc Harness package, plugin, pure-Rust binary, Electron shell archive, and release bundle shares one canonical version defined in `VERSION` and enforced by `scripts/version-sync.mjs`.
 
 ## [Unreleased]
 
-## [0.8.0-alpha.1] - 2026-12-16
+## [0.8.0] - 2026-12-21
 
 ### Added
 
-- **Archer native computer-use utility (`native/archer`)**: Windows capture protection, pointer and Unicode input, clipboard, GDI screen capture, default-deny capture policy, Deixis-0.8B grounding prompt/parser/client, and a local JSON-RPC command server.
-- **Embedded Arc Donut browser (`native/arc-donut`)**: AGPL-3.0 Donut fork with local automation entitlement override and loopback API for profiles, `open-url`, and `storage-state`.
+- **Pure-Rust streaming gateway and keeper (`native/arc-gateway-rs`)**: replaces the retired Go gateway with true chunk-by-chunk live `text/event-stream` SSE pass-through, incremental `thought_signature` capture, 240 s reasoning timeouts, 64 MiB response caps, and a `run` keeper mode (`127.0.0.1:7423`) supervising `serve` (`127.0.0.1:7424`).
+- **Pure-Rust MIT computer-use and Donut browser daemons (`native/archer`)**: Windows capture protection, pointer and Unicode input, clipboard, GDI screen capture, default-deny capture policy, Deixis-0.8B grounding client, JSON-RPC server, and pure-Rust MIT `donut-browser-daemon` and `donutbrowser` binaries replacing the retired external AGPL `native/arc-donut` submodule.
+- **Phase 8 agentic SOTA verification upgrades (`plugins/arc-hoh`, `native/arc-hoh-core`, `native/arc-runtime`)**:
+  - `hoh_research` receipt ledger and `hoh_freeze` research-coverage precondition (`research-gate.js`).
+  - 10-family canonical model inference (`inferKnownFamily`) and `T3` cross-family pairing for `muse-wonder-full-1.0` (`/muse`) and `gpt-6.3-astra` (`/gpt`).
+  - PACE directional equal-compute parity and operator attention-tax gate (`evaluateComputeParity`, `arXiv:2611.17610`, `arXiv:2612.13801`).
+  - Leakage-aware finite-sample conformal calibration (`conformalPredictionBand`, `arXiv:2612.27189`).
+  - Five-level monotone taint lattice adding `untrusted_subagent` (`SecMAS`, `arXiv:2611.17883`).
+  - `FileLeaseTable` writable-role guard (`lead`, `builder`, `lean-prover`, `integrator`), OS-consistent path normalization, TTL lease expiration, and `releaseAllForAgent` orphan crash recovery (`ACAP`, `arXiv:2611.31205`).
+  - Validated 13-state `TASK_TRANSITIONS` and transitive multi-hop `depends_on` retraction detection plus `arXiv`/`PMID`/`DOI` identifier support in `claims.js`.
+- **Enterprise `arc doctor` audit (`tools/doctor.mjs`, `native/arc-cli`)**: deterministic four-axis health check verifying single-directory zero-legacy layout, Roadmap Phases 0 to 8, frontend accessibility and Visual Floor rules, and backend streaming, security, and live gateway invariants.
 - **Automated research (`plugins/arc-web-crawler`)**: concurrent search/fetch hook (`arc.research.v1`), persistent research scheduler, and queue worker with bounded retries.
-- **RedRoom-scoped security tool records (`plugins/arc-arxloit`)**: thirteen tools moved into ArXloit data with non-empty verified archives, including a refreshed Exploitarium archive. `arxloit_security_tools` exposes the manifest.
-- **Workflow slash commands (`plugins/arc-core`)**: `/workflow` plus shortcuts for persistent mode, swarm with pre-QA, plan/free execution, DefSec, OffSec, and science scope, with atomic conflict errors.
+- **RedRoom-scoped security tool records (`plugins/arc-arxloit`)**: thirteen tools moved into ArXloit data with non-empty verified archives and `arxloit_security_tools`.
+- **General-purpose workflow slash commands (`plugins/arc-core`, `native/arc-runtime`)**: `/muse`, `/gpt`, `/goal`, `/plan`, `/grill-me`, `/boost`, `/learn`, and `/workflow` plus flag shortcuts with `16x16` inline SVG icons and pure non-mutating `validateFlags`.
 
 ### Fixed
 
-- **UI rendering**: release highlights render as safe Markdown instead of raw text; Memory map scrolls and shows full descriptions; Add-ons lists 0.8.0 capabilities and full descriptions; Cammut has visible labels, helper text, full tool descriptions, and readable observer views.
-- **Advanced settings**: removed the Open Benchmark results section entirely.
-- **Queue delivery**: steering on an idle turn falls back to a follow-up, and pending next-step messages are claimed when next-turn is empty.
-- **A2API**: local account and refresh helpers; session refresh through the embedded Donut profile.
+- **UI rendering and Browser-OAuth**: release highlights render as safe Markdown; Memory table-cards use Roman-month dates; Browser-OAuth sign-in for Muse Code, Google AI Ultra, A2API, and Cammut is wired across the right console, model switcher, and `Settings -> Connections`; `[P60]` privacy scrub keeps default account labels email-free.
+- **Updater and release bundler (`plugins/arc-core/lib/updater.js`, `tools/release-bundle.mjs`, `tools/install.mjs`)**: includes all ten built-in plugins (`arc-a2api` added) and stages/installs all nine pure-Rust binaries plus the `arc-gateway` keeper alias across `ArcGateway/`, `<appDir>/bin/`, and `~/.arc/bin/`.
+- **GitHub Actions CI and PR screening (`.github/workflows/`)**: upgrades retired `macos-14` runner to `macos-15`, sets up Python 3.12 for crawler tests, excludes lockfiles and generated fixture data from Macroscope diff billing, and adds `.github/workflows/release.yml`.
 
-### Changed
+### Removed
 
-- Version is now `0.8.0-alpha.1`; all 0.8.0 features are alpha-channel.
+- Consolidated repository into `ArcHarnessApp` and removed legacy Go `native/arc-gateway/`, external AGPL `native/arc-donut/` submodule, `.gitmodules`, and unused prototype scripts (`tools/arc-native.mjs`, `tools/plan-gates.mjs`, `tools/cammut-cyber-setup.mjs`, `tools/model-names.mjs`, `tools/arcmail/`).
 
 ## [0.7.0] - 2026-12-09
 

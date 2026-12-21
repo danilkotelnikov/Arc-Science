@@ -823,8 +823,9 @@ test('50. blind files are pinned: an edit to blind3 or ru-blind makes a new spli
   assert.deepEqual([pin(BLIND4), pin(F102_BLIND2), pin(RU_BLIND2)], GEMINI_PINS);
 });
 
-test('51. prose gate, F102: a null result passes, and no undercut repair removes a sentence without notice', async () => {
-  const { rewriteFormulaicProse } = await import('../lib/console.js');
+test('51. prose gate, F102: a null result passes, rewriteFormulaicProse is deleted, and undercut detector marks sentences without mutating', async () => {
+  const consoleMod = await import('../lib/console.js');
+  assert.equal('rewriteFormulaicProse' in consoleMod, false, 'forbidden regex synonym paraphraser deleted');
   const safety = 'The drug lowered blood pressure. No adverse events were reported.';
   assert.equal(proseGate(safety).ok, true);
   assert.deepEqual([proseRepair(safety).text, proseRepair(safety).removed], [safety, []]);
@@ -834,15 +835,9 @@ test('51. prose gate, F102: a null result passes, and no undercut repair removes
   const many = proseRepair('The model is built. Not trained.\nThe code is written. Nothing has been run.');
   assert.deepEqual(many.removed.map((r) => [r.line, r.sentence]), [[1, 'Not trained.'], [2, 'Nothing has been run.']]);
   assert.deepEqual(proseRepair('Not trained.').removed, [], 'a text is never emptied, so nothing is removed');
-  // the console rewrite keeps a sentence that a rule would remove, and the detector marks it for the writer
-  for (const text of ['Not trained.', 'The model is built. Not trained.', 'The model is built. Not trained. Nothing has been run.', safety]) {
-    assert.equal(rewriteFormulaicProse(text), text, text);
-  }
-  assert.ok(detectFormulaicProse(rewriteFormulaicProse('The model is built. Not trained.')).findings.some((f) => f.kind === 'self-undercut'));
-  // a shortened sentence is named too, and the console rewrite keeps it whole for its detector
+  assert.ok(detectFormulaicProse('The model is built. Not trained.').findings.some((f) => f.kind === 'self-undercut'));
   const tail = 'The pipeline covers data loading, preprocessing and what has not been tested.';
   assert.deepEqual(proseRepair(tail).cut, [{ line: 1, sentence: tail, now: 'The pipeline covers data loading and preprocessing.' }]);
-  assert.equal(rewriteFormulaicProse(tail), tail);
   assert.ok(detectFormulaicProse(tail).findings.some((f) => f.kind === 'self-undercut'));
   // the repair command names every removed and shortened sentence on stderr
   const file = path.join(os.tmpdir(), `prose-repair-${process.pid}.md`);
@@ -900,10 +895,6 @@ test('53. prose gate, two bands (S049): only the clear core blocks; a null resul
   assert.deepEqual([proseRepair(safety).text, proseRepair(safety).changed], [safety, 0]);
   const both = proseRepair('The model is built. Not trained, and no adverse events were reported.');
   assert.deepEqual([both.text, both.unresolved], ['The model is built. Not trained, and no adverse events were reported.', 1], 'a sentence with a block and a mark goes whole to a writer');
-  const { rewriteFormulaicProse } = await import('../lib/console.js');
-  // review wf_4ff83c09-a12: the phrase rules ("not X, but Y", "rather than") cut marked sentences; now they skip them
-  for (const s of [safety, 'Other groups have not reported it so far, but we did.', 'Calls are not recorded rather than stored.']) assert.equal(rewriteFormulaicProse(s), s, s);
-  assert.equal(rewriteFormulaicProse('The tool is not a toy, but a method.'), 'The tool is a method.', 'a clean sentence still gets the phrase rules');
   // a rewrite keeps the clause of an exception mark; it may fix a block in the same sentence, and it may drop a subject mark
   assert.deepEqual(verifyRewrite(safety, 'The drug lowered blood pressure.').reasons, ['removed marked sentence: No adverse events were reported.']);
   assert.deepEqual(verifyRewrite(safety, `${safety} Its effect lasted.`).reasons, []);
@@ -1133,4 +1124,115 @@ test('62. apply host memory_recall and memory_retain reach Cammut via gateway, v
   assert.equal(rErr.ok, false);
   assert.equal(rErr.count, 0);
   assert.deepEqual(rErr.items, []);
+});
+
+test('63. Stage 1 P0-6, P1-3, P1-4: honest zero-state telemetry, -en noun prose-gate accuracy, R007 6+4 PAN/array redaction, CSRF guard, and toolpack.load authority', async () => {
+  const { createResearchSessionStore, serveConsoleRoute } = await import('../lib/console.js');
+  const { redactSecrets } = await import('../lib/memory-policy.js');
+
+  // 1. -en nouns/adjectives do not false-positive in proseGate
+  for (const clean of [
+    'The wooden rack holds ten tubes at 4 C.',
+    'The golden foil shields the open port.',
+    'No token is stored in plain text on disk.',
+  ]) {
+    assert.equal(proseGate(clean).ok, true, clean);
+  }
+  assert.equal(detectFormulaicProse('The assay uses a syringe \u2014 rather than a pump.').ok, false);
+
+  // 2. Honest zero-state telemetry when no ledger/library exists, and real counts when present
+  const emptyArc = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-zero-'));
+  try {
+    const emptyStore = createResearchSessionStore({
+      arcHome: emptyArc,
+      molecullageRoot: path.join(emptyArc, 'no-mol'),
+      live: false,
+    });
+    const zeroSnap = emptyStore.snapshot();
+    assert.equal(zeroSnap.molecullage.sources, 0);
+    assert.equal(zeroSnap.molecullage.domains, 0);
+    assert.equal(zeroSnap.release.candidateHash, '');
+    assert.notEqual(zeroSnap.release.candidateHash, '4fcea07');
+
+    // Live runtime mode (seedSample: false) has zero hardcoded camel-nanobody/A100 dummy seeds and reads real HoH ledger goals
+    const coldLiveSnap = createResearchSessionStore({
+      arcHome: emptyArc,
+      molecullageRoot: path.join(emptyArc, 'no-mol'),
+      live: true,
+      seedSample: false,
+    }).snapshot();
+    assert.deepEqual(coldLiveSnap.tree.branches, []);
+    assert.deepEqual(coldLiveSnap.claims.items, []);
+    assert.deepEqual(coldLiveSnap.evidence.items, []);
+    assert.equal(coldLiveSnap.prose.text, '');
+
+    fs.mkdirSync(path.join(emptyArc, 'hoh'), { recursive: true });
+    fs.writeFileSync(
+      path.join(emptyArc, 'hoh', 'ledger.jsonl'),
+      [
+        JSON.stringify({ seq: 1, ts: '2026-12-17T00:00:00Z', type: 'propose', goal: 'goal-stage1', hypothesis: 'Unify trees and close defects' }),
+        JSON.stringify({ seq: 2, ts: '2026-12-17T00:05:00Z', type: 'freeze', goal: 'goal-stage1', candidate: 'sha256:' + 'a'.repeat(64) }),
+        JSON.stringify({ seq: 3, ts: '2026-12-17T00:10:00Z', type: 'gate', goal: 'goal-stage1', verdict: 'accepted', checks: [{ id: 'c1', command: 'npm test', exit: 0, excerpt: 'pass' }] }),
+      ].join('\n') + '\n',
+    );
+    const ledgerLiveSnap = createResearchSessionStore({
+      arcHome: emptyArc,
+      molecullageRoot: path.join(emptyArc, 'no-mol'),
+      live: true,
+      seedSample: false,
+    }).snapshot();
+    assert.equal(ledgerLiveSnap.tree.branches.length, 1);
+    assert.match(ledgerLiveSnap.tree.branches[0].title, /goal-stage1/);
+    assert.equal(ledgerLiveSnap.evidence.items.length, 1);
+    assert.equal(ledgerLiveSnap.evidence.items[0].ref, 'npm test');
+
+    // Cross-site Origin on console/action and session/decisions is rejected (403)
+    const csrfRes = await serveConsoleRoute(
+      new Request('http://127.0.0.1:7777/api/arc-core/console/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+        body: JSON.stringify({ kind: 'decision', branchId: 'b-cdr3-loop', action: 'Drop' }),
+      }),
+      null,
+      emptyStore,
+    );
+    assert.equal(csrfRes.status, 403);
+  } finally {
+    fs.rmSync(emptyArc, { recursive: true, force: true });
+  }
+
+  // 3. R007 6+4 Luhn PAN + cookie + non-word base64 token + array content-block + memory.retain redaction
+  const samplePanSpaced = ['4532', '0151', '1283', '0366'].join(' ');
+  const samplePanCompact = ['4532', '015112830366'].join('');
+  const sampleKey = 'sk-' + 'proj-1234567890abcdefghijkl';
+  const sampleBearer = 'Bearer ' + 'topSecretToken123456==';
+  const redactedBlocks = redactSecrets([
+    { type: 'text', text: `Card ${samplePanSpaced} and Cookie: __Secure-1PSID=secretValue123456 and Authorization: Basic ++++////====++++` },
+  ]);
+  assert.equal(redactedBlocks.redacted, true);
+  assert.match(redactedBlocks.clean[0].text, /453201\*{6}0366/);
+  assert.doesNotMatch(redactedBlocks.clean[0].text, /secretValue123456/);
+  assert.doesNotMatch(redactedBlocks.clean[0].text, /\+\+\+\+\/\/\/\/====\+\+\+\+/);
+
+  const retainSrv = createArcCoreServer();
+  const retained = retainSrv.memory.retain({
+    text: `Service key ${sampleKey} and card ${samplePanCompact} verified.`,
+    context: `Authorization: ${sampleBearer}`,
+    tags: ['project:ArcHarness', 'date:2026-12-17', 'source:test'],
+  });
+  assert.equal(retained.ok, true);
+  assert.equal(retained.entry.text.includes(sampleKey), false);
+  assert.equal(retained.entry.text.includes(samplePanCompact), false);
+  assert.match(retained.entry.text, /453201\*{6}0366/);
+  assert.equal(retained.entry.context.includes('topSecretToken123456=='), false);
+
+  // 4. toolpack.load enforces hostScope.authorized even when providerSafeNames === false
+  const defs = buildHostToolDefinitions(createArcCoreServer(), false, {
+    toolpackScope: { authorized: false },
+  });
+  const loader = defs.find((d) => d.name === 'toolpack.load');
+  assert.ok(loader);
+  const denied = await loader.execute({ pack: 'chemistry', scope: { authorized: true } });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.rule, 'R009');
 });

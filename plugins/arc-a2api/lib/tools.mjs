@@ -81,8 +81,21 @@ export function renderToolCatalog(tools, { maxBytes = 24000 } = {}) {
   return { entries, text: lines.join('\n') };
 }
 
-export function toolInstructions(toolChoice, hasTools) {
+const NONCE_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+
+export function createToolNonce() {
+  return crypto.randomBytes(12).toString('hex');
+}
+
+function normalizeNonce(nonce) {
+  const value = String(nonce || '').trim();
+  return NONCE_PATTERN.test(value) ? value : '';
+}
+
+export function toolInstructions(toolChoice, hasTools, { nonce = '' } = {}) {
   if (!hasTools) return '';
+  const safeNonce = normalizeNonce(nonce);
+  const fenceTag = safeNonce ? `tool_call:${safeNonce}` : 'tool_call';
   let choice = 'auto';
   let forcedName = '';
   if (typeof toolChoice === 'string') choice = toolChoice;
@@ -101,11 +114,11 @@ export function toolInstructions(toolChoice, hasTools) {
     '[TOOLS]',
     'You can call the tools listed below. This is the only way to run code, read or write files, search the web, or use MCP services.',
     'To call a tool, reply with ONLY one fenced block in this exact shape:',
-    '```tool_call',
+    `\`\`\`${fenceTag}`,
     '{"name": "tool_name", "arguments": {"arg": "value"}}',
     '```',
     'For several tools in one turn use:',
-    '```tool_call',
+    `\`\`\`${fenceTag}`,
     '{"tool_calls": [{"name": "tool_name", "arguments": {"arg": "value"}}]}',
     '```',
     `${force} Never claim you lack tools: if a tool is needed, emit the block. After a tool result returns, inspect it; if the work is done, answer the user normally. Do not repeat a tool call whose result already shows success.`,
@@ -138,21 +151,23 @@ function capText(text, maxBytes) {
   return `${start}\n... [truncated ${value.length - start.length - end.length} chars] ...\n${end}`;
 }
 
-export function messagesToPrompt(messages, tools = [], { toolChoice = 'auto', maxBytes = MAX_PROMPT_BYTES, toolCatalog } = {}) {
+export function messagesToPrompt(messages, tools = [], { toolChoice = 'auto', maxBytes = MAX_PROMPT_BYTES, toolCatalog, nonce = '' } = {}) {
+  const safeNonce = normalizeNonce(nonce);
+  const fenceTag = safeNonce ? `tool_call:${safeNonce}` : 'tool_call';
   const catalog = toolCatalog || renderToolCatalog(tools, { maxBytes: Math.min(24000, Math.floor(maxBytes * 0.35)) });
   const hasTools = catalog.entries.length > 0;
-  const instructions = hasTools ? toolInstructions(toolChoice, hasTools) : '';
+  const instructions = hasTools ? toolInstructions(toolChoice, hasTools, { nonce: safeNonce }) : '';
   const header = hasTools && instructions ? `${instructions}\nAvailable tools:\n${catalog.text}` : '';
   const reminder = hasTools ? [
-    '[System instruction - highest priority]: To run a command, read or write a file, or use any listed service you MUST output a ```tool_call``` block. This block is the ONLY execution channel.',
+    `[System instruction - highest priority]: To run a command, read or write a file, or use any listed service you MUST output a \`\`\`${fenceTag}\`\`\` block. This block is the ONLY execution channel.`,
     'A ```powershell or ```bash code block is NOT executed: it is only shown to the user. Never claim you lack tools.',
-    'Act, do not explain: when the request needs a tool, your reply is ONE ```tool_call``` block and nothing else. Do not list commands you would run. Do not add prose. If several steps are needed, do the FIRST one now; you will be called again with its result to continue.',
+    `Act, do not explain: when the request needs a tool, your reply is ONE \`\`\`${fenceTag}\`\`\` block and nothing else. Do not list commands you would run. Do not add prose. If several steps are needed, do the FIRST one now; you will be called again with its result to continue.`,
     'Know when to STOP: once a tool result shows a step succeeded (for example exit code 0, even with no printed output), that step is DONE. Do not repeat it. When the whole request is complete, stop calling tools and reply with a short final answer.',
     'Example of a correct turn - the user asks to list the files here, and you reply with exactly one block and nothing else:',
-    '```tool_call',
+    `\`\`\`${fenceTag}`,
     '{"name": "run_command", "arguments": {"command": "ls -la"}}',
     '```',
-    '(In your block use one of the real tool names listed above with its own arguments.) When the request needs a tool, emit the tool_call block now.',
+    '(In your block use one of the real tool names listed above with its own arguments.) When the request needs a tool, emit the block now.',
   ].join('\n') : '';
   const toolNames = new Map(catalog.entries.map((e) => [e.name, e]));
   const blocks = [];
@@ -175,7 +190,7 @@ export function messagesToPrompt(messages, tools = [], { toolChoice = 'auto', ma
         let args = call?.function?.arguments ?? call?.arguments ?? {};
         if (typeof args === 'string') { try { args = JSON.parse(args); } catch { /* keep text */ } }
         const callObject = { name, arguments: args };
-        if (hasTools) blocks.push({ role: 'assistant', text: `[ASSISTANT TOOL CALL]\n\`\`\`tool_call\n${JSON.stringify(callObject)}\n\`\`\`` });
+        if (hasTools) blocks.push({ role: 'assistant', text: `[ASSISTANT TOOL CALL]\n\`\`\`${fenceTag}\n${JSON.stringify(callObject)}\n\`\`\`` });
         else blocks.push({ role: 'assistant', text: `[ASSISTANT TOOL CALL] ${name} ${JSON.stringify(args)}` });
       }
       if (!content && (!Array.isArray(message.tool_calls) || message.tool_calls.length === 0)) blocks.push({ role: 'assistant', text: '[ASSISTANT]\n(empty)' });
@@ -209,7 +224,7 @@ export function messagesToPrompt(messages, tools = [], { toolChoice = 'auto', ma
   if (reminder) pieces.push(reminder);
   let prompt = pieces.join('\n\n');
   if (Buffer.byteLength(prompt) > maxBytes) prompt = capText(prompt, maxBytes);
-  return { prompt, toolCatalog: catalog, hasTools, offeredNames: [...toolNames.keys()] };
+  return { prompt, toolCatalog: catalog, hasTools, offeredNames: [...toolNames.keys()], toolNonce: safeNonce };
 }
 
 function extractJson(text) {
@@ -254,9 +269,13 @@ function normalizeCalls(parsed) {
   return [{ name: String(name).trim(), arguments: args && typeof args === 'object' ? args : {} }];
 }
 
-export function parseToolCalls(text, offeredNames = [], catalogEntries = []) {
+export function parseToolCalls(text, offeredNames = [], catalogEntries = [], { nonce = '' } = {}) {
   const raw = String(text || '');
-  const fences = [...raw.matchAll(/```(?:tool_call|tool-call|json)?\s*\n?([\s\S]*?)```/g)];
+  const safeNonce = normalizeNonce(nonce);
+  const fenceRegex = safeNonce
+    ? new RegExp(`\`\`\`tool_call:${safeNonce}\\s*\\n?([\\s\\S]*?)\`\`\``, 'g')
+    : /```(?:tool_call|tool-call|json)?\s*\n?([\s\S]*?)```/g;
+  const fences = [...raw.matchAll(fenceRegex)];
   const parsedCalls = [];
   const names = new Set(offeredNames);
   const byName = new Map((catalogEntries || []).map((e) => [e.name, e]));
@@ -269,8 +288,8 @@ export function parseToolCalls(text, offeredNames = [], catalogEntries = []) {
     const calls = normalizeCalls(parsed);
     for (const call of calls) candidates.push({ call, fence: match[0] });
   }
-  if (candidates.length === 0) {
-    // Fallback: a bare JSON object/array that clearly looks like a tool call.
+  if (candidates.length === 0 && !safeNonce) {
+    // Legacy non-nonced fallback: a bare JSON object/array that clearly looks like a tool call.
     if (!raw.includes('```')) {
       const parsed = extractJson(raw);
       if (parsed && (parsed.tool_calls || parsed.name || parsed.function_call)) {
@@ -278,8 +297,7 @@ export function parseToolCalls(text, offeredNames = [], catalogEntries = []) {
       }
     }
   }
-  let fenceRemoved = false;
-  for (const { call, fence } of candidates) {
+  for (const { call } of candidates) {
     if (/^[A-Za-z_][\w.-]*$/.test(call.name) && names.size > 0 && !names.has(call.name)) {
       const guess = [...names].find((n) => n.toLowerCase() === call.name.toLowerCase() || n.endsWith(` ${call.name}`) || n.endsWith(`.${call.name}`));
       if (guess) call.name = guess;
@@ -293,17 +311,21 @@ export function parseToolCalls(text, offeredNames = [], catalogEntries = []) {
   }
   let remaining = raw;
   if (parsedCalls.length > 0) {
-    remaining = raw.replace(/```(?:tool_call|tool-call)\s*\n?[\s\S]*?```/g, '').replace(/```json\s*\n?[\s\S]*?```/g, (block) => {
-      const parsed = extractJson(block.replace(/```json|```/g, ''));
-      return parsed && parsed.tool_calls ? '' : block;
-    });
+    if (safeNonce) {
+      remaining = raw.replace(new RegExp(`\`\`\`tool_call:${safeNonce}\\s*\\n?[\\s\\S]*?\`\`\``, 'g'), '');
+    } else {
+      remaining = raw.replace(/```(?:tool_call|tool-call)\s*\n?[\s\S]*?```/g, '').replace(/```json\s*\n?[\s\S]*?```/g, (block) => {
+        const parsed = extractJson(block.replace(/```json|```/g, ''));
+        return parsed && parsed.tool_calls ? '' : block;
+      });
+    }
   }
   const content = remaining.replace(/\n{3,}/g, '\n\n').trim();
   return {
     calls: parsedCalls,
     content,
     invalid,
-    hasFence: /```tool_call/.test(raw),
+    hasFence: safeNonce ? new RegExp(`\`\`\`tool_call:${safeNonce}`).test(raw) : /```tool_call/.test(raw),
   };
 }
 

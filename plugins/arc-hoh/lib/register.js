@@ -1,38 +1,16 @@
 // arc-hoh 0.2.0 (2026-10-31): the tools and prompt sections. No arc imports here, so node can test it.
-import { appendLedger, checkDigest, clip, goalEvents, hashFiles, lastEvent, ledgerFile, optedOut, verifyLedger, decideGate, withLedger } from './gates.js';
+import { appendLedger, checkDigest, clip, FAMILY_ALPHA_TOKENS, goalEvents, hashFiles, inferKnownFamily, lastEvent, ledgerFile, optedOut, verifyLedger, decideGate, withLedger } from './gates.js';
 import { CONTRACT, briefText } from './contract.js';
 import { proseOfFiles } from './prose.js';
 import { retainNote } from './brief.js';
 import { routeOptimalDecision, pairBuilderAndChecker, emitDecisionPacket, TAINT_LEVELS, joinTaint, enforceConsentNonEscalation } from './intuition.js';
+import { freezeGuard, makeResearchTool } from './research-gate.js';
 
 const stripSha = (id) => String(id ?? '').replace(/^sha256:/, '');
-const FAMILY_ALPHA_TOKENS = Object.freeze({
-  anthropic: new Set(['claude', 'fable', 'opus', 'sonnet', 'haiku', 'anthropic']),
-  google: new Set(['gemini', 'argon', 'carbon', 'hydrogen', 'google', 'vertex']),
-  openai: new Set(['gpt', 'openai', 'codex', 'sol', 'astra']),
-  zhipu: new Set(['glm', 'zhipu', 'zcode']),
-});
-const OPENAI_ALNUM_TOKENS = new Set(['o1', 'o3', 'o4']);
-
-function inferKnownFamily(id) {
-  const raw = String(id || '').toLowerCase();
-  if (!raw.trim()) return null;
-  const alphaTokens = raw.split(/[^a-z]+/).filter(Boolean);
-  const alnumTokens = raw.split(/[^a-z0-9]+/).filter(Boolean);
-  const families = new Set();
-  for (const tok of alphaTokens) {
-    for (const [fam, words] of Object.entries(FAMILY_ALPHA_TOKENS)) {
-      if (words.has(tok)) families.add(fam);
-    }
-  }
-  for (const tok of alnumTokens) {
-    if (OPENAI_ALNUM_TOKENS.has(tok)) families.add('openai');
-  }
-  return families.size === 1 ? [...families][0] : null;
-}
+export { FAMILY_ALPHA_TOKENS, inferKnownFamily };
 
 /** Derive runtime model family solely from host-attested family or model metadata, never providers, ids, or caller args. */
-function callerFamilyOf(exec) {
+export function callerFamilyOf(exec) {
   const a = exec && exec.agent;
   if (!a || typeof a !== 'object') return null;
   const levels = [
@@ -77,6 +55,7 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
     },
     async execute(args, exec) {
       if (!Array.isArray(args.checks) || args.checks.length === 0) throw new Error('hoh_propose needs at least one acceptance check');
+      if (args.checks.some((c) => typeof c !== 'string' || !c.trim())) throw new Error('hoh_propose checks must be non-empty strings');
       if (!Array.isArray(args.probes) || args.probes.length === 0) throw new Error('hoh_propose needs at least one probe');
       const { seq } = await appendLedger(file(), {
         type: 'propose', goal: args.goal, caller: callerOf(exec), callerFamily: callerFamilyOf(exec), hypothesis: clip(args.hypothesis), boundary: clip(args.boundary),
@@ -89,7 +68,7 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
 
   const freeze = defineTool({
     name: 'hoh_freeze',
-    description: 'HoH step 5. Freeze the candidate: hash the files that make up the work and record it in the ledger. The goal needs a proposal first. Any later edit makes a new candidate, so freeze again after a fix. Pass absolute paths of regular files.',
+    description: 'HoH step 5. Freeze the candidate: hash the files that make up the work and record it in the ledger. The goal needs a proposal first. Any later edit makes a new candidate, so freeze again after a fix. Pass absolute paths of regular files. When the research gate is on, the goal also needs a research plan that covers it (hoh_research); the refusal names the next search.',
     parameters: {
       goal: { type: 'string', required: true, description: 'Short name of the task. It must match the proposal and the gate.' },
       files: { ...strList, required: true, description: 'Absolute paths of the files that make up the candidate.' },
@@ -104,6 +83,8 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
     async execute(args, exec) {
       if (!(await lastEvent(file(), args.goal, 'propose'))) throw new Error(`hoh_freeze: no proposal for goal "${args.goal}". Call hoh_propose first.`);
       const { candidate, files, paths } = await hashFiles(args.files);
+      const refusal = freezeGuard(args.goal, paths, env, callerOf(exec));
+      if (refusal) throw new Error(refusal);
       const { seq } = await appendLedger(file(), { type: 'freeze', goal: args.goal, caller: callerOf(exec), callerFamily: callerFamilyOf(exec), candidate, files, paths });
       return { candidate, files, seq };
     },
@@ -177,11 +158,12 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
         }
       }
       const caller = callerOf(exec);
+      const callerFamily = callerFamilyOf(exec);
       const prose = freezeRow && Array.isArray(freezeRow.paths) ? await proseOfFiles(freezeRow.paths) : null;
-      const { verdict, reasons } = decideGate(args, { freeze: freezeRow, propose: proposeRow, fileCheck, caller, prose });
+      const { verdict, reasons } = decideGate(args, { freeze: freezeRow, propose: proposeRow, fileCheck, caller, callerFamily, prose });
       const { seq } = await appendLedger(file(), {
         type: 'gate', goal: args.goal, candidate: args.candidate, cycle: args.cycle, verdict, reasons, caller,
-        callerFamily: callerFamilyOf(exec),
+        callerFamily,
         builder: args.builder, reviewer: args.reviewer, checks: (args.checks || []).map((c) => c.id),
         prose: prose ? { files: prose.files.length, blocks: prose.blocks.length, marks: prose.marks, unfrozen: prose.files.filter((f) => f.frozen === false).length } : { ran: false },
       });
@@ -242,7 +224,7 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
       minTier: { type: 'string', description: 'Minimum builder capability tier (T0-T3).' },
       minCheckerTier: { type: 'string', description: 'Minimum checker capability tier (T0-T3).' },
       needsFormal: { type: 'boolean', description: 'Whether formal reasoning capability is required.' },
-      taint: { type: 'string', description: 'Information-flow taint level (clean, tool_output, untrusted_web, secret_risk).' },
+      taint: { type: 'string', description: 'Information-flow taint level (clean, tool_output, untrusted_subagent, untrusted_web, secret_risk).' },
       citations: { ...strList, description: 'Verified citations supporting the decision.' },
       checksPassed: { type: 'boolean', description: 'Whether deterministic verification passed.' },
       crossFamilyVerified: { type: 'boolean', description: 'Whether an independent cross-family verification ledger/verdict actually completed.' },
@@ -476,7 +458,9 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
     presentCall: (args) => ({ card: 'generic', title: 'Decision router', kind: 'other', rawInput: { goal: args.goal } }),
   });
 
-  return [propose, freeze, gate, verify, decide];
+  const research = makeResearchTool(defineTool, env, { agentOf: callerOf });
+
+  return [propose, freeze, gate, verify, decide, research];
 }
 
 /** Prompt sections. getBrief returns the current Cammut brief text. */

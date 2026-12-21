@@ -1,8 +1,41 @@
 #![forbid(unsafe_code)]
 
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+fn parse_semver(raw: &str) -> ([u64; 3], u8, u64) {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let (core, pre_str) = match trimmed.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (trimmed, None),
+    };
+    let mut nums = [0u64; 3];
+    for (idx, seg) in core.split('.').take(3).enumerate() {
+        nums[idx] = seg.parse::<u64>().unwrap_or(0);
+    }
+    let (stage, pre_num) = match pre_str {
+        None => (2u8, 0u64),
+        Some(p) => {
+            if let Some(n) = p.strip_prefix("beta.") {
+                (1u8, n.parse::<u64>().unwrap_or(0))
+            } else if let Some(n) = p.strip_prefix("alpha.") {
+                (0u8, n.parse::<u64>().unwrap_or(0))
+            } else {
+                (0u8, 0u64)
+            }
+        }
+    };
+    (nums, stage, pre_num)
+}
+
+/// Compare two Arc Harness versions (`0.8.0-alpha.1 < 0.8.0-beta.1 < 0.8.0`), matching `updater.js`.
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let (an, asg, ap) = parse_semver(a);
+    let (bn, bsg, bp) = parse_semver(b);
+    an.cmp(&bn).then_with(|| asg.cmp(&bsg)).then_with(|| ap.cmp(&bp))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateState {
@@ -102,11 +135,25 @@ impl UpdateJournal {
     }
 
     pub fn begin_update(&mut self, target_version: &str) -> Result<(), String> {
+        self.begin_update_inner(target_version, false)
+    }
+
+    pub fn begin_update_force(&mut self, target_version: &str) -> Result<(), String> {
+        self.begin_update_inner(target_version, true)
+    }
+
+    fn begin_update_inner(&mut self, target_version: &str, allow_downgrade: bool) -> Result<(), String> {
         if target_version.trim().is_empty() {
             return Err("target version must not be empty".to_string());
         }
         if self.state.pending.is_some() {
             return Err("another update is already pending".to_string());
+        }
+        if !allow_downgrade && compare_versions(target_version, &self.state.active) != Ordering::Greater {
+            return Err(format!(
+                "refusing downgrade or same-version update from {} to {}",
+                self.state.active, target_version
+            ));
         }
         let old = self.state.clone();
         self.state.pending = Some(target_version.to_string());
@@ -172,7 +219,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join(format!(
             "arc_updater_{}_{}_{}.json",
             name,
             std::process::id(),
@@ -230,6 +277,18 @@ mod tests {
         let path = temp_journal("bad");
         fs::write(&path, "{not json").unwrap();
         assert!(UpdateJournal::open(&path, "0.7.0").is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn begin_update_rejects_downgrade_and_orders_prereleases() {
+        assert_eq!(compare_versions("0.8.0-alpha.1", "0.8.0-beta.1"), Ordering::Less);
+        assert_eq!(compare_versions("0.8.0-beta.1", "0.8.0"), Ordering::Less);
+        let path = temp_journal("downgrade");
+        let mut journal = UpdateJournal::open(&path, "0.8.0").unwrap();
+        assert!(journal.begin_update("0.7.0").is_err());
+        assert!(journal.begin_update("0.8.0").is_err());
+        assert!(journal.begin_update("0.8.1").is_ok());
         let _ = fs::remove_file(&path);
     }
 }

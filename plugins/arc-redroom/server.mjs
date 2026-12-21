@@ -26,7 +26,7 @@ const HOST = '127.0.0.1';
 
 const DEFAULTS = {
   port: 7425,
-  upstream: 'http://127.0.0.1:7424/radium/v1',
+  upstream: 'http://127.0.0.1:3065/v1',
   driver: 'agy',
   maxRung: 2,
   maxAttempts: 2,
@@ -49,7 +49,12 @@ function cfg() {
   }
 }
 
+const IS_MAIN = Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+
 function token() {
+  if (!IS_MAIN || process.env.NODE_TEST_CONTEXT) {
+    return crypto.randomBytes(32).toString('hex');
+  }
   try {
     const t = fs.readFileSync(TOKEN_PATH, 'utf8').trim();
     if (/^[0-9a-f]{64}$/.test(t)) return t;
@@ -190,11 +195,48 @@ function promptOf(body) {
   return `[earlier turns trimmed]\n\n${text.slice(text.length - cap)}`;
 }
 
-async function callUpstream({ body, signal }) {
+export function validateRedroomUpstream(rawUrl) {
+  const raw = String(rawUrl ?? '').trim();
+  if (!raw) throw new Error('Red Room upstream URL is empty');
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error('Red Room upstream URL is malformed');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`Red Room upstream protocol not allowed: ${u.protocol}`);
+  }
+  if (u.username || u.password || u.search || u.hash) {
+    throw new Error('Red Room upstream URL must not contain credentials, query, or fragment');
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1') {
+    throw new Error(`Red Room upstream must target a loopback host, got ${host}`);
+  }
+  return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
+}
+
+function readLocalGatewayToken(arcHome = ARC_HOME) {
+  try {
+    const p = path.join(arcHome, '.gateway-token');
+    if (!fs.existsSync(p)) return '';
+    const t = fs.readFileSync(p, 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(t) ? t : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function callUpstream({ body, signal, fetchImpl = fetch, arcHome = ARC_HOME, upstreamOverride } = {}) {
   const c = cfg();
-  const r = await fetch(`${c.upstream}/chat/completions`, {
+  const base = validateRedroomUpstream(upstreamOverride ?? c.upstream);
+  const gwToken = readLocalGatewayToken(arcHome);
+  const headers = { 'content-type': 'application/json' };
+  if (gwToken) headers['x-arc-gateway-token'] = gwToken;
+  const r = await fetchImpl(`${base}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-arc-gateway-token': fs.existsSync(path.join(process.env.USERPROFILE || '', '.arc', '.gateway-token')) ? fs.readFileSync(path.join(process.env.USERPROFILE || '', '.arc', '.gateway-token'), 'utf8').trim() : '' },
+    headers,
     body: JSON.stringify({ ...body, stream: true }),
     signal,
   });
@@ -625,18 +667,20 @@ async function selftest() {
   process.exitCode = bad.length ? 1 : 0;
 }
 
-const cmd = (process.argv[2] || 'serve').replace(/^--/, '');
-if (cmd === 'selftest') await selftest();
-else if (cmd === 'oauth') await oauthLogin().catch((e) => { console.error(e.message); process.exitCode = 1; });
-else if (cmd === 'usage') console.log(JSON.stringify(parseUsage(await agy.readUsage()), null, 2));
-else {
-  server.on('error', (e) => {
-    console.error(`[door] ${e.message}`);
-    process.exit(1);
-  });
-  server.listen(cfg().port, HOST, () => {
-    console.log(`red-room door on http://${HOST}:${cfg().port} (token in ${TOKEN_PATH})`);
-  });
-  usage().catch(() => {});
-  setInterval(() => usage().catch(() => {}), 300000).unref();
+if (IS_MAIN) {
+  const cmd = (process.argv[2] || 'serve').replace(/^--/, '');
+  if (cmd === 'selftest') await selftest();
+  else if (cmd === 'oauth') await oauthLogin().catch((e) => { console.error(e.message); process.exitCode = 1; });
+  else if (cmd === 'usage') console.log(JSON.stringify(parseUsage(await agy.readUsage()), null, 2));
+  else {
+    server.on('error', (e) => {
+      console.error(`[door] ${e.message}`);
+      process.exit(1);
+    });
+    server.listen(cfg().port, HOST, () => {
+      console.log(`red-room door on http://${HOST}:${cfg().port} (token in ${TOKEN_PATH})`);
+    });
+    usage().catch(() => {});
+    setInterval(() => usage().catch(() => {}), 300000).unref();
+  }
 }

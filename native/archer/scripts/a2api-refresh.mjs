@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 import { exportDonutCookies } from './donut-cookie-export.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const defaultCli = path.resolve(here, '../../../../ArcHarnessApp/plugins/arc-a2api/bin/arc-a2api.mjs');
+const localCli = path.resolve(here, '../../../plugins/arc-a2api/bin/arc-a2api.mjs');
+const fallbackCli = path.resolve(here, '../../../../ArcHarnessApp/plugins/arc-a2api/bin/arc-a2api.mjs');
+const defaultCli = fs.existsSync(localCli) ? localCli : fallbackCli;
 const cli = process.env.ARC_A2API_CLI || defaultCli;
 const allowedEmail = (process.env.ARC_A2API_EXPECTED_EMAIL || '').trim();
 
@@ -21,6 +23,7 @@ export function runA2ApiRefresh({ cliPath = cli, profileName = 'a2api', authUser
       encoding: 'utf8',
       env: process.env,
       timeout: 60000,
+      windowsHide: true,
     });
     if (exported.status !== 0) {
       return { ok: false, stage: 'export', detail: (exported.stdout || exported.stderr || '').trim().slice(0, 500) };
@@ -32,6 +35,7 @@ export function runA2ApiRefresh({ cliPath = cli, profileName = 'a2api', authUser
       encoding: 'utf8',
       env: process.env,
       timeout: 120000,
+      windowsHide: true,
     });
     if (imported.status !== 0) {
       return { ok: false, stage: 'import', detail: (imported.stderr || imported.stdout || '').trim().slice(0, 500) };

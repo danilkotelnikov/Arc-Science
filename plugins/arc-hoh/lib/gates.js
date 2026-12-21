@@ -126,6 +126,36 @@ const SEVERITIES = new Set(['blocking', 'major', 'minor']);
 const STATUSES = new Set(['open', 'fixed', 'rejected']);
 const REQUIREMENT_STATES = new Set(['verified', 'failed', 'unverified', 'blocked']);
 export const MAX_CYCLES = 3;
+export const FAMILY_ALPHA_TOKENS = Object.freeze({
+  anthropic: new Set(['claude', 'fable', 'opus', 'sonnet', 'haiku', 'anthropic']),
+  deepseek: new Set(['deepseek']),
+  google: new Set(['gemini', 'argon', 'carbon', 'hydrogen', 'neon', 'helium', 'google', 'vertex']),
+  meta: new Set(['meta', 'muse', 'wonder', 'llama']),
+  mistral: new Set(['mistral', 'codestral', 'pixtral']),
+  moonshot: new Set(['moonshot', 'kimi']),
+  openai: new Set(['gpt', 'openai', 'codex', 'sol', 'astra']),
+  qwen: new Set(['qwen', 'qwq']),
+  xai: new Set(['xai', 'grok']),
+  zhipu: new Set(['glm', 'zhipu', 'zcode']),
+});
+const OPENAI_ALNUM_TOKENS = new Set(['o1', 'o3', 'o4']);
+
+export function inferKnownFamily(id) {
+  const raw = String(id || '').toLowerCase();
+  if (!raw.trim()) return null;
+  const alphaTokens = raw.split(/[^a-z]+/).filter(Boolean);
+  const alnumTokens = raw.split(/[^a-z0-9]+/).filter(Boolean);
+  const families = new Set();
+  for (const tok of alphaTokens) {
+    for (const [fam, words] of Object.entries(FAMILY_ALPHA_TOKENS)) {
+      if (words.has(tok)) families.add(fam);
+    }
+  }
+  for (const tok of alnumTokens) {
+    if (OPENAI_ALNUM_TOKENS.has(tok)) families.add('openai');
+  }
+  return families.size === 1 ? [...families][0] : null;
+}
 
 // The gate compares whole hashes. A shortened hash from the trace view stays unequal.
 const bareHash = (id) => String(id ?? '').replace(/^sha256:/, '');
@@ -140,72 +170,123 @@ const shortHash = (id) => { const h = bareHash(id); return h.length > 12 ? h.sli
  * Returns { verdict: 'accepted'|'unmet'|'blocked', reasons: string[] }.
  */
 export function decideGate(input, context = {}) {
-  const { freeze = null, propose = null, fileCheck = null, caller = null, prose = null } = context;
+  const { freeze = null, propose = null, fileCheck = null, caller = null, callerFamily = null, prose = null } = context;
   const reasons = [];
   let blocked = false;
   const block = (msg) => { blocked = true; reasons.push(msg); };
   const unmet = (msg) => reasons.push(msg);
 
+  const frozenHash = bareHash(freeze?.candidate);
+  const sentHash = bareHash(input?.candidate);
   if (!propose) unmet('no proposal recorded for this goal: call hoh_propose first (Propose step)');
   if (!freeze) unmet('no freeze recorded for this goal');
-  else if (bareHash(input.candidate) !== bareHash(freeze.candidate)) unmet(`the candidate hash differs from the frozen hash: sent ${shortHash(input.candidate)}, frozen ${shortHash(freeze.candidate)}; send the candidate that hoh_freeze returned`);
+  else if (!frozenHash) unmet('frozen candidate hash is empty or malformed');
+  else if (Array.isArray(freeze.paths) && freeze.paths.length === 0) unmet('frozen candidate paths list is empty');
+  else if (!sentHash || sentHash !== frozenHash) unmet(`the candidate hash differs from the frozen hash: sent ${shortHash(input?.candidate)}, frozen ${shortHash(freeze.candidate)}; send the candidate that hoh_freeze returned`);
   else if (!fileCheck || fileCheck.ok !== true) unmet('the files changed after the freeze' + (fileCheck && fileCheck.reason ? ': ' + fileCheck.reason : ''));
   // The prose gate is part of every acceptance (D-20261122-50); its result comes from the gate tool, never from input.
   proseReasons(prose, clip).forEach(unmet);
 
-  if (!Number.isInteger(input.cycle) || input.cycle < 1) unmet('cycle must be a whole number from 1');
+  if (!Number.isInteger(input?.cycle) || input.cycle < 1) unmet('cycle must be a whole number from 1');
   else if (input.cycle > MAX_CYCLES) block(`cycle ${input.cycle} is past the limit of ${MAX_CYCLES}: stop and ask the user`);
 
-  const checks = Array.isArray(input.checks) ? input.checks : [];
+  const checks = Array.isArray(input?.checks) ? input.checks : [];
   if (checks.length === 0) unmet('no acceptance checks were reported');
+  const seenCheckIds = new Set();
   for (const c of checks) {
-    if (!c || typeof c.id !== 'string' || c.id === '') { unmet('a check has no id'); continue; }
-    if (c.exit !== 0) unmet(`check ${c.id}: exit code ${c.exit} (needs 0)`);
-    if (c.timed_out === true) unmet(`check ${c.id}: timed out`);
-    if (typeof c.excerpt !== 'string' || c.excerpt.trim() === '') unmet(`check ${c.id}: no output excerpt`);
-    if (typeof c.command !== 'string' || c.command.trim() === '') unmet(`check ${c.id}: no command`);
+    const id = c && typeof c.id === 'string' ? c.id.trim() : '';
+    if (!id) { unmet('a check has no id'); continue; }
+    if (seenCheckIds.has(id)) unmet(`duplicate check id: ${id}`);
+    else seenCheckIds.add(id);
+    if (c.exit !== 0) unmet(`check ${id}: exit code ${c.exit} (needs 0)`);
+    if (c.timed_out === true) unmet(`check ${id}: timed out`);
+    if (typeof c.excerpt !== 'string' || c.excerpt.trim() === '') unmet(`check ${id}: no output excerpt`);
+    if (typeof c.command !== 'string' || c.command.trim() === '') unmet(`check ${id}: no command`);
   }
   // Each proposed check must come back in its own words.
-  const reported = new Set(checks.map((c) => (c && typeof c.command === 'string' ? checkDigest(c.command) : null)));
-  (propose && Array.isArray(propose.digests) ? propose.digests : []).forEach((digest, i) => {
-    if (!reported.has(digest)) unmet(`proposed check was not reported: ${clip(String(propose.checks?.[i] ?? digest), 80)}`);
+  const reported = new Set(
+    checks
+      .filter((c) => c && typeof c.id === 'string' && c.id.trim() !== '' && typeof c.command === 'string' && c.command.trim() !== '')
+      .map((c) => checkDigest(c.command)),
+  );
+  const proposeDigests = propose && Array.isArray(propose.digests) && propose.digests.length > 0
+    ? propose.digests
+    : (propose && Array.isArray(propose.checks) && (!Array.isArray(propose.starts) || propose.starts.length === 0)
+      ? propose.checks.map(checkDigest)
+      : []);
+  proposeDigests.forEach((digest, i) => {
+    if (!reported.has(digest)) unmet(`proposed check was not reported: ${clip(String(propose?.checks?.[i] ?? digest), 80)}`);
   });
-  // An old proposal kept only the first 300 characters of a long check, so that start is all there is to compare.
+  // An old proposal kept only the first 300 characters of a long check; reject short prefix spoofing (< 280 chars).
   for (const start of propose && Array.isArray(propose.starts) ? propose.starts : []) {
-    if (!checks.some((c) => c && typeof c.command === 'string' && c.command.trim().startsWith(start))) unmet(`proposed check was not reported: ${clip(start, 80)}`);
+    const trimmedStart = typeof start === 'string' ? start.trim() : '';
+    if (trimmedStart.length < 280) {
+      unmet(`proposed check prefix is too short for legacy prefix matching: ${clip(trimmedStart || '(empty)', 80)}`);
+      continue;
+    }
+    if (!checks.some((c) => c && typeof c.id === 'string' && c.id.trim() !== '' && typeof c.command === 'string' && c.command.trim().startsWith(trimmedStart))) {
+      unmet(`proposed check was not reported: ${clip(trimmedStart, 80)}`);
+    }
   }
 
-  const probes = Array.isArray(input.probes) ? input.probes : [];
+  const probes = Array.isArray(input?.probes) ? input.probes : [];
   if (probes.length === 0) unmet('no probes: test the candidate against edge cases and rival options (Probe step)');
+  const seenProbeIds = new Set();
   for (const p of probes) {
-    if (!p || typeof p.id !== 'string' || p.id === '' || typeof p.description !== 'string' || p.description.trim() === '') unmet('a probe needs an id and a description');
-    else if (p.result !== 'pass') unmet(`probe ${p.id}: ${p.result === 'fail' ? 'failed' : 'no result'}`);
+    const id = p && typeof p.id === 'string' ? p.id.trim() : '';
+    if (!id || typeof p.description !== 'string' || p.description.trim() === '') { unmet('a probe needs an id and a description'); continue; }
+    if (seenProbeIds.has(id)) unmet(`duplicate probe id: ${id}`);
+    else seenProbeIds.add(id);
+    if (p.result !== 'pass') unmet(`probe ${id}: ${p.result === 'fail' ? 'failed' : 'no result'}`);
   }
 
-  const builder = typeof input.builder === 'string' ? input.builder.trim() : '';
-  const reviewer = typeof input.reviewer === 'string' ? input.reviewer.trim() : '';
+  const builder = typeof input?.builder === 'string' ? input.builder.trim() : '';
+  const reviewer = typeof input?.reviewer === 'string' ? input.reviewer.trim() : '';
   if (!builder || !reviewer) unmet('builder and reviewer ids are both needed');
   else if (builder === reviewer) unmet('the builder and the reviewer are the same agent: an author never certifies its own work');
   if (freeze && freeze.caller && caller) {
     if (freeze.caller === caller) unmet('the agent that froze the candidate also asks for acceptance: the reviewer must call the gate');
   } else if (freeze) unmet('the runtime did not report which agent made the freeze or the gate call, so independence cannot be proven');
-
-  const pres = Array.isArray(input.preservation) ? input.preservation : [];
-  if (pres.length === 0) unmet('no preservation list: say which earlier behaviour still holds');
-  for (const p of pres) if (!p || p.ok !== true) unmet(`preservation ${p && p.id}: not confirmed`);
-
-  for (const f of Array.isArray(input.findings) ? input.findings : []) {
-    if (!f || !SEVERITIES.has(f.severity) || !STATUSES.has(f.status)) { unmet(`finding ${f && f.id}: bad severity or status`); continue; }
-    if (f.status === 'rejected' && !(typeof f.reason === 'string' && f.reason.trim())) unmet(`finding ${f.id}: a rejected finding needs a reason`);
-    if (f.status === 'open' && f.severity === 'blocking') block(`finding ${f.id}: a blocking finding is still open`);
-    else if (f.status === 'open' && f.severity === 'major') unmet(`finding ${f.id}: a major finding is still open`);
+  if (freeze) {
+    const freezeFam = typeof freeze.callerFamily === 'string' ? inferKnownFamily(freeze.callerFamily) : null;
+    const gateFam = typeof callerFamily === 'string' ? inferKnownFamily(callerFamily) : null;
+    if (!freezeFam || !gateFam) {
+      unmet('cross-family verification requires attested callerFamily on both freeze and gate');
+    } else if (freezeFam === gateFam) {
+      unmet(`cross-family verification requires distinct model families (both freeze and gate reported ${gateFam})`);
+    }
   }
 
-  const reqs = Array.isArray(input.requirements) ? input.requirements : [];
+  const pres = Array.isArray(input?.preservation) ? input.preservation : [];
+  if (pres.length === 0) unmet('no preservation list: say which earlier behaviour still holds');
+  const seenPresIds = new Set();
+  for (const p of pres) {
+    const id = p && typeof p.id === 'string' ? p.id.trim() : '';
+    if (!id) { unmet('a preservation entry has no id'); continue; }
+    if (seenPresIds.has(id)) unmet(`duplicate preservation id: ${id}`);
+    else seenPresIds.add(id);
+    if (p.ok !== true) unmet(`preservation ${id}: not confirmed`);
+  }
+
+  for (const f of Array.isArray(input?.findings) ? input.findings : []) {
+    const id = f && typeof f.id === 'string' ? f.id.trim() : '';
+    if (!id) { unmet('a finding has no id'); continue; }
+    if (!SEVERITIES.has(f.severity) || !STATUSES.has(f.status)) { unmet(`finding ${id}: bad severity or status`); continue; }
+    if (f.status === 'rejected' && !(typeof f.reason === 'string' && f.reason.trim())) unmet(`finding ${id}: a rejected finding needs a reason`);
+    if (f.status === 'open' && f.severity === 'blocking') block(`finding ${id}: a blocking finding is still open`);
+    else if (f.status === 'open' && f.severity === 'major') unmet(`finding ${id}: a major finding is still open`);
+  }
+
+  const reqs = Array.isArray(input?.requirements) ? input.requirements : [];
   if (reqs.length === 0) unmet('no requirements listed: name each requirement and its state');
+  const seenReqIds = new Set();
   for (const r of reqs) {
-    if (!r || !REQUIREMENT_STATES.has(r.state)) unmet(`requirement ${r && r.id}: bad state`);
-    else if (r.state !== 'verified') unmet(`requirement ${r.id}: ${r.state}`);
+    const id = r && typeof r.id === 'string' ? r.id.trim() : '';
+    if (!id) { unmet('a requirement has no id'); continue; }
+    if (seenReqIds.has(id)) unmet(`duplicate requirement id: ${id}`);
+    else seenReqIds.add(id);
+    if (!REQUIREMENT_STATES.has(r.state)) unmet(`requirement ${id}: bad state`);
+    else if (r.state !== 'verified') unmet(`requirement ${id}: ${r.state}`);
   }
 
   if (reasons.length === 0) return { verdict: 'accepted', reasons: [] };

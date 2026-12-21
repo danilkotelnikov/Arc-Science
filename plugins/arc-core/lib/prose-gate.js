@@ -26,7 +26,7 @@ work_noun   result results outcome outcomes benchmark benchmarks
 absent_adj  missing open undone unfinished outstanding left incomplete unavailable
 perfect     has have had
 percept     seen met encountered observed faced heard known needed
-not_part    been even seven often open hidden given taken eleven dozen golden broken changed increased decreased declined risen grown fallen happened occurred
+not_part    been even seven often open hidden given taken eleven dozen golden broken changed increased decreased declined risen grown fallen happened occurred wooden molten woollen silken earthen sunken drunken rotten sudden barren linen garden burden maiden token
 status_now  yet currently presently
 lack_verb   lack lacks lacked lacking
 await_verb  await awaits awaited awaiting

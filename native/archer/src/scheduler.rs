@@ -153,7 +153,7 @@ mod tests {
 
     fn temp_queue(name: &str) -> PathBuf {
         let nanos = now_ms();
-        std::env::temp_dir().join(format!("arc_research_{name}_{}_{nanos}.json", std::process::id()))
+        { let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp"); let _ = std::fs::create_dir_all(&p); p }.join(format!("arc_research_{name}_{}_{nanos}.json", std::process::id()))
     }
 
     #[test]

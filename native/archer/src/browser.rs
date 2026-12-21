@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
 
+use crate::policy::default_arc_home;
 use serde_json::{json, Value};
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const DONUT_DEFAULT_PORT: u16 = 10108;
@@ -12,6 +16,69 @@ fn validate_profile_id(profile_id: &str) -> Result<&str, String> {
         return Err("invalid profile id".to_string());
     }
     Ok(profile_id)
+}
+
+/// Discover a real (> 0 bytes) `donut-browser-daemon` or `donutbrowser(.exe)` binary
+/// across fixed O(1) paths without ever scanning the disk.
+pub fn discover_donut_binary() -> Option<PathBuf> {
+    let is_real_binary = |p: &PathBuf| -> bool {
+        fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
+    };
+
+    if let Ok(explicit) = std::env::var("ARC_DONUT_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if is_real_binary(&p) {
+            return Some(p);
+        }
+    }
+
+    let names: &[&str] = if cfg!(windows) {
+        &[
+            "donut-browser-daemon.exe",
+            "donutbrowser.exe",
+            "donut-browser-daemon",
+            "donutbrowser",
+        ]
+    } else {
+        &["donut-browser-daemon", "donutbrowser"]
+    };
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in names {
+                let cand = dir.join(name);
+                if is_real_binary(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+
+    if let Some(home) = default_arc_home() {
+        let bin_dir = home.join("bin");
+        for name in names {
+            let cand = bin_dir.join(name);
+            if is_real_binary(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        for rel in [
+            "build/rust/donut-browser-daemon.exe",
+            "build/rust/donutbrowser.exe",
+            "build/rust/donut-browser-daemon",
+            "build/rust/donutbrowser",
+        ] {
+            let cand = cwd.join(rel);
+            if is_real_binary(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -27,10 +94,7 @@ impl Default for DonutClient {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DONUT_DEFAULT_PORT),
-            token: std::env::var("ARC_DONUT_TOKEN")
-                .or_else(|_| std::env::var("ARC_DONUT_API_TOKEN"))
-                .ok()
-                .filter(|v| !v.is_empty()),
+            token: crate::donut_daemon::load_existing_donut_token(),
         }
     }
 }
@@ -61,8 +125,30 @@ impl DonutClient {
         request.push_str("\r\n");
         request.push_str(&payload);
 
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port))
-            .map_err(|e| format!("Donut API is not reachable on 127.0.0.1:{}: {e}", self.port))?;
+        let mut stream = match TcpStream::connect(("127.0.0.1", self.port)) {
+            Ok(s) => s,
+            Err(first_err) => {
+                if self.port == DONUT_DEFAULT_PORT
+                    && std::env::var("ARC_DONUT_NO_AUTOSPAWN").as_deref() != Ok("1")
+                {
+                    if self.try_autospawn_daemon() {
+                        TcpStream::connect(("127.0.0.1", self.port)).map_err(|e| {
+                            format!("Donut API is not reachable on 127.0.0.1:{}: {e}", self.port)
+                        })?
+                    } else {
+                        return Err(format!(
+                            "Donut API is not reachable on 127.0.0.1:{}: {first_err}",
+                            self.port
+                        ));
+                    }
+                } else {
+                    return Err(format!(
+                        "Donut API is not reachable on 127.0.0.1:{}: {first_err}",
+                        self.port
+                    ));
+                }
+            }
+        };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
         stream
@@ -145,6 +231,37 @@ impl DonutClient {
     pub fn storage_state(&self, profile_id: &str) -> Result<Value, String> {
         let id = validate_profile_id(profile_id)?;
         self.request("GET", &format!("/v1/profiles/{}/storage-state", id), None)
+    }
+
+    fn try_autospawn_daemon(&self) -> bool {
+        let Some(bin) = discover_donut_binary() else {
+            return false;
+        };
+        let mut cmd = Command::new(bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.args(["serve", "--port", &self.port.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if cmd.spawn().is_err() {
+            return false;
+        }
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(50));
+            if TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], self.port)),
+                Duration::from_millis(100),
+            )
+            .is_ok()
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
