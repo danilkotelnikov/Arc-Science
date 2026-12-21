@@ -10,11 +10,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import nodeTest from 'node:test';
 
 const require = createRequire(import.meta.url);
-const { parse } = require(path.join(os.homedir(), '.arc', 'profiles', 'desktop', 'node_modules', 'yaml'));
-
+const yamlPkg = path.join(os.homedir(), '.arc', 'profiles', 'desktop', 'node_modules', 'yaml');
 const file = path.join(os.homedir(), '.arc', 'profiles', 'desktop', 'cordis.patch.yml');
+
+if (!fs.existsSync(file) || !fs.existsSync(yamlPkg)) {
+  nodeTest('desktop profile checks', { skip: 'live ~/.arc/profiles/desktop is not installed on this runner' }, () => {});
+} else {
+const { parse } = require(yamlPkg);
 const doc = parse(fs.readFileSync(file, 'utf8'));
 const cases = [];
 const test = (name, run) => cases.push([name, run]);
@@ -92,3 +97,4 @@ for (const [name, run] of cases) {
   }
 }
 console.log(`\n${passed}/${cases.length} profile checks passed`);
+}

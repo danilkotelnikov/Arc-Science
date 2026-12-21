@@ -13,7 +13,10 @@ import { applyOAuthPatches, MUSE_CONTENT_POLICY } from '../lib/oauth-patches.mjs
 import { applyA2APIPatches } from '../lib/a2api-patches.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const pristine = openAsar(path.join(root, 'pristine', 'app.asar'));
+const pristinePath = path.join(root, 'pristine', 'app.asar');
+const HAS_PRISTINE = fs.existsSync(pristinePath);
+const NEED_PRISTINE = { skip: !HAS_PRISTINE && 'pristine/app.asar is local-only' };
+const pristine = HAS_PRISTINE ? openAsar(pristinePath) : null;
 
 function applyToTempDir() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-oauth-test-'));
@@ -31,7 +34,7 @@ function applyToTempDir() {
   return { tmp, files, report };
 }
 
-test('applyOAuthPatches patches expected files and passes node --check', () => {
+test('applyOAuthPatches patches expected files and passes node --check', NEED_PRISTINE, () => {
   const { tmp, files, report } = applyToTempDir();
   try {
     assert.ok(files.size >= 8, `expected >= 8 patched files, got ${files.size}`);
@@ -48,7 +51,7 @@ test('applyOAuthPatches patches expected files and passes node --check', () => {
   }
 });
 
-test('pi-ai OAuth flows: compliant Google AI Ultra / Vertex / OpenAI / OpenRouter / Muse Code; no restricted providers or geo/account triggers', async () => {
+test('pi-ai OAuth flows: compliant Google AI Ultra / Vertex / OpenAI / OpenRouter / Muse Code; no restricted providers or geo/account triggers', NEED_PRISTINE, async () => {
   const { tmp, files } = applyToTempDir();
   try {
     const piPrefix = 'dsh/node_modules/@earendil-works/pi-ai/';
@@ -166,7 +169,7 @@ test('pi-ai OAuth flows: compliant Google AI Ultra / Vertex / OpenAI / OpenRoute
   }
 });
 
-test('dsh-llm-pi-ai blocks restricted OAuth providers via UNSERVED_OAUTH and serves Google/OpenAI/OpenRouter/Muse Code', () => {
+test('dsh-llm-pi-ai blocks restricted OAuth providers via UNSERVED_OAUTH and serves Google/OpenAI/OpenRouter/Muse Code', NEED_PRISTINE, () => {
   const { files } = applyToTempDir();
   const piAiAdapter = files.get('dsh/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js');
   assert.ok(piAiAdapter);
@@ -189,7 +192,7 @@ test('dsh-llm-pi-ai blocks restricted OAuth providers via UNSERVED_OAUTH and ser
   assert.ok(piAiAdapter.includes('_arcMuseUserContent(userContent(message.content, requestImages, resolveImageAccess), options)'), 'Muse Code image-path user path wired');
 });
 
-test('dsh-api-settings-controller & dsh-api-remotes expose CredentialsController OAuth RPC methods', async () => {
+test('dsh-api-settings-controller & dsh-api-remotes expose CredentialsController OAuth RPC methods', NEED_PRISTINE, async () => {
   const { files } = applyToTempDir();
   const ctrl = files.get('dsh/node_modules/@deepseek-ai/dsh-api-settings-controller/lib/index.js');
   const typertHost = files.get('dsh/node_modules/@deepseek-ai/dsh-api-settings-controller/lib/typert.host.js');
@@ -204,7 +207,7 @@ test('dsh-api-settings-controller & dsh-api-remotes expose CredentialsController
   }
 });
 
-test('google-generative-ai and google-vertex support Bearer OAuth via OAuth2Client and global location default', () => {
+test('google-generative-ai and google-vertex support Bearer OAuth via OAuth2Client and global location default', NEED_PRISTINE, () => {
   const { files } = applyToTempDir();
   const gga = files.get('dsh/node_modules/@earendil-works/pi-ai/dist/api/google-generative-ai.js');
   const gv = files.get('dsh/node_modules/@earendil-works/pi-ai/dist/api/google-vertex.js');
@@ -213,7 +216,7 @@ test('google-generative-ai and google-vertex support Bearer OAuth via OAuth2Clie
   assert.ok(gv.includes('|| "global"'), 'google-vertex resolveLocation defaults explicitly to global');
 });
 
-test('dsh-client-ui-settings-models prioritizes Google AI Ultra OAuth and removes restricted platforms from UI', () => {
+test('dsh-client-ui-settings-models prioritizes Google AI Ultra OAuth and removes restricted platforms from UI', NEED_PRISTINE, () => {
   const { files } = applyToTempDir();
   const ui = files.get('dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js');
   assert.ok(ui.includes('oauthList'), 'operations/store wires oauthList');
@@ -234,7 +237,7 @@ test('dsh-client-ui-settings-models prioritizes Google AI Ultra OAuth and remove
   assert.ok(oauthCssSlice.includes('.jrmgQW_oauthCodeBox{border:0;'), 'oauthCodeBox has no nested border inside oauthBox');
 });
 
-test('google-ai-ultra native OAuth enforces PKCE, DPoP (RFC 9449), ID token, scope, Unpaid Services notice, and refresh retries', async () => {
+test('google-ai-ultra native OAuth enforces PKCE, DPoP (RFC 9449), ID token, scope, Unpaid Services notice, and refresh retries', NEED_PRISTINE, async () => {
   const { tmp, files } = applyToTempDir();
   try {
     const piPrefix = 'dsh/node_modules/@earendil-works/pi-ai/';
@@ -353,7 +356,7 @@ test('google-ai-ultra native OAuth enforces PKCE, DPoP (RFC 9449), ID token, sco
   }
 });
 
-test('google-interactions streams SSE steps, classifies 429/403 errors, and bridges Official Pi CLI subprocess cleanly', async () => {
+test('google-interactions streams SSE steps, classifies 429/403 errors, and bridges Official Pi CLI subprocess cleanly', NEED_PRISTINE, async () => {
   const { tmp, files } = applyToTempDir();
   try {
     const piPrefix = 'dsh/node_modules/@earendil-works/pi-ai/';
@@ -516,7 +519,7 @@ test('tools/build.mjs patch 14 disables ui-settings-plugins and ui-settings-plug
   assert.ok(m[1].includes("'ui-settings-plugin-inventory'"), 'ui-settings-plugin-inventory is disabled');
 });
 
-test('applyA2APIPatches prioritizes custom account.name over account.email and handles empty identity fields cleanly', () => {
+test('applyA2APIPatches prioritizes custom account.name over account.email and handles empty identity fields cleanly', NEED_PRISTINE, () => {
   const { tmp, files, report } = applyToTempDir();
   try {
     const text = (p) => files.get(p) ?? pristine.read(pristine.byPath.get(p)).toString('utf8');

@@ -18,7 +18,10 @@ import {
 import { apply } from '../lib/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRule = path.resolve(here, '..', '..', '..', '.claude', 'hookify.arc-research-policy.local.md');
+const repoRule = [
+  path.resolve(here, '..', '..', '..', 'policies', 'hookify.arc-research-policy.md'),
+  path.resolve(here, '..', '..', '..', '.claude', 'hookify.arc-research-policy.local.md'),
+].find((p) => fs.existsSync(p)) || path.resolve(here, '..', '..', '..', 'policies', 'hookify.arc-research-policy.md');
 
 test('hookify parses YAML frontmatter markdown rules and skips disabled rules', () => {
   const parsed = parseHookifyMarkdown('---\nname: demo\nenabled: true\nevent: prompt\naction: block\npattern: build\ntool: Bash\n---\nRun research first.\n');
