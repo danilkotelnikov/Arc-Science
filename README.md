@@ -38,7 +38,7 @@
 
 Arc Harness checks scientific claims one at a time, and the model that built a claim never signs it. Models read and edit workspace files, run shell commands under explicit permission modes, retrieve web documents, and query shared memory. Every non-trivial change passes through an independent verification gate run by a separate model family or deterministic validator.
 
-This repository ships the **Arc Harness 0.8.0** build kit and pure-Rust native workspace in a single directory. It contains ten built-in plugins, the unified C2 console, the 1M Library memory index, the tiered web crawler, the pure-Rust `arc-gateway-rs` streaming loopback proxy, the MIT `archer` computer-use and Donut browser daemons, the A2API gateway, headless benchmark runners, `arc doctor`, and Windows release packaging tools. Every package, plugin, Rust crate, Electron archive, and release bundle shares one canonical version in [VERSION](VERSION), enforced in CI by [`scripts/version-sync.mjs`](scripts/version-sync.mjs).
+This repository ships the **Arc Harness 0.8.0** build kit and pure-Rust native workspace in a single directory. It contains ten built-in plugins, the unified C2 console, the 1M Library memory index, the tiered web crawler, the pure-Rust streaming loopback proxy (`native/arc-gateway-rs`), the MIT computer-use and Donut browser daemons (`native/archer`), the A2API gateway, headless benchmark runners, the enterprise doctor CLI, and Windows release packaging tools. Every package, plugin, Rust crate, Electron archive, and release bundle shares one canonical version in [VERSION](VERSION), enforced in CI by [`scripts/version-sync.mjs`](scripts/version-sync.mjs).
 
 <table>
   <tr>
@@ -64,8 +64,8 @@ Arc Harness separates interactive session work, provider credentials, web retrie
 </p>
 
 - **Desktop shell and ten plugins**: arc-core, arc-hoh, arc-a2api, arc-web-crawler, arc-arxloit, arc-redroom, arc-molecullage, arc-mermaid, arc-theme, and arc-mode mount over Cordis with unified 0.8.0 versioning and zero external marketplace calls.
-- **Pure-Rust streaming gateway (`native/arc-gateway-rs`)**: a single native background binary (`serve` on `127.0.0.1:7424` and `run` keeper on `127.0.0.1:7423`) serving configured LLM routes, `GET`/`POST /api/config`, and `/cammut/mcp`. It streams `text/event-stream` responses chunk by chunk with a 240 s reasoning timeout, captures and injects Gemini/Vertex `thought_signature` tokens, applies Anthropic four-mark prompt caching, and retries transient HTTP 429 and 503 responses with jittered backoff.
-- **Eight-crate pure-Rust workspace (`native/`)**: `arc-validators`, `arc-hoh-core`, `arc-cli` (`arc doctor`), `arc-kit-mcp`, `arc-gateway-rs`, `arc-runtime`, `arc-ui`, and `archer` (`donut-browser-daemon` and `donutbrowser`) compile with `--locked` reproducibility and pure-Rust `rustls` TLS.
+- **Pure-Rust streaming gateway (`native/arc-gateway-rs`)**: a single native background binary (serving HTTP on 127.0.0.1:7424 with a keeper on 127.0.0.1:7423) handling configured LLM routes, `/api/config`, and `/cammut/mcp`. It streams `text/event-stream` responses chunk by chunk with a 240 s reasoning timeout, captures and injects Gemini and Vertex thought-signature tokens, applies Anthropic four-mark prompt caching, and retries transient HTTP 429 and 503 responses with jittered backoff.
+- **Eight-crate pure-Rust workspace (`native/`)**: `native/arc-validators`, `native/arc-hoh-core`, `native/arc-cli`, `native/arc-kit-mcp`, `native/arc-gateway-rs`, `native/arc-runtime`, `native/arc-ui`, and `native/archer` compile with `--locked` reproducibility and pure-Rust rustls TLS.
 
 ## Core systems
 
@@ -85,7 +85,7 @@ Arc Harness separates interactive session work, provider credentials, web retrie
   <img src="media/gates.gif" width="84%" alt="Verification gate chain preview">
 </p>
 
-Alongside the accept gate and research precondition (`hoh_research`), arc-hoh includes held-out patch replay gates (`lib/replay.js`), Bayesian hypothesis trees and validated 13-state task graphs (`lib/tree.js`), transitive claim dependency graphs (`lib/claims.js`), Dawid-Skene source reliability (`lib/reliability.js`), TTL-expiring writable-role file leases and PACE equal-compute parity meters (`lib/budget.js`), and a leakage-aware conformal and two-fold Platt Intuition Router (`lib/intuition.js`) supporting 10 model families including `Muse Wonder Full` (`/muse`) and `GPT-6.3 Astra` (`/gpt`).
+Alongside the accept gate and research precondition (hoh_research), arc-hoh includes held-out patch replay gates (`lib/replay.js`), Bayesian hypothesis trees and validated 13-state task graphs (`lib/tree.js`), transitive claim dependency graphs (`lib/claims.js`), Dawid-Skene source reliability (`lib/reliability.js`), TTL-expiring writable-role file leases and PACE equal-compute parity meters (`lib/budget.js`), and a leakage-aware conformal and two-fold Platt Intuition Router (`lib/intuition.js`) supporting 10 model families including Muse Wonder Full (`/muse`) and GPT-6.3 Astra (`/gpt`).
 
 ### Unified console and memory index
 
@@ -139,7 +139,7 @@ Every built-in plugin ships at unified Arc Harness version **0.8.0**:
 
 ### Install from release bundle
 
-Download **Arc-Harness-Kit-0.8.0-win-x64.zip** and **SHA256SUMS.txt** from [GitHub Releases](../../releases/tag/v0.8.0), verify the archive digest, extract the kit, and run the build and install steps below. The release bundle includes all precompiled pure-Rust binaries under `bin/` (`arc.exe`, `arc-gateway.exe`, `arc-gateway-rs.exe`, `arc-validators.exe`, `arc-runtime.exe`, `arc-ui.exe`, `arc-kit-mcp.exe`, `archer.exe`, `donut-browser-daemon.exe`, `donutbrowser.exe`) alongside all ten 0.8.0 plugins.
+Download **Arc-Harness-Kit-0.8.0-win-x64.zip** and **SHA256SUMS.txt** from [GitHub Releases](../../releases/tag/v0.8.0), verify the archive digest, extract the kit, and run the build and install steps below. The release bundle includes all precompiled pure-Rust binaries under `bin/` (arc.exe, arc-gateway.exe, arc-gateway-rs.exe, arc-validators.exe, arc-runtime.exe, arc-ui.exe, arc-kit-mcp.exe, archer.exe, donut-browser-daemon.exe, and donutbrowser.exe) alongside all ten 0.8.0 plugins.
 
 ### Update an installed copy
 
@@ -173,12 +173,12 @@ Set ARC_RESOURCES or ARC_APP_DIR if your base installation lives outside the def
 
 ## Verification
 
-Every pull request runs SHA-pinned GitHub Actions workflows across Node 24, the five-target pure-Rust matrix, `arc doctor`, prose checks, and spawn/privacy audits.
+Every pull request runs SHA-pinned GitHub Actions workflows across Node 24, the five-target pure-Rust matrix, the enterprise doctor gate, prose checks, and spawn/privacy audits.
 
 | Suite | Scope | Command |
 |---|---|---|
 | **Core Node and plugin suite** | Syntax, version sync, icon/header SVG checks, all 10 plugins, wizard, native transition, workflows, science bench, privacy self-test | `npm test` |
-| **Pure-Rust workspace** | All eight crates (`arc-validators`, `arc-hoh-core`, `arc-cli`, `arc-kit-mcp`, `arc-gateway-rs` live SSE streaming, `arc-runtime`, `arc-ui`, `archer`) | `cargo test --manifest-path native/Cargo.toml --workspace --locked` |
+| **Pure-Rust workspace** | All eight crates (`native/arc-validators`, `native/arc-hoh-core`, `native/arc-cli`, `native/arc-kit-mcp`, `native/arc-gateway-rs`, `native/arc-runtime`, `native/arc-ui`, `native/archer`) | `cargo test --manifest-path native/Cargo.toml --workspace --locked` |
 | **Enterprise doctor gate** | Roadmap Phase 0 to 8 parity, single-directory hygiene, frontend a11y and Visual Floor, backend streaming and security invariants | `npm run doctor` |
 | **Windowless spawn audit** | Verifies windowsHide and Windows CREATE_NO_WINDOW across `lib/`, `plugins/`, `scripts/`, `tools/`, `wizard/`, and Rust crates | `node tools/check-spawns.mjs` |
 | **Archive integrity** | Manifest hashes, brand rules, independent scan, positive control | `npm run test:archive` |
@@ -225,16 +225,16 @@ Full phase proofs and recent agentic literature syntheses live in [`wiki/Roadmap
 
 | Phase | Scope | Status in 0.8.0 | Verification |
 |---|---|---|
-| **0. Working basics** | Pure-Rust `arc-gateway-rs` (`serve` + `run` keeper), live SSE streaming, 240 s reasoning timeout, `thought_signature` store, 5x 429/503 retry, skippable intro. | Shipped | `cargo test -p arc-gateway-rs`, `test/build-check.mjs` |
-| **1. Lean workbench** | Single-directory layout, Trace sidebar tab, reversible `~/.arc` home, 10-plugin + 10-binary rollback updater, unified `VERSION` (`0.8.0`). | Shipped | `scripts/version-sync.mjs`, `plugins/arc-core/test/updater.test.mjs` |
-| **1b. Interactive C2 console** | Five Console views (`Research`, `Memory`, `Figures`, `Prose`, `Status`), standalone `Releases`, and `Settings` Browser-OAuth (`Muse Code`, `Google AI Ultra`, `A2API`, `Cammut`). | Shipped | `plugins/arc-core/test/ui-panel.test.mjs`, `cargo test -p arc-ui` |
-| **2. Memory and 1M index** | Five-label policy, fail-closed `R007` and `6+4` PAN redaction, SHA-256 write-once 1M Library reader, supersession linking, Platt router. | Shipped | `plugins/arc-core/test/library-index.test.mjs` |
-| **3. Verification engine** | `hoh_propose`/`freeze`/`gate`/`verify`/`decide`/`research`, 10-family cross-family isolation, 524,288-state Change Tree, transitive claim graph, 13-state task transitions. | Shipped | `plugins/arc-hoh/test/hoh.test.mjs`, `cargo test -p arc-hoh-core` |
+| **0. Working basics** | Pure-Rust gateway (`native/arc-gateway-rs` serve and keeper modes), live SSE streaming, 240 s reasoning timeout, thought-signature store, 5x 429/503 retry, skippable intro. | Shipped | `test/build-check.mjs` |
+| **1. Lean workbench** | Single-directory layout, Trace sidebar tab, reversible `~/.arc` home, 10-plugin + 10-binary rollback updater, unified VERSION (0.8.0). | Shipped | `scripts/version-sync.mjs`, `plugins/arc-core/test/updater.test.mjs` |
+| **1b. Interactive C2 console** | Five Console views (Research, Memory, Figures, Prose, Status), standalone Releases, and Settings Browser-OAuth (Muse Code, Google AI Ultra, A2API, Cammut). | Shipped | `plugins/arc-core/test/ui-panel.test.mjs` |
+| **2. Memory and 1M index** | Five-label policy, fail-closed R007 and 6+4 PAN redaction, SHA-256 write-once 1M Library reader, supersession linking, Platt router. | Shipped | `plugins/arc-core/test/library-index.test.mjs` |
+| **3. Verification engine** | `hoh_propose`/`freeze`/`gate`/`verify`/`decide`/`research`, 10-family cross-family isolation, 524,288-state Change Tree, transitive claim graph, 13-state task transitions. | Shipped | `plugins/arc-hoh/test/hoh.test.mjs` |
 | **4. Studios and open web** | Molecullage studio, Mermaid diagram engine, A2API quota bridge, tiered web crawler, ArXloit Core, RedRoom guardrail door, two-band prose gate. | Shipped | `plugins/arc-web-crawler/test/crawler.test.mjs` |
 | **5. Benchmark proof** | Startup baseline (`tools/measure-start.mjs`), `tools/bench-runner.mjs`, and calibrated cross-family `tools/science-bench.mjs`. | Shipped | `test/science-bench.test.mjs` |
-| **6. Pure-Rust workspace** | Eight pure-Rust MIT crates (`9` binaries), five-target CI matrix (`macos-15`), Companion Wizard, GitHub Release workflow. | Shipped | `test/rust-workspace.test.mjs` |
-| **7. Formal kernel & Crew** | Lean 4 `v4.34.1` specifications (`ArcValidators.lean`, `ArcCheckers.lean`), banned-axiom gate, eight Crew roles, integrator commit guard. | Shipped | `plugins/arc-hoh/test/formal.test.mjs` |
-| **8. Agentic SOTA (`Nov-Dec 2026`)** | PACE equal-compute parity, leakage-free conformal bands, `untrusted_subagent` taint lattice, TTL writable-role file leases, `/muse` + `/gpt` `T3` routing, `arc doctor`. | Shipped | `npm run doctor`, `arc doctor` |
+| **6. Pure-Rust workspace** | Eight pure-Rust MIT crates (nine binaries), five-target CI matrix (macos-15), Companion Wizard, GitHub Release workflow. | Shipped | `test/rust-workspace.test.mjs` |
+| **7. Formal kernel & Crew** | Lean 4 v4.34.1 specifications (`lean/ArcValidators.lean`, `lean/ArcCheckers.lean`), banned-axiom gate, eight Crew roles, integrator commit guard. | Shipped | `plugins/arc-hoh/test/formal.test.mjs` |
+| **8. Agentic SOTA (Nov-Dec 2026)** | PACE equal-compute parity, leakage-free conformal bands, untrusted-subagent taint lattice, TTL writable-role file leases, `/muse` + `/gpt` T3 routing, enterprise doctor (`tools/doctor.mjs`). | Shipped | `test/doctor.test.mjs` |
 
 ## Governance and security
 
@@ -252,7 +252,7 @@ Full phase proofs and recent agentic literature syntheses live in [`wiki/Roadmap
 - Automated live desktop checks and installer packaging target Windows x64; Companion Wizard supports cross-target Rust builds.
 - User data lives in `~/.arc` (override with ARC_HOME). First install copies legacy data while keeping the original directory intact for rollback.
 - Internal CSS variable prefixes and third-party model identifiers remain unchanged for runtime compatibility.
-- The pure-Rust gateway (`127.0.0.1:7424`, keeper `127.0.0.1:7423`) and Cammut server run as separate local processes.
+- The pure-Rust gateway (127.0.0.1:7424, keeper 127.0.0.1:7423) and Cammut server run as separate local processes.
 
 ## Citation
 
