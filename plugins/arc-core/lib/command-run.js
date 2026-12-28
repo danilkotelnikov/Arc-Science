@@ -72,7 +72,7 @@ export function runLocalCommand({ command, shell, cwd, timeoutMs } = {}) {
       cwd: workdir,
       windowsHide: true,
       shell: false,
-      detached: false,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: childEnv,
     });
@@ -98,8 +98,15 @@ export function runLocalCommand({ command, shell, cwd, timeoutMs } = {}) {
         } catch {
           try { child.kill(); } catch { /* already gone */ }
         }
-      } else {
+      } else if (child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ }
         try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        if (child.exitCode === null && child.signalCode === null) {
+          const cap = setTimeout(done, 500);
+          cap.unref?.();
+          child.once('close', () => { clearTimeout(cap); done(); });
+          return;
+        }
       }
       done();
     });
