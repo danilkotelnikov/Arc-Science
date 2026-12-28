@@ -1,7 +1,7 @@
 {
   "name": "arc-web-crawler",
-  "version": "0.8.0",
-  "description": "Managed research crawler with native search/fetch providers, browser instrumentation, source indexing and a packaged native engine.",
+  "version": "1.0.0",
+  "description": "Managed research crawler and clean-room loopback RustXNG metasearch connector (127.0.0.1:29483) with 33 indexed scientific and threat-intel sources.",
   "icon": "icon.svg",
   "type": "module",
   "license": "MIT",

@@ -59,6 +59,20 @@ export const WORKSHOP_MANIFESTS = Object.freeze({
     signals: Object.freeze(['doi', 'crossref', 'pubmed', 'clinvar', 'gnomad', 'kinetics', 'assay']),
     tools: Object.freeze(['science.verify_doi', 'science.check_retraction', 'science.fit_curve']),
   }),
+  sandboxes: Object.freeze({
+    id: 'sandboxes',
+    name: 'Docker Sandboxes Multi-Quota MicroVM Swarm Pack',
+    domain: 'sandboxes',
+    requiresScope: false,
+    signals: Object.freeze(['sandboxes', 'sbx', 'microvm', 'sbxenv', 'stack swarms', 'bug-bounty-swarm', 'ideation-research-swarm']),
+    tools: Object.freeze([
+      'sandboxes/sandboxes_accounts',
+      'sandboxes/sandboxes_stacks',
+      'sandboxes/sandboxes_swarm_launch',
+      'sandboxes/sandboxes_swarm_status',
+      'sandboxes/sandboxes_exec',
+    ]),
+  }),
 });
 
 export const SIGNAL_BENCH_PROMPTS = Object.freeze([
@@ -72,6 +86,8 @@ export const SIGNAL_BENCH_PROMPTS = Object.freeze([
   { prompt: 'Verify DOI citation on Crossref and check PubMed retraction status', expectedPack: 'science' },
   { prompt: 'Fit assay kinetics curve and query gnomAD allele frequency', expectedPack: 'science' },
   { prompt: 'Slice CAD thermos assembly section from STEP model', expectedPack: 'cad' },
+  { prompt: 'run in sandboxes with agents and tools stack swarms for bug-bounty-swarm', expectedPack: 'sandboxes' },
+  { prompt: 'Configure Docker sbx microvm sbxenv.yaml multi-quota ideation-research-swarm', expectedPack: 'sandboxes' },
 ]);
 
 export function resolveToolpackSignal(prompt = '') {

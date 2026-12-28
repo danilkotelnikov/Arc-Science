@@ -38,9 +38,14 @@ Options:
 - `--public-url <url>` (base URL encoded in QR codes, useful behind an HTTPS tunnel)
 - `--allow-remote-install` (allow paired devices to start builds; default local host only)
 
-## Telegram Mini App
+## Telegram Mini App & Remote Sync
 
-Host the `public/` folder (or the whole wizard with a reverse proxy) at any HTTPS URL and set that URL in BotFather. Open the HTTPS wizard URL with the offline bundle link from the desktop QR to load sessions, or use an HTTPS tunnel/reverse proxy for live sync. The wizard does not require Telegram SDK features and works in a normal phone browser too.
+Arc Harness Wizard includes a full Mobile Telegram Mini App (`Telegram / Remote` tab) and Bot API bridge (`wizard/telegram.mjs`):
+
+- **Official `WebAppData` HMAC-SHA256 authentication** (`POST /api/telegram/auth`) with `auth_date` freshness check, fail-closed `allowedUserIds` host allowlist, Telegram Web `frame-ancestors` support (`https://web.telegram.org`, `https://*.telegram.org`), and zero-CDN `#tgWebAppData` extraction across Telegram iOS, Android, Desktop, and Web.
+- **Reverse-proxy & loopback CSRF isolation**: requests carrying tunnel/proxy forwarding headers (`X-Forwarded-*`, `Forwarded`, `CF-Connecting-IP`, `X-Real-IP`) or non-loopback `Host` headers never inherit local loopback trust; loopback `POST` mutations enforce `Content-Type: application/json` and loopback `Origin` checks.
+- **Telegram Bot webhook & optional long-polling** (`POST /api/telegram/webhook` verified with constant-time `X-Telegram-Bot-Api-Secret-Token`, or `--telegram-poll`) supporting `/start`, `/menu`, `/status`, `/goal`, `/boost`, `/artex`, `/sessions`, `/session <id>`, `/sync`, and `/prompt`.
+- **Bidirectional workspace synchronization & session transcripts** (`GET /api/remote/state`, `GET /api/remote/session/:id`, `POST /api/remote/sync` with per-home mutex serialization and optional `ifMatchRevision` `409` CAS check, `POST /api/remote/command`) syncing Cordis and `arc-runtime` sessions, device notes, locked `/goal` contracts, `/boost` cross-family max-effort escalation, the ARTEX V0.6.5 OffSec platform flag (`--artex` on by default, `--no-artex`), and the HoH ledger tail with fail-closed R007 and `6+4` PAN redaction.
 
 ## Bundle
 
@@ -50,7 +55,7 @@ Build an install archive:
 node wizard/build-bundle.mjs
 ```
 
-Output is written under `build/Arc-Harness-Wizard-0.8.0.zip` with `SHA256SUMS.txt`.
+Output is written under `build/Arc-Harness-Wizard-1.0.0.zip` with `SHA256SUMS.txt`.
 
 ## Safety notes
 

@@ -154,6 +154,18 @@ pub fn valid_http_url(url: &str) -> bool {
 fn default_profiles() -> Vec<DonutProfile> {
     vec![
         DonutProfile {
+            id: "persistent".to_string(),
+            name: "persistent".to_string(),
+            label: "Persistent Arc Donut Profile".to_string(),
+            class: "persistent".to_string(),
+            running: false,
+            headless: false,
+            last_url: "http://127.0.0.1:10108/ui".to_string(),
+            updated_roman: "23.XII.2026".to_string(),
+            cookies: Vec::new(),
+            origins: Vec::new(),
+        },
+        DonutProfile {
             id: "a2api".to_string(),
             name: "a2api".to_string(),
             label: "A2API Google Session".to_string(),
@@ -189,6 +201,18 @@ fn default_profiles() -> Vec<DonutProfile> {
             cookies: Vec::new(),
             origins: Vec::new(),
         },
+        DonutProfile {
+            id: "tor".to_string(),
+            name: "tor".to_string(),
+            label: "Tor Onion Research Profile".to_string(),
+            class: "tor".to_string(),
+            running: false,
+            headless: true,
+            last_url: "http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/".to_string(),
+            updated_roman: "24.XII.2026".to_string(),
+            cookies: Vec::new(),
+            origins: Vec::new(),
+        },
     ]
 }
 
@@ -209,9 +233,15 @@ impl DonutState {
                         let loaded: Vec<DonutProfile> =
                             arr.iter().filter_map(DonutProfile::from_json).collect();
                         if !loaded.is_empty() {
+                            let mut profiles = loaded;
+                            if !profiles.iter().any(|p| p.id == "tor") {
+                                if let Some(tor) = default_profiles().into_iter().find(|p| p.id == "tor") {
+                                    profiles.push(tor);
+                                }
+                            }
                             return Self {
                                 path: state_path,
-                                profiles: loaded,
+                                profiles,
                             };
                         }
                     }
@@ -231,6 +261,13 @@ impl DonutState {
             path: None,
             profiles: default_profiles(),
         }
+    }
+
+    pub fn profile_data_dir(&self, profile_id: &str) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join("profiles").join(profile_id))
     }
 
     pub fn persist(&self) -> Result<(), String> {
@@ -556,7 +593,7 @@ body[data-theme=\"dark\"] .dot.on {{ background: var(--sand); }}\n\
   </div>\n\
   <div class=\"topbar-end\">\n\
     <span class=\"chip mono\">127.0.0.1:{port}</span>\n\
-    <span class=\"chip mono\">0.8.0</span>\n\
+    <span class=\"chip mono\">1.0.0</span>\n\
     <button type=\"button\" class=\"btn outline sm\" id=\"theme-btn\">Switch theme</button>\n\
   </div>\n\
 </header>\n\
@@ -859,6 +896,8 @@ pub fn handle_donut_connection(
                 "version": crate::VERSION,
                 "port": port,
                 "localAutomation": true,
+                "cdpEngine": true,
+                "browserAvailable": crate::cdp::discover_chromium_binary().is_some(),
                 "dsh_dependency": false,
             }),
         );
@@ -1054,7 +1093,11 @@ pub fn handle_donut_connection(
                             return;
                         }
                     };
-                    let cookies = payload.get("cookies").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let cookies: Vec<Value> = payload
+                        .get("cookies")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().map(crate::cdp::sanitize_cookie_record).collect())
+                        .unwrap_or_default();
                     let origins = payload.get("origins").and_then(Value::as_array).cloned().unwrap_or_default();
                     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                     let Some(profile) = guard.profiles.iter_mut().find(|p| p.id == profile_id || p.name == profile_id) else {
@@ -1069,6 +1112,143 @@ pub fn handle_donut_connection(
                         stream,
                         "200 OK",
                         &json!({ "ok": true, "profileId": profile_id, "cookieCount": count }),
+                    );
+                    return;
+                }
+                ("POST", "observe") => {
+                    let mut payload: Value = if body.is_empty() {
+                        json!({})
+                    } else {
+                        match serde_json::from_slice(&body) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                write_json(stream, "400 Bad Request", &json!({"ok": false, "error": "invalid json"}));
+                                return;
+                            }
+                        }
+                    };
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.remove("wsUrl");
+                    }
+                    let (resolved_id, data_dir, headless, initial_url) = {
+                        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(profile) = guard.profiles.iter().find(|p| p.id == profile_id || p.name == profile_id) else {
+                            write_json(stream, "404 Not Found", &json!({"ok": false, "error": "profile not found"}));
+                            return;
+                        };
+                        let h = payload
+                            .get("headless")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(profile.headless || profile.id == "research");
+                        let u = payload
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| (!profile.last_url.is_empty()).then(|| profile.last_url.clone()));
+                        (
+                            profile.id.clone(),
+                            guard.profile_data_dir(&profile.id),
+                            h,
+                            u,
+                        )
+                    };
+                    match crate::cdp::global_donut_engine().observe(
+                        &resolved_id,
+                        data_dir.as_deref(),
+                        headless,
+                        initial_url.as_deref(),
+                        &payload,
+                    ) {
+                        Ok(snap) => {
+                            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(profile) = guard.profiles.iter_mut().find(|p| p.id == resolved_id) {
+                                profile.running = true;
+                                profile.headless = headless;
+                                if valid_http_url(&snap.url) {
+                                    profile.last_url = snap.url.clone();
+                                }
+                                let _ = guard.persist();
+                            }
+                            write_json(stream, "200 OK", &snap.to_json());
+                        }
+                        Err(err) => {
+                            write_json(stream, "502 Bad Gateway", &json!({"ok": false, "error": err}));
+                        }
+                    }
+                    return;
+                }
+                ("POST", "act") => {
+                    let mut payload: Value = match serde_json::from_slice(&body) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            write_json(stream, "400 Bad Request", &json!({"ok": false, "error": "invalid json"}));
+                            return;
+                        }
+                    };
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.remove("wsUrl");
+                    }
+                    let (resolved_id, data_dir, headless, initial_url) = {
+                        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        let Some(profile) = guard.profiles.iter().find(|p| p.id == profile_id || p.name == profile_id) else {
+                            write_json(stream, "404 Not Found", &json!({"ok": false, "error": "profile not found"}));
+                            return;
+                        };
+                        let h = payload
+                            .get("headless")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(profile.headless || profile.id == "research");
+                        let u = (!profile.last_url.is_empty()).then(|| profile.last_url.clone());
+                        (
+                            profile.id.clone(),
+                            guard.profile_data_dir(&profile.id),
+                            h,
+                            u,
+                        )
+                    };
+                    match crate::cdp::global_donut_engine().act(
+                        &resolved_id,
+                        data_dir.as_deref(),
+                        headless,
+                        initial_url.as_deref(),
+                        &payload,
+                    ) {
+                        Ok((summary, synced_cookies)) => {
+                            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(profile) = guard.profiles.iter_mut().find(|p| p.id == resolved_id) {
+                                profile.running = true;
+                                profile.headless = headless;
+                                if let Some(u) = summary
+                                    .pointer("/finalObservation/url")
+                                    .and_then(Value::as_str)
+                                    .filter(|u| valid_http_url(u))
+                                {
+                                    profile.last_url = u.to_string();
+                                }
+                                if let Some(cookies) = synced_cookies {
+                                    profile.cookies = cookies;
+                                }
+                                let _ = guard.persist();
+                            }
+                            write_json(stream, "200 OK", &summary);
+                        }
+                        Err(err) => {
+                            write_json(stream, "502 Bad Gateway", &json!({"ok": false, "error": err}));
+                        }
+                    }
+                    return;
+                }
+                ("POST", "stop") => {
+                    let stopped = crate::cdp::global_donut_engine().stop_profile(profile_id);
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(profile) = guard.profiles.iter_mut().find(|p| p.id == profile_id || p.name == profile_id) {
+                        profile.running = false;
+                        let _ = guard.persist();
+                    }
+                    write_json(
+                        stream,
+                        "200 OK",
+                        &json!({ "ok": true, "profileId": profile_id, "stopped": stopped }),
                     );
                     return;
                 }
@@ -1191,7 +1371,9 @@ mod tests {
         let listed = client.list_profiles().unwrap();
         assert_eq!(listed["ok"], true);
         let profiles = listed["profiles"].as_array().unwrap();
-        assert_eq!(profiles.len(), 3);
+        assert_eq!(profiles.len(), 5);
+        assert_eq!(client.find_profile_id("tor").unwrap().as_deref(), Some("tor"));
+        assert_eq!(client.find_profile_id("persistent").unwrap().as_deref(), Some("persistent"));
         assert_eq!(client.find_profile_id("a2api").unwrap().as_deref(), Some("a2api"));
 
         let ran = client

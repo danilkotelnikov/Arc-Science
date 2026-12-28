@@ -20,6 +20,8 @@ window.__ModuleLoader__.load({ id: 'arc-hoh', factory: (require) => {
     'action.refresh': 'Refresh', 'action.paused': 'Polling paused',
     'cycle': 'cycle {n}', 'gate.ref': 'gate #{n}', 'brief.title': 'Memory brief',
     'brief.empty': 'No brief yet. Cammut sends one when reachable.',
+    'rsi.title': 'RSI and Harness^2',
+    'rsi.summary': 'Resolved decisions: {n}, Brier: {brier}, active SIM rules: {rules}',
   };
 
   const TEXT = '"Geist", system-ui, sans-serif', cm = (p) => `color-mix(in srgb, currentColor ${p}%, transparent)`;
@@ -28,10 +30,10 @@ window.__ModuleLoader__.load({ id: 'arc-hoh', factory: (require) => {
   const btnStyle = (a) => ({ fontFamily: TEXT, fontSize: 11, lineHeight: 1.35, padding: '3px 8px', borderRadius: 6, border: 'none', cursor: 'pointer', color: 'currentColor', background: cm(a ? 20 : 8), fontWeight: a ? 600 : 400 });
   const inputStyle = { fontFamily: TEXT, fontSize: 12, lineHeight: 1.4, padding: '4px 6px', color: 'currentColor', background: cm(6), border: 'none', borderBottom: line, outline: 'none', flex: 1, minWidth: 0, boxSizing: 'border-box' };
 
-  function Icon({ size = 16 }) {
-    return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true },
-      h('circle', { cx: 4, cy: 3.5, r: 1.5 }), h('circle', { cx: 4, cy: 12.5, r: 1.5 }), h('circle', { cx: 12, cy: 8, r: 1.5 }),
-      h('path', { d: 'M4 5v6M5.3 4.3l5.4 2.9M5.3 11.7l5.4-2.9' }));
+  function Icon({ size = 16, className } = {}) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', className, 'aria-hidden': true, 'data-arc-trace-icon': 'true' },
+      h('circle', { cx: 6, cy: 5.5, r: 2 }), h('circle', { cx: 6, cy: 18.5, r: 2 }), h('circle', { cx: 18, cy: 12, r: 2.2 }),
+      h('path', { d: 'M6 7.5v9M8 5.5h5.8a4.2 4.2 0 0 1 4.2 4.3M18 14.2a4.2 4.2 0 0 1-4.2 4.3H8M10.2 12h3.8' }));
   }
 
   function when(ts) {
@@ -192,6 +194,18 @@ window.__ModuleLoader__.load({ id: 'arc-hoh', factory: (require) => {
               onUseInChat: (_item, prompt) => pushToChatComposer(prompt),
             });
           })) : null),
+        data && data.rsi && (data.rsi.resolvedCount > 0 || data.rsi.simRuleCount > 0)
+          ? h('section', { 'aria-label': t('rsi.title'), 'data-hoh-rsi': 'true', style: { marginTop: 16, paddingTop: 12, borderTop: line, ...grid6 } },
+              h('h3', { style: h3St }, t('rsi.title')),
+              h('div', { style: mtab }, t('rsi.summary', {
+                n: data.rsi.resolvedCount || 0,
+                brier: typeof data.rsi.brier === 'number' ? data.rsi.brier.toFixed(3) : 'pending',
+                rules: data.rsi.simRuleCount || 0,
+              })),
+              Array.isArray(data.rsi.topSimRules) && data.rsi.topSimRules.length > 0
+                ? h('div', { style: grid6 }, data.rsi.topSimRules.map((r) => h('div', { key: r.rootCause, style: { ...anyWrap, fontSize: 12 } }, `${r.rootCause} (${r.occurrences}x): ${r.activeRule}`)))
+                : null)
+          : null,
         h('section', { 'aria-label': t('brief.title'), style: { marginTop: 16, paddingTop: 12, borderTop: line } },
           h('h3', { style: h3St }, t('brief.title')),
           loading ? h('p', { style: mutM }, t('ledger.loading')) : data && data.brief ? h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, data.brief) : h('p', { style: mutM }, t('brief.empty'))));

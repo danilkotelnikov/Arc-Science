@@ -1,7 +1,7 @@
 {
   "name": "arc-mode",
-  "version": "0.8.0",
-  "description": "The Advanced page of Arc Harness: the mode switch, the list of what the mode contains, and the measured results.",
+  "version": "1.0.0",
+  "description": "Advanced mode switch, 7-plane direct tool routing inventory, ARTEX V0.6.5 OffSec platform status, and 5-layer session policy generator.",
   "icon": "icon.svg",
   "type": "module",
   "license": "MIT",

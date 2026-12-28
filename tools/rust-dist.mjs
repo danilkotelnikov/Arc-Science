@@ -25,7 +25,7 @@ const targetDir = path.join(repoRoot, 'build', 'cargo-target');
 const releaseDir = path.join(repoRoot, 'build', 'rust');
 const binaryExt = process.platform === 'win32' ? '.exe' : '';
 const binaryName = `arc${binaryExt}`;
-const WORKSPACE_BINARIES = [
+export const WORKSPACE_BINARIES = Object.freeze([
   'arc',
   'arc-validators',
   'arc-runtime',
@@ -35,7 +35,21 @@ const WORKSPACE_BINARIES = [
   'archer',
   'donut-browser-daemon',
   'donutbrowser',
-];
+]);
+export const KEEPER_ALIAS_SOURCE = 'arc-gateway-rs';
+export const KEEPER_ALIAS_TARGET = 'arc-gateway';
+export const STAGED_UPDATER_BINARIES = Object.freeze([
+  'arc',
+  'arc-validators',
+  'arc-runtime',
+  'arc-ui',
+  'arc-gateway-rs',
+  'arc-gateway',
+  'arc-kit-mcp',
+  'archer',
+  'donut-browser-daemon',
+  'donutbrowser',
+]);
 
 export function runToTempFile(cmd, args, cwd = repoRoot) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-rust-dist-'));
@@ -106,6 +120,19 @@ export function stageRelease() {
     sumLines.push(`${sha}  ${file}`);
   }
 
+  // Stage keeper alias arc-gateway(.exe) copied from arc-gateway-rs(.exe) for 10-binary updater parity.
+  const aliasSrc = path.join(releaseDir, `${KEEPER_ALIAS_SOURCE}${binaryExt}`);
+  const aliasFile = `${KEEPER_ALIAS_TARGET}${binaryExt}`;
+  const aliasDest = path.join(releaseDir, aliasFile);
+  if (!fs.existsSync(aliasSrc)) {
+    return { ok: false, stage: 'stage', reason: `missing keeper alias source binary: ${aliasSrc}` };
+  }
+  fs.copyFileSync(aliasSrc, aliasDest);
+  const aliasSha = sha256File(aliasDest);
+  const aliasBytes = fs.statSync(aliasDest).size;
+  binaries.push({ file: aliasFile, bytes: aliasBytes, sha256: aliasSha, aliasOf: `${KEEPER_ALIAS_SOURCE}${binaryExt}` });
+  sumLines.push(`${aliasSha}  ${aliasFile}`);
+
   const dest = path.join(releaseDir, binaryName);
   const arcEntry = binaries.find((b) => b.file === binaryName);
   const sha = arcEntry.sha256;
@@ -126,6 +153,8 @@ export function stageRelease() {
     locked: true,
     host: { os: version.host_os, arch: version.host_arch },
     binary: { file: binaryName, bytes: fs.statSync(dest).size, sha256: sha },
+    workspaceBinaries: WORKSPACE_BINARIES.length,
+    stagedUpdaterBinaries: binaries.length,
     binaries,
     dsh_dependency: version.dsh_dependency,
     targets,

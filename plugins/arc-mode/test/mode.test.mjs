@@ -8,6 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { homes, hookScript, inventory, readMode, writeMode, promptText, serve } from '../lib/mode.js';
+import { apply as applyHost } from '../lib/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HOOKS = ['arc-rules', 'attention', 'cammut-mandatory', 'english-gentle-guard', 'flow-guard', 'gtrain-hook', 'no-self-reference', 'pr-review-watch', 'research-gate', 'sm'];
@@ -102,8 +103,34 @@ test('the written rules reach the prompt only while the mode is on', (t) => {
   assert.equal(promptText(h), '');
   writeMode(h, true);
   assert.equal(promptText(h), 'the rules');
+  fs.writeFileSync(path.join(h.harness, 'shared', 'rules', 'routing.md'), 'the routing');
+  assert.equal(promptText(h), 'the rules\n\nthe routing');
   writeMode(h, false);
   assert.equal(promptText(h), '');
+});
+
+test('host state route rejects cross-origin POST requests with 403', async () => {
+  let routeHandler = null;
+  applyHost({
+    inject: (_deps, fn) => {
+      fn({
+        systemPrompt: { variable: () => {}, section: () => {} },
+        get: (name) => (name === 'connection'
+          ? { fetch: { register: (spec) => { routeHandler = spec.fetch; return () => {}; } } }
+          : null),
+        effect: (f) => f(),
+      });
+    },
+  });
+  assert.equal(typeof routeHandler, 'function');
+  const blocked = await routeHandler(
+    new Request('http://127.0.0.1:7424/api/arc-mode/state', {
+      method: 'POST',
+      headers: { host: '127.0.0.1:7424', origin: 'https://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ on: true }),
+    }),
+  );
+  assert.equal(blocked.status, 403);
 });
 
 test('the route sets the mode only from a boolean', async (t) => {
@@ -186,4 +213,86 @@ test('the section registers as Advanced in the settings slot', () => {
   assert.equal(got[1].name, 'settings.section');
   assert.equal(got[1].id, 'advanced');
   assert.equal(got[1].label(), 'Advanced');
+});
+
+test('inventory and page surface always-on direct tool routing policy, OffsiteDark 22-tool pack, and Dark Web Informer IOC feed', async (t) => {
+  const { h } = scratch(t);
+  installed(h);
+  fs.mkdirSync(path.join(h.arc, 'redteam'), { recursive: true });
+  fs.writeFileSync(
+    path.join(h.arc, 'redteam', 'pack.json'),
+    JSON.stringify({
+      name: 'redteam',
+      reference: 'https://www.offsitedark.com/tools',
+      iocFeedReference: 'https://darkwebinformer.com/ioc-feed/',
+      states: { total: 22, installed: 15, web: 7, missing: 0 },
+      tools: [
+        { id: 'nmap', state: 'installed' },
+        { id: 'cve-now', state: 'web' },
+      ],
+    }),
+  );
+  const inv = inventory(h);
+  assert.equal(inv.routingPolicy.alwaysOn, true);
+  assert.equal(inv.routingPolicy.progressiveTools, false);
+  assert.ok(inv.routingPolicy.sources.includes('https://www.offsitedark.com/tools'));
+  assert.ok(inv.routingPolicy.sources.includes('https://darkwebinformer.com/ioc-feed/'));
+  assert.ok(inv.routingPolicy.tools.includes('redteam_ioc_feed'));
+  assert.equal(inv.redteamPack.installed, true);
+  assert.equal(inv.redteamPack.states.total, 22);
+  assert.ok(!JSON.stringify(inv).includes(path.basename(h.home)));
+
+  const { mod } = client();
+  const tree = page(mod, { on: true, inventory: inv });
+  const codes = new Set(nodes(tree).filter((n) => n.type === 'code').flatMap(words));
+  for (const expected of [
+    'https://www.offsitedark.com/tools',
+    'https://darkwebinformer.com/ioc-feed/',
+    'http://127.0.0.1:29483',
+    'arc_session_policy',
+    'web_metasearch',
+    'redteam_ioc_feed',
+    'mode:existing',
+    'nmap:installed',
+    'cve-now:web',
+    '~/.arc/artex/pack.json',
+    'artex-platform V0.6.5',
+    'linux-amd64-postgresql-docker-worker',
+    'http://127.0.0.1:7425/v1',
+    '--artex',
+    '--no-artex',
+  ]) {
+    assert.ok(codes.has(expected), `missing code badge ${expected}`);
+  }
+
+  const toggleArtexOff = await serve(
+    new Request('http://127.0.0.1:7424/api/arc-mode/state', {
+      method: 'POST',
+      body: JSON.stringify({ artex: false }),
+    }),
+    h,
+  );
+  assert.equal(toggleArtexOff.inventory.artex.enabled, false);
+
+  const toggleArtexOn = await serve(
+    new Request('http://127.0.0.1:7424/api/arc-mode/state', {
+      method: 'POST',
+      body: JSON.stringify({ artex: true }),
+    }),
+    h,
+  );
+  assert.equal(toggleArtexOn.inventory.artex.enabled, true);
+  assert.equal(toggleArtexOn.inventory.artex.version, 'V0.6.5');
+  assert.equal(toggleArtexOn.inventory.artex.role, 'autonomous-red-team-execution');
+
+  const genRes = await serve(
+    new Request('http://127.0.0.1:7424/api/arc-mode/state', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'generate_policy', sessionMode: 'existing', domain: 'defsec' }),
+    }),
+    h,
+  );
+  assert.equal(genRes.ok, true);
+  assert.equal(genRes.generatedPolicy.sessionMode, 'existing');
+  assert.ok(genRes.generatedPolicy.prompt.includes('DefSec'));
 });

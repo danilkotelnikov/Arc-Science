@@ -153,3 +153,123 @@ test('validateFlags and mergeFlags keep mutual exclusion without mutating caller
   assert.equal(validateFlags(unmutated), '');
   assert.equal(unmutated.preqa, undefined, 'validateFlags must remain pure and never mutate caller objects');
 });
+
+test('ARTEX V0.6.5 platform flag is enabled by default, controllable via --artex and --no-artex, and /goal + /boost resolve deterministically', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-goal-boost-'));
+  const stateFile = path.join(dir, 'state.json');
+  const goalFile = path.join(dir, 'goal.json');
+  try {
+    // 1. --artex is true by default and controllable via --no-artex / --artex
+    assert.equal(emptyFlags().artex, true);
+    assert.match(workflowPolicy(emptyFlags(), 'audit local service'), /--artex/);
+    assert.match(workflowPolicy(emptyFlags(), 'audit local service'), /ARTEX V0\.6\.5 OffSec platform/);
+    assert.match(workflowPolicy(emptyFlags(), 'audit local service'), /artex_plan/);
+    const disabled = parseWorkflowArgs('--no-artex run local sandbox');
+    assert.equal(disabled.ok, true);
+    assert.equal(disabled.flags.artex, false);
+    const disabledMerged = mergeFlags(emptyFlags(), disabled.flags);
+    assert.equal(disabledMerged.artex, false);
+    assert.match(workflowPolicy(disabledMerged, 'run local sandbox'), /--no-artex/);
+
+    const commands = [];
+    registerWorkflowCommands({ register: (definition) => commands.push(definition) }, { stateFile });
+    assert.equal(commands.some((c) => c.name === 'artex'), true, 'registers /artex flag shortcut');
+
+    const sent = [];
+    const agent = { followup: (msg) => sent.push(msg) };
+    const goalCmd = commands.find((c) => c.name === 'goal');
+    const boostCmd = commands.find((c) => c.name === 'boost');
+
+    // 2. /goal status works even without an active session before and after locking
+    const emptyStatus = goalCmd.handler({ rawInput: 'status' });
+    assert.equal(emptyStatus.kind, 'success');
+    assert.match(emptyStatus.text, /No active goal/i);
+
+    // 3. /goal locks a structured Goal Contract on disk (scrubbing R007 secrets) and injects it into the turn
+    const fakeSecret = 'sk-' + 'proj-1234567890abcdefghijklmnop';
+    const locked = goalCmd.handler({
+      rawInput: `--defsec Plan the ARTEX V0.6.5 campaign; verify Mobile Telegram HMAC sync; key=${fakeSecret}`,
+      agent,
+    });
+    assert.equal(locked.kind, 'success');
+    assert.equal(fs.existsSync(goalFile), true);
+    const persistedGoal = JSON.parse(fs.readFileSync(goalFile, 'utf8'));
+    assert.equal(persistedGoal.active, true);
+    assert.match(persistedGoal.goalId, /^G-\d{8}-[0-9a-f]{8}$/);
+    assert.equal(persistedGoal.artexPlatform, true);
+    assert.ok(Array.isArray(persistedGoal.acceptanceCriteria) && persistedGoal.acceptanceCriteria.length >= 2);
+    assert.ok(Array.isArray(persistedGoal.nonGoals) && persistedGoal.nonGoals.length >= 2);
+    assert.equal(JSON.stringify(persistedGoal).includes(fakeSecret), false);
+    assert.match(sent.at(-1).content[0].text, /\[Arc Goal Contract \| G-/);
+    assert.match(sent.at(-1).content[0].text, /--defsec/);
+
+    const activeStatus = goalCmd.handler({ rawInput: 'status' });
+    assert.equal(activeStatus.kind, 'success');
+    assert.ok(activeStatus.text.includes(persistedGoal.goalId));
+
+    // 4. /boost escalates to effort=max, pairs cross-family Muse + GPT-6.3 Astra, and carries active Goal Contract
+    const boosted = boostCmd.handler({
+      rawInput: 'Execute cross-family verification probes on webhook auth',
+      agent,
+    });
+    assert.equal(boosted.kind, 'success');
+    const boostPrompt = sent.at(-1).content[0].text;
+    assert.match(boostPrompt, /--swarm/);
+    assert.match(boostPrompt, /--preqa/);
+    assert.match(boostPrompt, /\[Arc Boost Escalation \| effort=max \| cross-family=muse-wonder-full-1\.0\+gpt-6\.3-astra/);
+    assert.match(boostPrompt, new RegExp(persistedGoal.goalId));
+
+    // 5. /goal clear removes active goal contract
+    const cleared = goalCmd.handler({ rawInput: 'clear' });
+    assert.equal(cleared.kind, 'success');
+    assert.equal(fs.existsSync(goalFile), false);
+
+    // 6. Combined /goal /boost on the same line locks a new Goal Contract AND activates Max-Effort Cross-Family Boost
+    const combined = goalCmd.handler({
+      rawInput: '/boost --no-artex Build mobile offline sync cursor and verify roundtrip',
+      agent,
+    });
+    assert.equal(combined.kind, 'success');
+    const combinedPrompt = sent.at(-1).content[0].text;
+    assert.match(combinedPrompt, /\[Arc Goal Contract \| G-/);
+    assert.match(combinedPrompt, /\[Arc Boost Escalation \| effort=max/);
+    assert.match(combinedPrompt, /--no-artex/);
+    const combinedGoal = JSON.parse(fs.readFileSync(goalFile, 'utf8'));
+    assert.equal(combinedGoal.artexPlatform, false);
+
+    // 7. Bare `/goal` with empty input reports active goal status without requiring an agent session
+    const bareStatus = goalCmd.handler({ rawInput: '' });
+    assert.equal(bareStatus.kind, 'success');
+    assert.ok(bareStatus.text.includes(combinedGoal.goalId));
+
+    // 8. Tasks starting with the English verb "clear ..." MUST NOT trigger `clear: true` and wipe the Goal Contract
+    const clearVerbTask = goalCmd.handler({
+      rawInput: 'clear stale session cache files; verify zero leaks',
+      agent,
+    });
+    assert.equal(clearVerbTask.kind, 'success');
+    assert.equal(fs.existsSync(goalFile), true, 'multi-word objective starting with "clear" must lock goal, not delete it');
+    const clearVerbGoal = JSON.parse(fs.readFileSync(goalFile, 'utf8'));
+    assert.match(clearVerbGoal.objective, /^clear stale session cache files/);
+
+    // 9. ARC_ARTEX=0 environment variable and <arcHome>/artex/pack.json synchronize with loadWorkflowState / saveWorkflowState
+    const arcHome = path.join(dir, 'fake-arc-home');
+    const wfStatePath = path.join(arcHome, 'workflow', 'state.json');
+    const packPath = path.join(arcHome, 'artex', 'pack.json');
+    assert.equal(emptyFlags({ ARC_ARTEX: '0' }).artex, false);
+    assert.equal(loadWorkflowState(wfStatePath, { ARC_ARTEX: '0' }).flags.artex, false);
+    fs.mkdirSync(path.dirname(packPath), { recursive: true });
+    fs.writeFileSync(packPath, JSON.stringify({ name: 'artex-platform', version: 'V0.6.5', enabled: false }), 'utf8');
+    assert.equal(loadWorkflowState(wfStatePath, {}).flags.artex, false);
+
+    const homeCmds = [];
+    registerWorkflowCommands({ register: (d) => homeCmds.push(d) }, { stateFile: wfStatePath });
+    const homeWf = homeCmds.find((c) => c.name === 'workflow');
+    homeWf.handler({ rawInput: '--persistent --artex' });
+    assert.equal(JSON.parse(fs.readFileSync(packPath, 'utf8')).enabled, true, 'persistent --artex syncs artex/pack.json');
+    homeWf.handler({ rawInput: '--persistent --no-artex' });
+    assert.equal(JSON.parse(fs.readFileSync(packPath, 'utf8')).enabled, false, 'persistent --no-artex syncs artex/pack.json');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

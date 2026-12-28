@@ -78,6 +78,41 @@ const scrubAddrs = (s) => String(s ?? '').replace(/https?:\/\/[^\s"'<>]+/g, (m) 
 const line = (s, n = 90) => String(redactSecrets(scrubAddrs(s)).clean).replace(/\s+/g, ' ').slice(0, n);
 const num = (v, lo, hi, dflt) => (Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
 
+// ---- semantic sandbox lane outcome classification (mirrors offsec classifySandboxLaneOutcome) ----
+const SANDBOX_FAILURE_RULES = [
+  { code: 'credits-402', severity: 'error', label: 'No credits (402)', re: /\b402\b|No Docker Inference credits|insufficient[_ ]credits|payment required/i },
+  { code: 'auth-401', severity: 'error', label: 'Auth failed (401)', re: /\b401\b|Unauthorized|invalid[_ ]api[_ ]key|Statsig.*401|app\.cammut\.cc.*401/i },
+  { code: 'apt-lock', severity: 'warn', label: 'APT lock', re: /Could not open lock file|\/var\/lib\/apt\/lists\/lock|dpkg frontend lock/i },
+  { code: 'unknown-agent', severity: 'error', label: 'Unknown agent', re: /error:\s*unknown agent|unrecognized agent|unsupported agent/i },
+  { code: 'unrecognized-model', severity: 'error', label: 'Unrecognized model', re: /unrecognized_model|model not found|restricted model/i },
+  { code: 'empty-target', severity: 'warn', label: 'Empty target (files=0)', re: /\bfiles\s*=\s*0\b|empty target dir|cannot access '\/workspace'/i },
+  { code: 'placeholder-stub', severity: 'warn', label: 'Stub output', re: /\b(?:spec-planner|oss-lane-ready|lido-lane-ready|se3-chirality-check)\s+ready\b|EXPAND=/i },
+];
+
+export function classifySandboxStatusBadge(input) {
+  const raw = typeof input === 'string'
+    ? input
+    : [input?.status, input?.badge, input?.reason, input?.error, input?.stdout, input?.stderr, input?.output]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join('\n');
+  const exitCode = typeof input === 'object' && input && Number.isInteger(input.exitCode) ? input.exitCode : null;
+  for (const rule of SANDBOX_FAILURE_RULES) {
+    if (rule.re.test(raw)) {
+      return { code: rule.code, severity: rule.severity, label: rule.label, verified: false };
+    }
+  }
+  if (typeof input === 'object' && input && (input.ok === false || input.verified === false || (exitCode !== null && exitCode !== 0))) {
+    return { code: 'failed', severity: 'error', label: exitCode !== null && exitCode !== 0 ? `Exit ${exitCode}` : 'Failed', verified: false };
+  }
+  if (typeof input === 'object' && input && input.files === 0) {
+    return { code: 'empty-target', severity: 'warn', label: 'Empty target (files=0)', verified: false };
+  }
+  if (typeof input === 'object' && input && (input.ok === true || input.verified === true)) {
+    return { code: 'ok', severity: 'ok', label: 'Verified', verified: true };
+  }
+  return null;
+}
+
 // ---- observer views: each one maps to one read tool ----
 const VIEWS = Object.freeze({
   memories: { tool: 'hindsight/list_memories', pick: ['limit', 'offset', 'q', 'tags'] },
@@ -131,14 +166,32 @@ export function createCammutConsole(opts = {}) {
   async function state() {
     const [health, cfg] = await Promise.all([gw('/health', {}, 1500), readServers()]);
     const seen = health.data?.cammutUpstreams && typeof health.data.cammutUpstreams === 'object' ? health.data.cammutUpstreams : {};
+    const rawLanes = Array.isArray(health.data?.sandboxLanes) ? health.data.sandboxLanes : [];
+    const sandboxLanes = rawLanes.slice(0, 24).map((lane, idx) => {
+      const badge = classifySandboxStatusBadge(lane);
+      const rawStatus = typeof lane?.status === 'string' ? lane.status : (badge ? badge.label : 'unknown');
+      return {
+        id: line(lane?.id || lane?.lane || `lane-${idx + 1}`, 48),
+        agent: line(lane?.agent || '', 32),
+        status: line(rawStatus, 80),
+        exitCode: Number.isInteger(lane?.exitCode) ? lane.exitCode : null,
+        badge: badge ? badge.code : 'unknown',
+        badgeLabel: badge ? badge.label : 'Pending',
+        severity: badge ? badge.severity : 'idle',
+        verified: badge ? badge.verified : false,
+      };
+    });
     const servers = cfg.ok ? cfg.upstreams.map((url) => {
       const key = url.replace(/\/+$/, '');
       const own = Object.prototype.hasOwnProperty.call(cfg.auth, key);
       const ref = own ? String(cfg.auth[key] || '') : '';
       const err = seen[url] ?? seen[key];
+      const statusText = err === undefined ? 'Not tried yet' : err === '' ? 'Reachable' : line(err);
+      const statusBadge = err ? classifySandboxStatusBadge(String(err)) : null;
       return {
         url: plainServerUrl(url),
-        status: err === undefined ? 'Not tried yet' : err === '' ? 'Reachable' : line(err),
+        status: statusText,
+        ...(statusBadge ? { statusBadge } : {}),
         ownKey: own,
         keyRef: ref ? `cred://${ref}` : '',
         keySet: Boolean(cfg.keyPresent[key]),
@@ -151,6 +204,7 @@ export function createCammutConsole(opts = {}) {
       canManage: cfg.ok,
       manageReason: cfg.ok ? '' : cfg.error,
       servers,
+      ...(sandboxLanes.length > 0 ? { sandboxLanes } : {}),
       builtin: { available: Boolean(embedded), tools: embedded ? [...embedded.tools] : [] },
     };
   }

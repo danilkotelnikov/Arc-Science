@@ -43,11 +43,14 @@ window.__ModuleLoader__.load({ id: "arc-molecullage", factory: (require) => {
   const LOC_MSG = "Saved locally; Cammut retain unavailable";
   const cl = (v, max = 140) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
-  function Icon({ size = 16 }) {
-    return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
-      h("polygon", { points: "12 3 20 7.5 20 16.5 12 21 4 16.5 4 7.5" }),
-      h("circle", { cx: 12, cy: 12, r: 2.5 }),
-      h("path", { d: "M12 3v6.5M20 16.5l-5.6-3.2M4 16.5l5.6-3.2" }));
+  function Icon({ size = 16, className } = {}) {
+    return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", className, "aria-hidden": true, "data-arc-molecullage-icon": "true" },
+      h("path", { d: "M12 6.4 16.85 9.2v5.6L12 17.6 7.15 14.8V9.2Z" }),
+      h("path", { d: "M12 8.45 14.95 10.15M14.95 13.85 12 15.55M9.05 13.85v-3.7" }),
+      h("path", { d: "M12 6.4V3.9M16.85 14.8l2.15 1.25M7.15 14.8 5 16.05" }),
+      h("circle", { cx: 12, cy: 2.45, r: 1.45 }),
+      h("circle", { cx: 20.25, cy: 16.8, r: 1.45 }),
+      h("circle", { cx: 3.75, cy: 16.8, r: 1.45 }));
   }
 
   function pushToChatComposer(pt) {

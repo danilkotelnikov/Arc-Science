@@ -64,6 +64,27 @@ export const SHELF_PACKS = Object.freeze([
       { id: 'spec-5', title: 'Brier calibration score', text: 'Measure probability forecast accuracy by mean squared error between predicted p and outcome.' },
     ]),
   }),
+  Object.freeze({
+    id: 'docker-sandboxes-swarm',
+    name: 'Docker Sandboxes and Cammut Multi-Quota Swarm Shelf',
+    version: '2026.12',
+    license: 'MIT',
+    chunks: Object.freeze([
+      { id: 'sbx-1', title: 'Cammut sandboxes swarm trigger', text: 'Route run in sandboxes with agents and tools stack swarms directly to Cammut MCP sandboxes/sandboxes_swarm_launch across multi-quota Vault accounts.' },
+      { id: 'sbx-2', title: 'Docker sbx microVM compute sizes', text: 'Each sbx_plus account grants one included cloud microVM slot supporting a single v3 workload image while custom mixin stacks use micro, small, medium, large or xl.' },
+      { id: 'sbx-3', title: 'sbxenv.yaml proxy secrets and MCP gateway', text: 'Configure sbxenv.yaml version 1 with proxy_injected secrets and sbx mcp add cammut --sandbox-identity-headers so tokens remain outside the microVM.' },
+      { id: 'sbx-4', title: 'Bug-bounty swarm G0..G5 contract', text: 'Equip bug-bounty-swarm microVMs with Arc Harness skills, Ultra Cybersec packs, ArXloit R007 and 6+4 PAN redaction, and pause at human-only G5 sign-off.' },
+      { id: 'sbx-5', title: 'Ideation and research building swarm', text: 'Run Propose-Probe-Compose ideation-research-swarm lanes hydrated with Cammut Hindsight, Library-1M, 5-node forensic source scoring, and Arc Crawler.' },
+    ]),
+  }),
+]);
+
+export const SANDBOX_BENCH_QUESTIONS = Object.freeze([
+  { q: 'run in sandboxes with agents and tools stack swarms sandboxes_swarm_launch', expectedChunkId: 'sbx-1' },
+  { q: 'sbx_plus included cloud microVM single v3 workload image', expectedChunkId: 'sbx-2' },
+  { q: 'sbxenv.yaml proxy_injected secrets sandbox-identity-headers', expectedChunkId: 'sbx-3' },
+  { q: 'bug-bounty-swarm ArXloit R007 G5 sign-off', expectedChunkId: 'sbx-4' },
+  { q: 'ideation-research-swarm Propose-Probe-Compose Library-1M', expectedChunkId: 'sbx-5' },
 ]);
 
 export const SHELF_BENCH_QUESTIONS = Object.freeze([

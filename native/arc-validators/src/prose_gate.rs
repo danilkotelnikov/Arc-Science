@@ -5,27 +5,53 @@
 // JS gate on every case, and the tests below run the fitted splits. Only the undercut rules and the zones are ported;
 // repair, OVERCLAIM and verifyRewrite stay in the engine.
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::OnceLock;
+
+#[derive(Default)]
+struct FastLexHasher(u64);
+
+impl Hasher for FastLexHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+}
+
+type LexMap<K, V> = HashMap<K, V, BuildHasherDefault<FastLexHasher>>;
+type LexSet<T> = HashSet<T, BuildHasherDefault<FastLexHasher>>;
 
 const JS: &str = include_str!("../../../plugins/arc-core/lib/prose-gate.js");
 const MAX_HITS: usize = 12;
 
 pub struct Lexicon {
-    sets: HashMap<String, HashSet<String>>,
+    sets: LexMap<&'static str, LexSet<&'static str>>,
+    lists: LexMap<&'static str, Vec<&'static str>>,
 }
 
 impl Lexicon {
-    fn set(&self, name: &str) -> Option<&HashSet<String>> {
+    fn set(&self, name: &str) -> Option<&LexSet<&'static str>> {
         self.sets.get(name)
     }
     fn has(&self, name: &str, w: &str) -> bool {
         self.set(name).is_some_and(|s| s.contains(w))
     }
     fn starts(&self, name: &str, w: &str) -> bool {
-        self.set(name).is_some_and(|s| s.iter().any(|p| w.starts_with(p.as_str())))
+        self.lists
+            .get(name)
+            .is_some_and(|s| s.iter().any(|p| w.starts_with(*p)))
     }
     fn ends(&self, name: &str, w: &str) -> bool {
-        self.set(name).is_some_and(|s| s.iter().any(|p| w.ends_with(p.as_str())))
+        self.lists
+            .get(name)
+            .is_some_and(|s| s.iter().any(|p| w.ends_with(*p)))
     }
 }
 
@@ -40,15 +66,17 @@ pub fn spec_text() -> &'static str {
 pub fn lexicon() -> &'static Lexicon {
     static LEX: OnceLock<Lexicon> = OnceLock::new();
     LEX.get_or_init(|| {
-        let mut sets = HashMap::new();
+        let mut sets = LexMap::default();
+        let mut lists = LexMap::default();
         for line in spec_text().split('\n') {
-            let parts: Vec<&str> = line.split_whitespace().collect();
+            let parts: Vec<&'static str> = line.split_whitespace().collect();
             if parts.len() < 2 || parts[0].starts_with('#') {
                 continue;
             }
-            sets.insert(parts[0].to_string(), parts[1..].iter().map(|s| s.to_string()).collect());
+            sets.insert(parts[0], parts[1..].iter().copied().collect());
+            lists.insert(parts[0], parts[1..].to_vec());
         }
-        Lexicon { sets }
+        Lexicon { sets, lists }
     })
 }
 
@@ -163,6 +191,9 @@ fn homoglyphs() -> &'static HashMap<char, char> {
 
 /// JS foldMixed: a run of Latin letters with Cyrillic or Greek look-alikes takes the Latin look-alike of each letter.
 fn fold_mixed(lower: &str) -> String {
+    if lower.is_ascii() {
+        return lower.to_string();
+    }
     let map = homoglyphs();
     let other = |c: char| is_run_cyr(c) || ('α'..='ω').contains(&c);
     let chars: Vec<char> = lower.chars().collect();
@@ -217,6 +248,9 @@ fn latin_fold() -> &'static HashMap<char, char> {
 /// JS foldLatin: invisible characters go, a precomposed Latin letter takes its base letter, and combining marks after a
 /// Latin letter go, so "nôt" and "o" + U+0302 read as Latin words. A mark after a Cyrillic letter stays.
 fn fold_latin(lower: &str) -> String {
+    if lower.is_ascii() {
+        return lower.to_string();
+    }
     let map = latin_fold();
     let mut out = String::with_capacity(lower.len());
     let mut prev: Option<char> = None;
@@ -670,23 +704,22 @@ pub fn undercuts_en(t: &[String], opens: &HashSet<isize>) -> Vec<Hit> {
             };
             let mut j = i + 1;
             while j <= i + 7 && j < n {
-                let pair = match (w.get(j), w.get(j + 1)) {
-                    (Some(x), Some(y)) => format!("{} {}", x, y),
-                    _ => String::new(),
-                };
-                let three = match w.get(j + 2) {
-                    Some(z) if !pair.is_empty() => format!("{} {}", pair, z),
-                    _ => String::new(),
-                };
                 if w.has("status_now", j) {
                     push(&mut out, "not-yet", i, j, other_or_null);
                     break;
                 }
-                if ["so far", "to date", "for now"].contains(&pair.as_str()) {
-                    push(&mut out, "not-yet", i, j + 1, other_or_null);
-                    break;
-                }
-                if three == "at this stage" || pair == "at present" {
+                let pair_hit = matches!(
+                    (w.get(j), w.get(j + 1)),
+                    (Some("so"), Some("far"))
+                        | (Some("to"), Some("date"))
+                        | (Some("for"), Some("now"))
+                        | (Some("at"), Some("present"))
+                );
+                let three_hit = matches!(
+                    (w.get(j), w.get(j + 1), w.get(j + 2)),
+                    (Some("at"), Some("this"), Some("stage"))
+                );
+                if pair_hit || three_hit {
                     push(&mut out, "not-yet", i, j + 1, other_or_null);
                     break;
                 }
@@ -762,6 +795,21 @@ pub fn undercuts_ru(t: &[String], opens: &HashSet<isize>) -> Vec<Hit> {
         |k| w.has("ru_first", k) || starts("ru_artifact", k) || starts("ru_result", k),
     );
     let clause_start = |a: isize| ci.clause_start(a);
+    let is_ru_adv = |i: isize| w.get(i).is_some_and(|x| lx.starts("ru_adverse", x) && !x.starts_with("сбор"));
+    let is_ru_null_subj = |i: isize| is_ru_adv(i) || starts("ru_null_noun", i);
+    // Bounded 6-token lookback keeps runtime strictly O(n) on long single-clause inputs.
+    let null_near_ru = |a: isize, b: isize, is_not_yet_absent: bool| {
+        let lo = (a - 6).max(clause_start(a));
+        if is_not_yet_absent {
+            let hi = (b + 3).min(n - 1);
+            return (lo..=hi).any(|k| is_ru_adv(k));
+        }
+        let verb_ok = w.get(b).is_some_and(|v| v.starts_with("измер") || lx.starts("ru_observe", v));
+        if !verb_ok {
+            return false;
+        }
+        (lo..a).any(|k| is_ru_null_subj(k))
+    };
     let core = |a: isize| {
         let s = clause_start(a);
         if ci.count(&ci.full, s, a) == 0 {
@@ -783,13 +831,29 @@ pub fn undercuts_ru(t: &[String], opens: &HashSet<isize>) -> Vec<Hit> {
         } else {
             None
         });
-        out.add(form, a, b, e, None, core(a));
+        let soft = if e.is_none() && ci.count(&ci.other, clause_start(a), a) > 0 {
+            Some("other-group")
+        } else {
+            None
+        };
+        out.add(form, a, b, e, soft, core(a));
     };
     let mut i: isize = 0;
     while i < n && !out.full() {
         let wd = w.get(i).unwrap();
         if w.has("ru_now", i) && (w.eq(i + 1, "не") || w.eq(i + 1, "нет")) {
-            push(&mut out, "ru-not-yet", i, i + 1, None);
+            let sub_until = wd == "пока"
+                && w.eq(i + 1, "не")
+                && opens.contains(&i)
+                && !(starts("ru_work", i + 2) && w.get(i + 2).is_some_and(|x| lx.ends("ru_done_end", x)));
+            let exc = if sub_until {
+                Some("procedure")
+            } else if w.eq(i + 1, "нет") && null_near_ru(i, i + 1, true) {
+                Some("null-result")
+            } else {
+                None
+            };
+            push(&mut out, "ru-not-yet", i, i + 1, exc);
         }
         if wd == "до" && w.eq(i + 1, "сих") && w.eq(i + 2, "пор") && w.eq(i + 3, "не") {
             push(&mut out, "ru-not-yet", i, i + 3, None);
@@ -802,7 +866,8 @@ pub fn undercuts_ru(t: &[String], opens: &HashSet<isize>) -> Vec<Hit> {
                 m += 1;
             }
             if starts("ru_work", k) && w.get(k).is_some_and(|x| lx.ends("ru_done_end", x)) {
-                push(&mut out, "ru-not-done", i, k, None);
+                let exc = if null_near_ru(i, k, false) { Some("null-result") } else { None };
+                push(&mut out, "ru-not-done", i, k, exc);
             }
         }
         if w.has("ru_absent", i) {
@@ -965,6 +1030,9 @@ fn names_limits_words(words: &[String]) -> bool {
 }
 
 fn strip_code_and_urls(raw: &str) -> String {
+    if !raw.contains('`') && !raw.contains("http://") && !raw.contains("https://") {
+        return raw.to_string();
+    }
     // /`([^`\n]+)`/g -> ' $1 ' (the words in a code span are read), then /https?:\/\/\S+/g -> ' '
     let chars: Vec<char> = raw.chars().collect();
     let mut s = String::new();
@@ -1072,7 +1140,7 @@ pub fn zone_lines(text: &str, zone: &'static str) -> Vec<(usize, String, &'stati
             continue;
         }
         let list_follows = rows[idx + 1..].iter().find(|r| !js_trim(r).is_empty()).is_some_and(|r| list_item(r));
-        if fence.is_none() && is_limits_label(raw) && list_follows {
+        if fence.is_none() && list_follows && is_limits_label(raw) {
             plain = 1;
             continue;
         }
@@ -1133,4 +1201,802 @@ pub fn zone_of(name: &str) -> &'static str {
         "report" => "report",
         _ => "public",
     }
+}
+
+// =============================================================================
+// Bilingual narrative, typography, calque & contradiction gates (28.XII.2026)
+// Zero external dependencies (std only); parity with plugins/arc-core/lib/prose-gate.js.
+// =============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BilingualFinding {
+    pub line: usize,
+    pub rule: &'static str,
+    pub form: &'static str,
+    pub severity: &'static str,
+    pub span: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NarrativeResult {
+    pub ok: bool,
+    pub errors: usize,
+    pub warnings: usize,
+    pub findings: Vec<BilingualFinding>,
+}
+
+const CORE_REFUSED_EN_PAIRS: &[(&str, &str)] = &[
+    ("lever", "age"),
+    ("un", "lock"),
+    ("holis", "tic"),
+    ("seam", "lessly"),
+    ("paradigm ", "shift"),
+    ("game-", "changer"),
+    ("del", "ve"),
+    ("tapes", "try"),
+];
+
+const RU_RESULT_WORK_MAP: &[(&str, &str)] = &[
+    ("обучени", "обуч"),
+    ("проверк", "провер"),
+    ("тестировани", "тестир"),
+    ("бенчмарк", "запуст"),
+    ("валидаци", "валидир"),
+    ("измерени", "измер"),
+    ("публикаци", "публик"),
+    ("оценк", "оцен"),
+    ("сравнени", "сравн"),
+];
+
+const RU_INANIMATE_INSTR: &[&str] = &[
+    "моделью", "сетью", "нейросетью", "алгоритмом", "программой", "модулем", "платформой",
+    "блоком", "генератором", "роутером", "маршрутизатором", "кодировщиком", "слоем",
+    "декодером", "решателем", "системой", "инструментом", "скриптом",
+];
+
+const RU_PASSIVE_ENDS: &[&str] = &["ется", "ются", "ается", "яется", "уется", "аны", "ены", "оны", "аты"];
+
+const RU_PARTICIPIAL_TAILS: &[&str] = &[
+    "обеспечивая", "позволяя", "демонстрируя", "гарантируя", "открывая", "формируя",
+    "создавая", "улучшая", "повышая", "снижая", "облегчая", "предоставляя",
+];
+
+const RU_CALQUE_STEMS: &[(&str, &str)] = &[
+    ("со-сворачив", "кофолдинг"),
+    ("ии-пакет", "AI-библиотеки / AI-модели"),
+    ("ии-дизайн", "AI-модели для дизайна"),
+    ("ии-инструмент", "AI-программа / AI-модель"),
+    ("воздержан", "селективный отказ от предсказания (selective abstention)"),
+    ("оракул", "точный решатель / эталонный расчёт"),
+];
+
+const RU_CALQUE_PHRASES: &[(&str, &str)] = &[
+    ("совместное сворачивание", "кофолдинг"),
+    ("совместного сворачивания", "кофолдинга"),
+    ("сухой прогон", "проверочный запуск без обучения"),
+    ("сухого прогона", "проверочного запуска без обучения"),
+    ("сухим прогоном", "проверочным запуском без обучения"),
+    ("репер карчера", "усреднение матриц ориентации на SO(3) (Karcher mean)"),
+    ("репера карчера", "усреднения матриц ориентации на SO(3) (Karcher mean)"),
+    ("ствол модели", "базовое ядро модели (model trunk)"),
+    ("обучение ствола", "обучение базового ядра модели"),
+    ("в стволе", "в базовом ядре модели"),
+    ("со стволом", "с базовым ядром модели"),
+    ("от ствола", "от базового ядра модели"),
+    ("из ствола", "из базового ядра модели"),
+    ("ионный шлюз", "модуль самосогласованного ионного равновесия"),
+    ("контрольная прогонка", "проверочный запуск без обучения"),
+    ("невозвратное предвидение", "упреждающая оценка по оператору Хашимото"),
+    ("байесовские разрезы", "модульное байесовское разделение (cut-posterior)"),
+];
+
+const EN_FUNC_WORDS: &[&str] = &[
+    "the", "is", "are", "was", "were", "has", "have", "had", "been", "not", "and", "but",
+    "with", "from", "for", "this", "that", "these", "those", "which", "will", "would",
+    "cannot", "failed", "passed", "broken", "modules", "remaining", "tests", "all",
+];
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || is_cyr(c) || c == '_'
+}
+
+fn find_word_ci(lower: &str, needle: &str) -> Option<usize> {
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(needle) {
+        let abs = start + rel;
+        let end = abs + needle.len();
+        let left_ok = lower[..abs].chars().next_back().map_or(true, |c| !is_word_char(c));
+        let right_ok = lower[end..].chars().next().map_or(true, |c| !is_word_char(c));
+        if left_ok && right_ok {
+            return Some(abs);
+        }
+        let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs + step;
+    }
+    None
+}
+
+fn is_gost_structural_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let trimmed = lower.trim_start_matches(|c: char| is_ws(c) || c == '#' || c == '*' || c == '_' || c == '-' || c == '+');
+    if ["рисунок", "таблица", "примечание", "слайд", "этап", "веха", "цель работы"]
+        .iter()
+        .any(|p| trimmed.starts_with(p))
+    {
+        return true;
+    }
+    line.contains(". \u{2013} ")
+}
+
+fn is_gost_range_at(chars: &[char], idx: usize) -> bool {
+    if chars.get(idx) != Some(&'\u{2013}') || idx == 0 || idx + 1 >= chars.len() {
+        return false;
+    }
+    let l = chars[idx - 1];
+    let r = chars[idx + 1];
+    let l_ok = l.is_ascii_alphanumeric() || is_cyr(l) || l == ']' || l == ')';
+    let r_ok = r.is_ascii_alphanumeric() || is_cyr(r) || r == '[' || r == '(';
+    l_ok && r_ok
+}
+
+fn strip_code_spans_preserve_lines(raw: &str) -> String {
+    let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut out = String::with_capacity(body.len());
+    let mut fence: Option<(char, usize)> = None;
+    for (idx, line) in body.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let lead = line.trim_start_matches(is_ws);
+        if let Some(c @ ('`' | '~')) = lead.chars().next() {
+            let len = lead.chars().take_while(|&x| x == c).count();
+            if len >= 3 {
+                let rest = &lead[len..];
+                match fence {
+                    None => {
+                        if !(c == '`' && rest.contains('`')) {
+                            fence = Some((c, len));
+                            continue;
+                        }
+                    }
+                    Some((fc, fl)) => {
+                        if c == fc && len >= fl && js_trim(rest).is_empty() {
+                            fence = None;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        // Strip inline backtick spans and Windows/POSIX cwd paths (including Cyrillic segments) without disturbing line count.
+        let cs: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < cs.len() {
+            if cs[i] == '`' {
+                if let Some(off) = cs[i + 1..].iter().position(|&c| c == '`') {
+                    out.push(' ');
+                    i += off + 2;
+                    continue;
+                }
+            }
+            if cs[i].is_ascii_alphabetic()
+                && i + 2 < cs.len()
+                && cs[i + 1] == ':'
+                && (cs[i + 2] == '\\' || cs[i + 2] == '/')
+                && (i == 0 || !cs[i - 1].is_ascii_alphanumeric())
+            {
+                out.push(' ');
+                while i < cs.len() && !is_ws(cs[i]) && !matches!(cs[i], '"' | '\'' | ',' | ';' | ')' | ']') {
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(cs[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn ru_work_stem(word: &str) -> Option<&'static str> {
+    lexicon()
+        .lists
+        .get("ru_work")
+        .and_then(|stems| stems.iter().copied().find(|s| word.starts_with(*s)))
+}
+
+fn ru_noun_key(word: &str) -> String {
+    word.chars().take(5).collect()
+}
+
+fn ru_head_nouns(words: &[String]) -> Vec<String> {
+    let lx = lexicon();
+    words
+        .iter()
+        .filter(|w| {
+            w.chars().count() >= 4
+                && w.chars().any(is_cyr)
+                && !lx.has("ru_fill", w)
+                && !lx.has("ru_now", w)
+                && !lx.has("ru_cond", w)
+                && !lx.has("ru_rel", w)
+                && !lx.has("ru_absent", w)
+                && !lx.has("ru_modal", w)
+                && !lx.has("ru_only", w)
+                && !matches!(w.as_str(), "не" | "нет" | "быть" | "была" | "было" | "были")
+                && ru_work_stem(w).is_none()
+        })
+        .map(|w| ru_noun_key(w))
+        .collect()
+}
+
+/// Russian OVERCLAIM parity: detects affirmative Russian work-verb participles denied by `facts`.
+pub fn check_overclaims_ru(facts: &str, text: &str) -> Vec<BilingualFinding> {
+    let mut out = Vec::new();
+    if !facts.chars().any(is_cyr) || !text.chars().any(is_cyr) {
+        return out;
+    }
+    let lx = lexicon();
+    let mut denied: HashMap<&'static str, Vec<HashSet<String>>> = HashMap::new();
+    let mut count = 0usize;
+    for raw_line in facts.split('\n') {
+        for sentence in split_sentences(raw_line) {
+            if !sentence.chars().any(is_cyr) {
+                continue;
+            }
+            let (toks, opens) = tokens_ru_opens(&sentence);
+            if toks.is_empty() {
+                continue;
+            }
+            for h in undercuts_ru(&toks, &opens) {
+                if !matches!(h.form, "ru-not-done" | "ru-not-yet" | "ru-no-result") {
+                    continue;
+                }
+                if h.band == "mark" && h.why != "subject" {
+                    continue;
+                }
+                let lo = h.a.max(0) as usize;
+                let extra = if h.form == "ru-not-yet" { 2 } else { 0 };
+                let hi = (h.b.max(0) as usize + extra).min(toks.len().saturating_sub(1));
+                let mut stem = toks[lo..=hi].iter().find_map(|w| ru_work_stem(w));
+                if stem.is_none() && h.form == "ru-no-result" {
+                    for w in &toks[lo..=hi] {
+                        if let Some(&(_, mapped)) = RU_RESULT_WORK_MAP.iter().find(|(p, _)| w.starts_with(*p)) {
+                            stem = Some(mapped);
+                            break;
+                        }
+                    }
+                }
+                let Some(st) = stem else { continue };
+                let mut nouns = ru_head_nouns(&toks[..lo]);
+                if nouns.is_empty() && hi + 1 < toks.len() {
+                    nouns = ru_head_nouns(&toks[hi + 1..]);
+                }
+                if count >= 300 {
+                    break;
+                }
+                denied.entry(st).or_default().push(nouns.into_iter().collect());
+                count += 1;
+            }
+        }
+    }
+    if denied.is_empty() {
+        return out;
+    }
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let line_no = idx + 1;
+        for sentence in split_sentences(raw_line) {
+            if !sentence.chars().any(is_cyr) {
+                continue;
+            }
+            let (toks, opens) = tokens_ru_opens(&sentence);
+            let existing = undercuts_ru(&toks, &opens);
+            for (i, w) in toks.iter().enumerate() {
+                let ii = i as isize;
+                if existing.iter().any(|h| ii >= h.a && ii <= h.b) {
+                    continue;
+                }
+                let Some(st) = ru_work_stem(w) else { continue };
+                if !lx.ends("ru_done_end", w) {
+                    continue;
+                }
+                let Some(sets) = denied.get(st) else { continue };
+                let prev = |d: usize| i.checked_sub(d).and_then(|j| toks.get(j)).map(String::as_str);
+                if (1..=3).any(|d| matches!(prev(d), Some("не" | "нет" | "ни" | "пока"))) {
+                    continue;
+                }
+                if (1..=3).any(|d| {
+                    prev(d).is_some_and(|pw| {
+                        lx.has("ru_modal", pw) || (pw == "быть" && prev(d + 1).is_some_and(|p2| lx.has("ru_modal", p2)))
+                    })
+                }) {
+                    continue;
+                }
+                if (1..=4).any(|d| prev(d).is_some_and(|pw| lx.has("ru_cond", pw))) {
+                    continue;
+                }
+                let j_lo = i.saturating_sub(6);
+                let j_hi = (i + 6).min(toks.len().saturating_sub(1));
+                let near_keys: Vec<String> = (j_lo..=j_hi)
+                    .filter(|&j| j != i)
+                    .map(|j| ru_noun_key(&toks[j]))
+                    .collect();
+                if sets.iter().any(|ns| ns.is_empty() || near_keys.iter().any(|k| ns.contains(k))) {
+                    out.push(BilingualFinding {
+                        line: line_no,
+                        rule: "OVERCLAIM",
+                        form: "denied-by-facts",
+                        severity: "review",
+                        span: w.clone(),
+                        detail: "claim asserts Russian work denied by facts".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn has_en_antithesis(lower: &str) -> Option<&'static str> {
+    if lower.contains("rather than") {
+        return Some("en-rather-than");
+    }
+    if lower.contains("instead of") {
+        return Some("en-instead-of");
+    }
+    if (lower.contains("is not ") || lower.contains("are not ") || lower.contains("was not ") || lower.contains("were not "))
+        && (lower.contains(", but ") || lower.contains(", it is ") || lower.contains(", it's "))
+    {
+        return Some("en-not-but");
+    }
+    if lower.contains("not just ") || lower.contains("not merely ") || lower.contains("not simply ") {
+        return Some("en-not-just");
+    }
+    let skip_after = ["yet", "if", "when", "because", "only", "necessarily", "even", "still", "always", "before", "after", "until", "unless", "that", "for"];
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(", not ") {
+        let abs = start + rel;
+        let rest = &lower[abs + 6..];
+        let next_word: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        if !next_word.is_empty() && !skip_after.contains(&next_word.as_str()) {
+            return Some("en-x-not-y");
+        }
+        start = abs + 6;
+    }
+    None
+}
+
+fn has_ru_antithesis(lower: &str) -> Option<&'static str> {
+    if lower.contains(", а не ") {
+        return Some("ru-a-ne");
+    }
+    if let Some(pos) = find_word_ci(lower, "не") {
+        if let Some(comma) = lower[pos..].find(", а ") {
+            if comma <= 80 {
+                return Some("ru-ne-a");
+            }
+        }
+    }
+    None
+}
+
+fn has_language_switch(sentence: &str) -> Option<&'static str> {
+    // Strip short parenthetical glosses like "(кофолдинг)" or "(model trunk)".
+    let mut stripped = String::with_capacity(sentence.len());
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    for ch in sentence.chars() {
+        if ch == '(' {
+            depth += 1;
+            continue;
+        }
+        if ch == ')' && depth > 0 {
+            depth -= 1;
+            continue;
+        }
+        if matches!(ch, '"' | '«' | '»' | '“' | '”') {
+            in_quote = !in_quote;
+            continue;
+        }
+        if depth == 0 && !in_quote {
+            stripped.push(ch);
+        }
+    }
+    let mut en_words = 0usize;
+    let mut en_lower = 0usize;
+    let mut en_func = 0usize;
+    let mut cyr_words = 0usize;
+    let mut cur = String::new();
+    let flush = |w: &str, en_w: &mut usize, en_l: &mut usize, en_f: &mut usize, cyr_w: &mut usize| {
+        if w.is_empty() {
+            return;
+        }
+        let has_lat = w.chars().any(|c| c.is_ascii_alphabetic());
+        let has_cyr = w.chars().any(is_cyr);
+        if has_lat && !has_cyr {
+            *en_w += 1;
+            if w.chars().all(|c| c.is_ascii_lowercase()) {
+                *en_l += 1;
+            }
+            let lw = w.to_ascii_lowercase();
+            if EN_FUNC_WORDS.contains(&lw.as_str()) {
+                *en_f += 1;
+            }
+        } else if has_cyr && !has_lat {
+            *cyr_w += 1;
+        }
+    };
+    for c in stripped.chars() {
+        if c.is_ascii_alphabetic() || is_cyr(c) {
+            cur.push(c);
+        } else {
+            flush(&cur, &mut en_words, &mut en_lower, &mut en_func, &mut cyr_words);
+            cur.clear();
+        }
+    }
+    flush(&cur, &mut en_words, &mut en_lower, &mut en_func, &mut cyr_words);
+    if en_words >= 3 && cyr_words >= 3 && en_func >= 1 && en_lower >= 2 {
+        return if en_words >= cyr_words { Some("en-switch") } else { Some("ru-switch") };
+    }
+    None
+}
+
+fn find_clean_claim(raw: &str) -> Option<(usize, String)> {
+    let lower = raw.to_lowercase();
+    let claim_terms = [
+        "ok: true", "ok:true", "all passed", "all tests passed", "all checks passed",
+        "all gates passed", "all lanes passed", "g0: verified", "g1: verified",
+        "g2: verified", "g3: verified", "g4: verified", "g5: verified", "verified",
+        "zero errors", "zero failures", "100% pass", "100% verified",
+        "успешно проверено", "выполнено", "все тесты пройдены", "все проверки пройдены",
+        "ошибок нет", "сбоев нет",
+    ];
+    let neg_before = [
+        "not ", "never ", "un", "failed to ", "pending ", "downgraded from ",
+        "rejected ", "refused ", "blocked ", "instead of ", "не ", "частично ", "отклонено ",
+    ];
+    for term in claim_terms {
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(term) {
+            let abs = start + rel;
+            let end = abs + term.len();
+            let left_ok = lower[..abs].chars().next_back().map_or(true, |c| !is_word_char(c));
+            let right_ok = lower[end..].chars().next().map_or(true, |c| !is_word_char(c));
+            if left_ok && right_ok {
+                let prefix_start = lower[..abs].char_indices().rev().nth(24).map_or(0, |(i, _)| i);
+                let prefix = &lower[prefix_start..abs];
+                let prefix_stripped = if let Some(gpos) = prefix.rfind("g") {
+                    let gtail = &prefix[gpos..];
+                    if gtail.len() >= 4
+                        && matches!(gtail.as_bytes()[1], b'0'..=b'5')
+                        && gtail[2..].trim_start_matches(' ').starts_with(':')
+                        && gtail[2..].trim_start_matches(' ')[1..].trim().is_empty()
+                    {
+                        &prefix[..gpos]
+                    } else {
+                        prefix
+                    }
+                } else {
+                    prefix
+                };
+                let after: String = lower[end..].chars().take(12).collect();
+                let negated = neg_before.iter().any(|n| prefix_stripped.ends_with(n));
+                let false_kv = after.trim_start_matches(['"', '\'', ' ']).starts_with(":false")
+                    || after.trim_start_matches(['"', '\'', ' ']).starts_with(": false")
+                    || after.trim_start_matches(['"', '\'', ' ']).starts_with("=false");
+                if !negated && !false_kv {
+                    let line = raw[..abs].bytes().filter(|&b| b == b'\n').count() + 1;
+                    return Some((line, term.to_string()));
+                }
+            }
+            let step = lower[abs..].chars().next().map_or(1, char::len_utf8);
+            start = abs + step;
+        }
+    }
+    None
+}
+
+fn find_failure_evidence(raw: &str) -> Option<String> {
+    let lower = raw.to_lowercase();
+    let markers = [
+        "permission denied", "timed out", "etimedout", "unknown agent", "files=0",
+        "unrecognized_model", "lock file", "cannot access '/workspace", "cannot access \"/workspace",
+        "ok: false", "ok:false", "api error: 402", "api error: 401", "402 no docker inference",
+        "401 unauthorized", "spec-planner ready", "oss-lane-ready", "lido-lane-ready",
+        "se3-chirality-check ready", "expand=",
+    ];
+    for m in markers {
+        if lower.contains(m) {
+            return Some(m.to_string());
+        }
+    }
+    for code in ["402", "401"] {
+        if let Some(pos) = find_word_ci(&lower, code) {
+            let prefix_start = lower[..pos].char_indices().rev().nth(12).map_or(0, |(i, _)| i);
+            let before = &lower[prefix_start..pos];
+            let after: String = lower[pos + code.len()..].chars().take(12).collect();
+            let is_unit = [" ms", " s", " px", " mm", " kb", " mb", " gb", " byte", " line", " test", " case", " word", " file"]
+                .iter()
+                .any(|u| after.starts_with(u));
+            let is_line_ref = ["line ", "lines ", "port ", "row ", "col ", "id ", "#"]
+                .iter()
+                .any(|p| before.ends_with(p));
+            if !is_unit && !is_line_ref {
+                return Some(code.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_ratios_for_noun(lower: &str, nouns: &[&str]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let s1 = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let a = match lower[s1..i].parse::<usize>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let mut j = i;
+        while j < bytes.len() && bytes[j] == b' ' {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'/' {
+            continue;
+        }
+        j += 1;
+        while j < bytes.len() && bytes[j] == b' ' {
+            j += 1;
+        }
+        let s2 = j;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == s2 {
+            continue;
+        }
+        let b = match lower[s2..j].parse::<usize>() {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let tail = lower[j..].trim_start_matches(' ');
+        if nouns.iter().any(|n| tail.starts_with(*n)) {
+            out.push((a, b));
+        }
+        i = j;
+    }
+    out
+}
+
+/// Detect clean completion claims paired with failure evidence or mismatched test/lane ratios.
+pub fn check_narrative_contradictions(text: &str) -> Vec<BilingualFinding> {
+    let mut out = Vec::new();
+    let raw = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if js_trim(raw).is_empty() {
+        return out;
+    }
+    if let (Some((line, claim)), Some(fail)) = (find_clean_claim(raw), find_failure_evidence(raw)) {
+        out.push(BilingualFinding {
+            line,
+            rule: "NARRATIVE_CONTRADICTION",
+            form: "claim-vs-failure",
+            severity: "error",
+            span: format!("{} vs {}", claim, fail),
+            detail: "clean completion claim appears alongside failure evidence".to_string(),
+        });
+    }
+    let lower = raw.to_lowercase();
+    for (noun_name, aliases) in [
+        ("tests", &["test", "тест"][..]),
+        ("checks", &["check", "провер"][..]),
+        ("lanes", &["lane", "дорож"][..]),
+        ("gates", &["gate", "ворот"][..]),
+    ] {
+        let ratios = extract_ratios_for_noun(&lower, aliases);
+        if ratios.len() >= 2 && ratios.iter().any(|r| *r != ratios[0]) {
+            let other = ratios.iter().find(|r| **r != ratios[0]).unwrap();
+            out.push(BilingualFinding {
+                line: 1,
+                rule: "NARRATIVE_CONTRADICTION",
+                form: "count-mismatch",
+                severity: "error",
+                span: format!("{}: {}/{} vs {}/{}", noun_name, ratios[0].0, ratios[0].1, other.0, other.1),
+                detail: "mismatched claimed vs observed counts".to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Full bilingual EN/RU prose, typography, calque, script-leak, and narrative-consistency gate.
+pub fn check_bilingual_narrative(text: &str, zone: &'static str, facts: &str) -> NarrativeResult {
+    let mut out = Vec::new();
+    let raw = text.strip_prefix('\u{feff}').unwrap_or(text);
+    for (line, form) in findings(raw, zone) {
+        out.push(BilingualFinding {
+            line,
+            rule: "SELF_UNDERCUT",
+            form,
+            severity: if zone == "report" { "warn" } else { "error" },
+            span: form.to_string(),
+            detail: "announces unfinished author work".to_string(),
+        });
+    }
+    out.extend(check_overclaims_ru(facts, raw));
+    let prose = strip_code_spans_preserve_lines(raw);
+    let mut participial_hits: Vec<(usize, &'static str)> = Vec::new();
+    for (idx, line) in prose.split('\n').enumerate() {
+        let line_no = idx + 1;
+        if js_trim(line).is_empty() {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        let is_gost = is_gost_structural_line(line);
+        let chars: Vec<char> = line.chars().collect();
+        if line.contains('\u{2014}') {
+            out.push(BilingualFinding {
+                line: line_no,
+                rule: "TYPOGRAPHY_EMDASH",
+                form: "em-dash",
+                severity: "error",
+                span: "\u{2014}".to_string(),
+                detail: "prose em-dash U+2014 rejected; use finite clause, colon, or ASCII ' -- '".to_string(),
+            });
+        }
+        if !is_gost && line.contains('\u{2013}') {
+            for (ci, &ch) in chars.iter().enumerate() {
+                if ch == '\u{2013}'
+                    && !is_gost_range_at(&chars, ci)
+                    && ci > 0
+                    && ci + 1 < chars.len()
+                    && chars[ci - 1] == ' '
+                    && chars[ci + 1] == ' '
+                {
+                    out.push(BilingualFinding {
+                        line: line_no,
+                        rule: "TYPOGRAPHY_EMDASH",
+                        form: "non-gost-en-dash",
+                        severity: "warn",
+                        span: " \u{2013} ".to_string(),
+                        detail: "spaced U+2013 outside GOST structural/bibliographic slot".to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+        if line.contains(" \u{00b7} ") {
+            out.push(BilingualFinding {
+                line: line_no,
+                rule: "TYPOGRAPHY_MIDDLE_DOT",
+                form: "middle-dot",
+                severity: "error",
+                span: "\u{00b7}".to_string(),
+                detail: "spaced middle-dot U+00B7 rejected in prose".to_string(),
+            });
+        }
+        if let Some(form) = has_en_antithesis(&lower) {
+            out.push(BilingualFinding {
+                line: line_no,
+                rule: "ANTITHESIS",
+                form,
+                severity: "error",
+                span: form.to_string(),
+                detail: "English antithesis framing rejected".to_string(),
+            });
+        }
+        if line.chars().any(is_cyr) {
+            if let Some(form) = has_ru_antithesis(&lower) {
+                out.push(BilingualFinding {
+                    line: line_no,
+                    rule: "ANTITHESIS",
+                    form,
+                    severity: "error",
+                    span: form.to_string(),
+                    detail: "Russian antithesis framing rejected".to_string(),
+                });
+            }
+            for &instr in RU_INANIMATE_INSTR {
+                if let Some(pos) = find_word_ci(&lower, instr) {
+                    let after = lower[pos + instr.len()..].trim_start_matches(' ');
+                    let next_word: String = after.chars().take_while(|c| is_cyr(*c)).collect();
+                    if RU_PASSIVE_ENDS.iter().any(|e| next_word.ends_with(*e)) {
+                        out.push(BilingualFinding {
+                            line: line_no,
+                            rule: "RU_INANIMATE_PASSIVE",
+                            form: "inanimate-instrumental",
+                            severity: "error",
+                            span: format!("{} {}", instr, next_word),
+                            detail: "Russian inanimate-instrumental passive rejected".to_string(),
+                        });
+                    }
+                }
+            }
+            for &tail in RU_PARTICIPIAL_TAILS {
+                let needle = format!(", {}", tail);
+                if lower.contains(&needle) {
+                    participial_hits.push((line_no, tail));
+                }
+            }
+            for &(stem, pref) in RU_CALQUE_STEMS {
+                if lower.contains(stem) {
+                    out.push(BilingualFinding {
+                        line: line_no,
+                        rule: "RU_CALQUE",
+                        form: "narrator-calque",
+                        severity: "error",
+                        span: stem.to_string(),
+                        detail: format!("replace calque with {}", pref),
+                    });
+                }
+            }
+            for &(phrase, pref) in RU_CALQUE_PHRASES {
+                if lower.contains(phrase) {
+                    out.push(BilingualFinding {
+                        line: line_no,
+                        rule: "RU_CALQUE",
+                        form: "narrator-calque",
+                        severity: "error",
+                        span: phrase.to_string(),
+                        detail: format!("replace calque with {}", pref),
+                    });
+                }
+            }
+        }
+        for &(a, b) in CORE_REFUSED_EN_PAIRS {
+            let word = format!("{}{}", a, b);
+            if find_word_ci(&lower, &word).is_some() {
+                out.push(BilingualFinding {
+                    line: line_no,
+                    rule: "REFUSED_WORD",
+                    form: "en-refused",
+                    severity: "error",
+                    span: word,
+                    detail: "refused promotional LLM word".to_string(),
+                });
+            }
+        }
+        for s in split_sentences(line) {
+            if s.chars().any(is_cyr) && s.chars().any(|c| c.is_ascii_alphabetic()) {
+                if let Some(form) = has_language_switch(&s) {
+                    out.push(BilingualFinding {
+                        line: line_no,
+                        rule: "LANGUAGE_SWITCH",
+                        form,
+                        severity: "error",
+                        span: form.to_string(),
+                        detail: "accidental EN/RU language switch inside sentence".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    let tail_sev = if participial_hits.len() >= 2 { "error" } else { "warn" };
+    let tail_form = if participial_hits.len() >= 2 { "repetitive-tail" } else { "participial-tail" };
+    for (line_no, tail) in participial_hits {
+        out.push(BilingualFinding {
+            line: line_no,
+            rule: "RU_PARTICIPIAL_TAIL",
+            form: tail_form,
+            severity: tail_sev,
+            span: tail.to_string(),
+            detail: "replace trailing Russian adverbial participle with a finite clause".to_string(),
+        });
+    }
+    out.extend(check_narrative_contradictions(raw));
+    let errors = out.iter().filter(|f| f.severity == "error").count();
+    let warnings = out.iter().filter(|f| f.severity == "warn").count();
+    NarrativeResult { ok: errors == 0, errors, warnings, findings: out }
 }

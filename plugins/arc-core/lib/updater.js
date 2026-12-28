@@ -19,7 +19,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 
-export const UPDATE_PLUGINS = Object.freeze(['arc-a2api', 'arc-arxloit', 'arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-redroom', 'arc-theme', 'arc-web-crawler']);
+export const UPDATE_PLUGINS = Object.freeze(['arc-a2api', 'arc-arxloit', 'arc-core', 'arc-hoh', 'arc-mermaid', 'arc-mode', 'arc-molecullage', 'arc-offsec', 'arc-redroom', 'arc-theme', 'arc-web-crawler']);
 const BINARIES = Object.freeze({
   'arc-gateway.exe': 'gateway',
   'arc-gateway-rs.exe': 'gateway',
@@ -297,7 +297,17 @@ export function createUpdater(opts = {}) {
     let cur = url;
     for (let hop = 0; hop < 6; hop++) {
       assertAllowedUrl(cur, env);
-      const res = await fetchImpl(cur, { redirect: 'manual', headers: { 'user-agent': 'arc-harness-updater', accept }, signal: AbortSignal.timeout(opts.timeoutMs ?? 120000) });
+      let res;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await fetchImpl(cur, { redirect: 'manual', headers: { 'user-agent': 'arc-harness-updater', accept }, signal: AbortSignal.timeout(opts.timeoutMs ?? 120000) });
+          break;
+        } catch (err) {
+          const causeCode = err && err.cause && err.cause.code;
+          if (attempt === 0 && (causeCode === 'UND_ERR_SOCKET' || causeCode === 'ECONNRESET')) continue;
+          throw err;
+        }
+      }
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
         if (!loc) throw fail('ERR_UPDATE_HTTP', 'a redirect without a location');

@@ -1,6 +1,6 @@
 {
   "name": "arc-a2api",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "A2API: Gemini App quota bridge for Arc Harness with multi-account management, tool calling and an English-only headless workflow.",
   "icon": "icon.svg",
   "type": "module",

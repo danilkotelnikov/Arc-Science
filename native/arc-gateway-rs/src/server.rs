@@ -30,6 +30,275 @@ fn vertex_auth() -> &'static std::sync::Mutex<crate::vertex::VertexAuth> {
     AUTH.get_or_init(|| std::sync::Mutex::new(crate::vertex::VertexAuth::new()))
 }
 
+fn roam_relay() -> &'static std::sync::Mutex<crate::roam_relay::RoamRelayState> {
+    static RELAY: std::sync::OnceLock<std::sync::Mutex<crate::roam_relay::RoamRelayState>> =
+        std::sync::OnceLock::new();
+    RELAY.get_or_init(|| std::sync::Mutex::new(crate::roam_relay::RoamRelayState::new()))
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn parse_principal(val: &Value, default_id: &str) -> crate::roam_relay::ChannelPrincipal {
+    let kind = val.get("kind").and_then(Value::as_str).unwrap_or("relay_user");
+    let id = val
+        .get("id")
+        .or_else(|| val.get("userId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_id)
+        .to_string();
+    if kind.eq_ignore_ascii_case("admission") {
+        crate::roam_relay::ChannelPrincipal::Admission(id)
+    } else {
+        crate::roam_relay::ChannelPrincipal::RelayUser(id)
+    }
+}
+
+fn snapshot_json(relay: &crate::roam_relay::RoamRelayState) -> Value {
+    let snap = relay.compute_access_snapshot();
+    let scrub = |s: &str| arc_validators::security::redact_secrets(s).0;
+    let users: Vec<String> = snap.users.iter().map(|u| scrub(u)).collect();
+    let admissions: Vec<String> = snap.admissions.iter().map(|a| scrub(a)).collect();
+    let forwards: Vec<Value> = relay
+        .list_forwards()
+        .into_iter()
+        .map(|f| {
+            json!({
+                "port": f.port,
+                "label": scrub(&f.label),
+                "visibility": match f.visibility {
+                    crate::roam_relay::ForwardVisibility::Private => "private",
+                    crate::roam_relay::ForwardVisibility::Public => "public",
+                },
+            })
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "revision": snap.revision,
+        "ackedRevision": snap.acked_revision,
+        "needsRetry": relay.needs_retry(),
+        "users": users,
+        "admissions": admissions,
+        "forwards": forwards,
+    })
+}
+
+/// Public invite endpoints: GET preview (side-effect-free) and POST redeem (single-use secret).
+fn handle_roam_public_route(
+    method: &str,
+    path_part: &str,
+    body: &[u8],
+    relay: &mut crate::roam_relay::RoamRelayState,
+    now_ms: u64,
+) -> Option<(u16, &'static str, String)> {
+    let token = path_part.strip_prefix("/_arc-roam/invite/")?;
+    if token.is_empty() || token.contains('/') {
+        return Some((
+            404,
+            "Not Found",
+            json!({ "error": "invalid_or_expired_invite" }).to_string(),
+        ));
+    }
+    if method.eq_ignore_ascii_case("GET") {
+        return match relay.preview_invite_get(token, now_ms) {
+            Some((workspace_id, role)) => Some((
+                200,
+                "OK",
+                json!({
+                    "ok": true,
+                    "preview": true,
+                    "consumed": false,
+                    "workspaceId": workspace_id,
+                    "role": role,
+                    "zeroCookies": true,
+                })
+                .to_string(),
+            )),
+            None => Some((
+                404,
+                "Not Found",
+                json!({ "error": "invalid_or_expired_invite" }).to_string(),
+            )),
+        };
+    }
+    if method.eq_ignore_ascii_case("POST") {
+        let parsed: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+        let principal = parse_principal(&parsed, "invitee");
+        return match relay.redeem_invite_post(token, principal, now_ms) {
+            Ok(channel_token) => Some((
+                200,
+                "OK",
+                json!({
+                    "ok": true,
+                    "consumed": true,
+                    "token": channel_token,
+                    "zeroCookies": true,
+                    "offlineRevocable": true,
+                })
+                .to_string(),
+            )),
+            Err(_) => Some((
+                404,
+                "Not Found",
+                json!({ "error": "invalid_or_expired_invite" }).to_string(),
+            )),
+        };
+    }
+    Some((
+        405,
+        "Method Not Allowed",
+        json!({ "error": "method not allowed" }).to_string(),
+    ))
+}
+
+/// Authenticated Roam relay endpoints under `/_arc-roam/*`.
+fn handle_roam_authed_route(
+    method: &str,
+    path_part: &str,
+    body: &[u8],
+    relay: &mut crate::roam_relay::RoamRelayState,
+    now_ms: u64,
+) -> Option<(u16, &'static str, String)> {
+    match path_part {
+        "/_arc-roam/snapshot" => {
+            if !method.eq_ignore_ascii_case("GET") {
+                return Some((405, "Method Not Allowed", json!({ "error": "method not allowed" }).to_string()));
+            }
+            Some((200, "OK", snapshot_json(relay).to_string()))
+        }
+        "/_arc-roam/forward" => {
+            if !method.eq_ignore_ascii_case("POST") {
+                return Some((405, "Method Not Allowed", json!({ "error": "method not allowed" }).to_string()));
+            }
+            let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+                return Some((400, "Bad Request", json!({ "error": "invalid_json" }).to_string()));
+            };
+            let Some(port_u64) = parsed.get("port").and_then(Value::as_u64) else {
+                return Some((400, "Bad Request", json!({ "error": "port_required" }).to_string()));
+            };
+            let Ok(port) = u16::try_from(port_u64) else {
+                return Some((400, "Bad Request", json!({ "error": "invalid_port" }).to_string()));
+            };
+            let label = parsed.get("label").and_then(Value::as_str).unwrap_or("forward");
+            let host = parsed.get("host").and_then(Value::as_str).unwrap_or("127.0.0.1");
+            let visibility = match parsed.get("visibility").and_then(Value::as_str) {
+                Some(v) if v.eq_ignore_ascii_case("public") => Some(crate::roam_relay::ForwardVisibility::Public),
+                Some(v) if v.eq_ignore_ascii_case("private") => Some(crate::roam_relay::ForwardVisibility::Private),
+                _ => None,
+            };
+            match relay.register_forward_target(host, port, label, visibility) {
+                Ok(fwd) => Some((
+                    200,
+                    "OK",
+                    json!({
+                        "ok": true,
+                        "port": fwd.port,
+                        "label": fwd.label,
+                        "visibility": match fwd.visibility {
+                            crate::roam_relay::ForwardVisibility::Private => "private",
+                            crate::roam_relay::ForwardVisibility::Public => "public",
+                        },
+                    })
+                    .to_string(),
+                )),
+                Err(err) => Some((403, "Forbidden", json!({ "error": err }).to_string())),
+            }
+        }
+        "/_arc-roam/revoke" => {
+            if !method.eq_ignore_ascii_case("POST") {
+                return Some((405, "Method Not Allowed", json!({ "error": "method not allowed" }).to_string()));
+            }
+            let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+                return Some((400, "Bad Request", json!({ "error": "invalid_json" }).to_string()));
+            };
+            let principal = parse_principal(&parsed, "");
+            match &principal {
+                crate::roam_relay::ChannelPrincipal::RelayUser(id)
+                | crate::roam_relay::ChannelPrincipal::Admission(id)
+                    if id.is_empty() =>
+                {
+                    return Some((400, "Bad Request", json!({ "error": "principal_id_required" }).to_string()));
+                }
+                _ => {}
+            }
+            relay.revoke_principal(&principal);
+            Some((
+                200,
+                "OK",
+                json!({
+                    "ok": true,
+                    "revoked": true,
+                    "offlineEffective": true,
+                    "snapshot": snapshot_json(relay),
+                })
+                .to_string(),
+            ))
+        }
+        "/_arc-roam/pair" => {
+            if method.eq_ignore_ascii_case("GET") {
+                let snap = relay.compute_access_snapshot();
+                return Some((
+                    200,
+                    "OK",
+                    json!({
+                        "ok": true,
+                        "zeroCookies": true,
+                        "offlineRevocable": true,
+                        "revision": snap.revision,
+                        "ackedRevision": snap.acked_revision,
+                        "needsRetry": relay.needs_retry(),
+                        "activeUsers": snap.users.len(),
+                        "activeAdmissions": snap.admissions.len(),
+                    })
+                    .to_string(),
+                ));
+            }
+            if method.eq_ignore_ascii_case("POST") {
+                let parsed: Value = serde_json::from_slice(body).unwrap_or_else(|_| json!({}));
+                let inv_id = parsed
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("pair-{now_ms}"));
+                let workspace_id = parsed.get("workspaceId").and_then(Value::as_str).unwrap_or("default");
+                let role = parsed.get("role").and_then(Value::as_str).unwrap_or("Participant");
+                let max_uses = parsed.get("maxUses").and_then(Value::as_u64).unwrap_or(1).clamp(1, 100) as u32;
+                let ttl_ms = parsed.get("ttlMs").and_then(Value::as_u64).unwrap_or(600_000).clamp(10_000, 86_400_000);
+                let expires_at_ms = now_ms.saturating_add(ttl_ms);
+                return match relay.create_pairing(&inv_id, workspace_id, role, max_uses, expires_at_ms) {
+                    Ok(meta) => Some((
+                        200,
+                        "OK",
+                        json!({
+                            "ok": true,
+                            "invitePath": meta.invite_path,
+                            "workspaceId": meta.workspace_id,
+                            "role": meta.role,
+                            "channelHmac": meta.channel_hmac,
+                            "expiresAtMs": meta.expires_at_ms,
+                            "zeroCookies": meta.zero_cookies,
+                            "offlineRevocable": meta.offline_revocable,
+                        })
+                        .to_string(),
+                    )),
+                    Err(err) => Some((500, "Internal Server Error", json!({ "error": err }).to_string())),
+                };
+            }
+            Some((405, "Method Not Allowed", json!({ "error": "method not allowed" }).to_string()))
+        }
+        _ => None,
+    }
+}
+
 pub fn load_or_create_gateway_token(home: &Path) -> Result<String, String> {
     let token_path = home.join(".gateway-token");
     if let Ok(raw) = fs::read_to_string(&token_path) {
@@ -193,6 +462,18 @@ pub fn serve_on(listener: TcpListener, cfg: Config, home: PathBuf) -> Result<(),
 fn send_json_response(stream: &mut TcpStream, status: u16, reason: &str, body_bytes: &[u8]) {
     let header = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        status,
+        reason,
+        body_bytes.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body_bytes);
+    let _ = stream.flush();
+}
+
+fn send_json_response_no_store(stream: &mut TcpStream, status: u16, reason: &str, body_bytes: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status,
         reason,
         body_bytes.len()
@@ -546,7 +827,7 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
     if method.eq_ignore_ascii_case("GET") && path_part == "/health" {
         let mut payload = crate::health::build_health_json(cfg);
         let stamped = json!({
-            "version": "0.8.0",
+            "version": "1.0.0",
             "name": "arc-gateway-rs"
         });
         if let (Some(dst), Some(src)) = (payload.as_object_mut(), stamped.as_object()) {
@@ -557,6 +838,17 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
         let health = payload.to_string();
         send_json_response(&mut stream, 200, "OK", health.as_bytes());
         return;
+    }
+
+    if path_part.starts_with("/_arc-roam/invite/") {
+        let roam_resp = {
+            let mut relay = roam_relay().lock().unwrap_or_else(|e| e.into_inner());
+            handle_roam_public_route(&method, path_part, &body, &mut relay, now_epoch_ms())
+        };
+        if let Some((status, reason, payload)) = roam_resp {
+            send_json_response_no_store(&mut stream, status, reason, payload.as_bytes());
+            return;
+        }
     }
 
     // Enforce .gateway-token authentication across /api/config, /cammut/*, and all proxy routes.
@@ -602,6 +894,23 @@ pub fn handle_connection(mut stream: TcpStream, cfg: &Config, home: &Path) {
         } else {
             send_error_json(&mut stream, 405, "Method Not Allowed", "method not allowed");
         }
+        return;
+    }
+
+    if path_part.starts_with("/_arc-roam/") {
+        let roam_resp = {
+            let mut relay = roam_relay().lock().unwrap_or_else(|e| e.into_inner());
+            handle_roam_authed_route(&method, path_part, &body, &mut relay, now_epoch_ms())
+        };
+        if let Some((status, reason, payload)) = roam_resp {
+            if path_part == "/_arc-roam/pair" {
+                send_json_response_no_store(&mut stream, status, reason, payload.as_bytes());
+            } else {
+                send_json_response(&mut stream, status, reason, payload.as_bytes());
+            }
+            return;
+        }
+        send_error_json(&mut stream, 404, "Not Found", "unknown roam relay endpoint");
         return;
     }
 
@@ -1574,6 +1883,8 @@ mod tests {
                     break;
                 }
             }
+            let mut req_body = [0u8; 2];
+            let _ = std::io::Read::read_exact(&mut rdr, &mut req_body);
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
             up_sock.write_all(head.as_bytes()).unwrap();
             let evt1 = "data: {\"chunk\":1}\n\n";
@@ -1643,6 +1954,168 @@ mod tests {
 
         upstream_handle.join().unwrap();
         gw_handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_roam_relay_http_invite_snapshot_forward_revoke_and_pair() {
+        let mut relay = crate::roam_relay::RoamRelayState::new();
+
+        // 1. POST /_arc-roam/pair creates channel-bound HMAC pairing metadata (zero cookies)
+        let (st_pair, _, pair_body) = handle_roam_authed_route(
+            "POST",
+            "/_arc-roam/pair",
+            br#"{"id":"p1","workspaceId":"ws-1","role":"Participant","maxUses":1,"ttlMs":60000}"#,
+            &mut relay,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(st_pair, 200);
+        let pair_json: Value = serde_json::from_str(&pair_body).unwrap();
+        let invite_path = pair_json["invitePath"].as_str().unwrap().to_string();
+        assert_eq!(pair_json["zeroCookies"], true);
+        assert_eq!(pair_json["offlineRevocable"], true);
+        assert_eq!(pair_json["channelHmac"].as_str().unwrap().len(), 64);
+
+        // 2. GET /_arc-roam/invite/<token> is side-effect-free (repeatable)
+        for _ in 0..2 {
+            let (st_prev, _, prev_body) =
+                handle_roam_public_route("GET", &invite_path, b"", &mut relay, 1_100).unwrap();
+            assert_eq!(st_prev, 200);
+            let prev: Value = serde_json::from_str(&prev_body).unwrap();
+            assert_eq!(prev["consumed"], false);
+            assert_eq!(prev["workspaceId"], "ws-1");
+        }
+
+        // 3. POST /_arc-roam/invite/<token> redeems once and rejects reuse
+        let (st_red, _, red_body) = handle_roam_public_route(
+            "POST",
+            &invite_path,
+            br#"{"kind":"relay_user","id":"u1"}"#,
+            &mut relay,
+            1_200,
+        )
+        .unwrap();
+        assert_eq!(st_red, 200);
+        let red: Value = serde_json::from_str(&red_body).unwrap();
+        assert_eq!(red["consumed"], true);
+        assert!(red["token"].as_str().unwrap().len() >= 32);
+
+        let (st_reuse, _, _) = handle_roam_public_route(
+            "POST",
+            &invite_path,
+            br#"{"kind":"relay_user","id":"u2"}"#,
+            &mut relay,
+            1_250,
+        )
+        .unwrap();
+        assert_eq!(st_reuse, 404);
+        let (st_malformed, _, malformed_body) = handle_roam_public_route(
+            "GET",
+            "/_arc-roam/invite/bad/nested",
+            b"",
+            &mut relay,
+            1_260,
+        )
+        .unwrap();
+        assert_eq!(st_malformed, 404);
+        assert!(malformed_body.contains("invalid_or_expired_invite"));
+
+        // 4. GET /_arc-roam/snapshot shows active user u1
+        let (st_snap, _, snap_body) =
+            handle_roam_authed_route("GET", "/_arc-roam/snapshot", b"", &mut relay, 1_300).unwrap();
+        assert_eq!(st_snap, 200);
+        let snap: Value = serde_json::from_str(&snap_body).unwrap();
+        assert_eq!(snap["users"], json!(["u1"]));
+
+        // 5. POST /_arc-roam/forward blocks 7423/7424/7430 and non-loopback hosts; defaults 5173 to private
+        let (st_ext, _, _) = handle_roam_authed_route(
+            "POST",
+            "/_arc-roam/forward",
+            br#"{"host":"198.51.100.7","port":5173,"label":"ext"}"#,
+            &mut relay,
+            1_340,
+        )
+        .unwrap();
+        assert_eq!(st_ext, 403);
+        for reserved in [7423u16, 7424u16, 7430u16] {
+            let payload = json!({ "port": reserved, "label": "bad" }).to_string();
+            let (st_blk, _, _) = handle_roam_authed_route(
+                "POST",
+                "/_arc-roam/forward",
+                payload.as_bytes(),
+                &mut relay,
+                1_350,
+            )
+            .unwrap();
+            assert_eq!(st_blk, 403);
+        }
+        let fake_lbl = ["sk", "-SNAPLEAK1234567890abcdef"].join("");
+        let fwd_req = json!({ "port": 5173, "label": format!("vite {fake_lbl}") }).to_string();
+        let (st_fwd, _, fwd_body) = handle_roam_authed_route(
+            "POST",
+            "/_arc-roam/forward",
+            fwd_req.as_bytes(),
+            &mut relay,
+            1_360,
+        )
+        .unwrap();
+        assert_eq!(st_fwd, 200);
+        let fwd: Value = serde_json::from_str(&fwd_body).unwrap();
+        assert_eq!(fwd["visibility"], "private");
+        let (_, _, snap_secret_body) =
+            handle_roam_authed_route("GET", "/_arc-roam/snapshot", b"", &mut relay, 1_370).unwrap();
+        assert!(!snap_secret_body.contains(&fake_lbl));
+
+        // 6. POST /_arc-roam/revoke removes u1 immediately offline
+        let (st_rev, _, rev_body) = handle_roam_authed_route(
+            "POST",
+            "/_arc-roam/revoke",
+            br#"{"kind":"relay_user","id":"u1"}"#,
+            &mut relay,
+            1_400,
+        )
+        .unwrap();
+        assert_eq!(st_rev, 200);
+        let rev: Value = serde_json::from_str(&rev_body).unwrap();
+        assert_eq!(rev["offlineEffective"], true);
+        assert_eq!(rev["snapshot"]["users"], json!([]));
+
+        // 7. End-to-end handle_connection rejects unauthenticated GET /_arc-roam/snapshot -> 401
+        let dir = temp_home("roam_auth");
+        let _ = load_or_create_gateway_token(&dir).unwrap();
+        let cfg = Config {
+            port: 7424,
+            ..Config::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (srv_stream, _) = listener.accept().unwrap();
+        client
+            .write_all(b"GET /_arc-roam/snapshot HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        handle_connection(srv_stream, &cfg, &dir);
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 401"));
+        assert!(!resp.to_ascii_lowercase().contains("set-cookie:"));
+
+        // 8. End-to-end /_arc-roam/invite/missing returns uniform 404 with Cache-Control: no-store
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let mut client2 = TcpStream::connect(addr2).unwrap();
+        let (srv_stream2, _) = listener2.accept().unwrap();
+        client2
+            .write_all(b"GET /_arc-roam/invite/unknown.deadbeef HTTP/1.1\r\nHost: 127.0.0.1:7424\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        handle_connection(srv_stream2, &cfg, &dir);
+        let mut resp2 = String::new();
+        client2.read_to_string(&mut resp2).unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 404"));
+        assert!(resp2.contains("Cache-Control: no-store"));
+        assert!(!resp2.to_ascii_lowercase().contains("set-cookie:"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

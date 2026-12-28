@@ -10,7 +10,7 @@
 <p align="center">We build AI-driven computational biology and chemistry around an environment-gated harness that keeps results verifiable and reliable.</p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.8.0"><img alt="Release 0.8.0" src="https://img.shields.io/badge/release-0.8.0-54453c?style=flat-square"></a>
+  <a href="../../releases/tag/v0.8.0"><img alt="Release 0.8.0" src="https://img.shields.io/badge/release-1.0.0-54453c?style=flat-square"></a>
   <a href="../../actions/workflows/ci.yml"><img alt="Checks" src="https://img.shields.io/badge/checks-Node%2024%20%2B%20Rust-54453c?style=flat-square"></a>
   <a href="#plugins"><img alt="Plugins: 10" src="https://img.shields.io/badge/plugins-10%20built--in-54453c?style=flat-square"></a>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-54453c?style=flat-square"></a>
@@ -63,7 +63,7 @@ Arc Harness separates interactive session work, provider credentials, web retrie
   </picture>
 </p>
 
-- **Desktop shell and ten plugins**: arc-core, arc-hoh, arc-a2api, arc-web-crawler, arc-arxloit, arc-redroom, arc-molecullage, arc-mermaid, arc-theme, and arc-mode mount over Cordis with unified 0.8.0 versioning and zero external marketplace calls.
+- **Desktop shell and eleven plugins**: arc-core, arc-hoh, arc-a2api, arc-web-crawler, arc-arxloit, arc-redroom, arc-offsec, arc-molecullage, arc-mermaid, arc-theme, and arc-mode mount over Cordis with unified 0.8.0 versioning and zero external marketplace calls.
 - **Pure-Rust streaming gateway (`native/arc-gateway-rs`)**: a single native background binary (serving HTTP on 127.0.0.1:7424 with a keeper on 127.0.0.1:7423) handling configured LLM routes, `/api/config`, and `/cammut/mcp`. It streams `text/event-stream` responses chunk by chunk with a 240 s reasoning timeout, captures and injects Gemini and Vertex thought-signature tokens, applies Anthropic four-mark prompt caching, and retries transient HTTP 429 and 503 responses with jittered backoff.
 - **Eight-crate pure-Rust workspace (`native/`)**: `native/arc-validators`, `native/arc-hoh-core`, `native/arc-cli`, `native/arc-kit-mcp`, `native/arc-gateway-rs`, `native/arc-runtime`, `native/arc-ui`, and `native/archer` compile with `--locked` reproducibility and pure-Rust rustls TLS.
 
@@ -124,6 +124,7 @@ Every built-in plugin ships at unified Arc Harness version **0.8.0**:
 | [`plugins/arc-web-crawler`](plugins/arc-web-crawler/README.md) | 0.8.0 | Open-source keyless web search, tiered stealth TLS/Patchright fetcher, CAPTCHA verifier, PDF/Markdown analyzer, bounded crawler, and Archer research hook/worker. |
 | [`plugins/arc-arxloit`](plugins/arc-arxloit/README.md) | 0.8.0 | Defensive lookup and redaction core, R007 scrubbing, strict PAN/phone masking, IOC extraction, and thirteen RedRoom-scoped security tool records with embedded archives. |
 | [`plugins/arc-redroom`](plugins/arc-redroom/README.md) | 0.8.0 | Local guardrail door with domain/risk classification, secret shielding, quota routing, and refusal ladder continuation on a loopback port. |
+| [`plugins/arc-offsec`](plugins/arc-offsec/README.md) | 0.8.0 | Integrated OffSec router over six planes: RedRoom, ArXloit, Strix, ARTEX V0.6.5, Decepticon and Docker Sandboxes, with fail-closed arc-mode and scope preflight, ARTEX bundle inventory, campaign and deployment plans, Strix through the RedRoom door, skills, policy and intel library manifest. |
 | [`plugins/arc-molecullage`](plugins/arc-molecullage/README.md) | 0.8.0 | Interactive Molecullage studio with atlas filtering, pinned sources, five-gate figure check runner, and 3D structure/Blender pipeline controls. |
 | [`plugins/arc-mermaid`](plugins/arc-mermaid/README.md) | 0.8.0 | Deterministic Mermaid SVG/PNG renderer in chat code blocks gated by Molecullage layout, contrast, and colour-vision checks. |
 | [`plugins/arc-theme`](plugins/arc-theme/README.md) | 0.8.0 | Paper, Dark, Black and white, and Radium themes, Geist fonts, menu blur, Settings copy map, and skippable intro. |
@@ -139,11 +140,11 @@ Every built-in plugin ships at unified Arc Harness version **0.8.0**:
 
 ### Install from release bundle
 
-Download **Arc-Harness-Kit-0.8.0-win-x64.zip** and **SHA256SUMS.txt** from [GitHub Releases](../../releases/tag/v0.8.0), verify the archive digest, extract the kit, and run the build and install steps below. The release bundle includes all precompiled pure-Rust binaries under `bin/` (arc.exe, arc-gateway.exe, arc-gateway-rs.exe, arc-validators.exe, arc-runtime.exe, arc-ui.exe, arc-kit-mcp.exe, archer.exe, donut-browser-daemon.exe, and donutbrowser.exe) alongside all ten 0.8.0 plugins.
+Download **Arc-Harness-Kit-0.8.0-win-x64.zip** and **SHA256SUMS.txt** from [GitHub Releases](../../releases/tag/v0.8.0), verify the archive digest, extract the kit, and run the build and install steps below. The release bundle includes all precompiled pure-Rust binaries under `bin/` (arc.exe, arc-gateway.exe, arc-gateway-rs.exe, arc-validators.exe, arc-runtime.exe, arc-ui.exe, arc-kit-mcp.exe, archer.exe, donut-browser-daemon.exe, and donutbrowser.exe) alongside all eleven 0.8.0 plugins.
 
 ### Update an installed copy
 
-The **Updates** panel reads the latest GitHub release, compares it with the installed version, and replaces all ten plugins alongside the installed native binaries under `ArcGateway/` and `~/.arc/bin/`. Modes are off, notify (default), and auto; manual check, update, and rollback remain available at any time. The updater checks the kit zip against SHA256SUMS.txt and every extracted file against RELEASE-MANIFEST.json before swapping files, retaining the previous files for one rollback. The checksum file comes from the release assets and verifies download completeness. The updater preserves `build/app.asar` and user data in `~/.arc`. Details: [wiki, Install](wiki/Install.md#update-plugins-and-programs).
+The **Updates** panel reads the latest GitHub release, compares it with the installed version, and replaces all eleven plugins alongside the installed native binaries under `ArcGateway/` and `~/.arc/bin/`. Modes are off, notify (default), and auto; manual check, update, and rollback remain available at any time. The updater checks the kit zip against SHA256SUMS.txt and every extracted file against RELEASE-MANIFEST.json before swapping files, retaining the previous files for one rollback. The checksum file comes from the release assets and verifies download completeness. The updater preserves `build/app.asar` and user data in `~/.arc`. Details: [wiki, Install](wiki/Install.md#update-plugins-and-programs).
 
 ### Build from source
 

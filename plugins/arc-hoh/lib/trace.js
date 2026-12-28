@@ -1,7 +1,9 @@
 // arc-hoh 0.4.0 (2026-11-15): the data and routes of the Trace tab.
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { redact, retainNote } from './brief.js';
 import { ledgerFile, optedOut, verifyLedger, withLedger } from './gates.js';
+import { readRsiSummary } from './rsi.js';
 
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 3).trimEnd() + '...' : t; };
 const PROJECT_TAG = process.env.ARC_HOH_PROJECT_TAG || 'project:arc-harness';
@@ -57,7 +59,7 @@ function summary(row) {
 }
 
 /** The newest `limit` ledger events, newest first, plus the chain check, owner reviews and the current Cammut brief. */
-export async function traceView(file, getBrief, limit = 50) {
+export async function traceView(file, getBrief, limit = 50, env = process.env) {
   let text = '';
   try { text = await readFile(file, 'utf8'); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
   const rows = [];
@@ -97,7 +99,18 @@ export async function traceView(file, getBrief, limit = 50) {
       items.push({ seq: r.seq, ts: r.ts, type: r.type, goal: clip(r.goal, 80), ...(r.cycle ? { cycle: r.cycle } : {}), ...(decision ? { decision } : {}), ...(review ? { review } : {}), ...(attached?.verdict ? { reviewVerdict: attached.verdict } : {}), ...(attached?.notes?.length ? { reviewNotes: attached.notes } : {}), summary: summary(r) });
     } catch {}
   }
-  return { chain: await verifyLedger(file), items, brief: getBrief() || '', reviews: { latest: latestReviews.slice(-20).reverse(), bySeq } };
+  const rsi = await readRsiSummary(env, path.dirname(file)).catch(() => ({
+    totalPredictions: 0,
+    resolvedCount: 0,
+    brier: null,
+    oofBrier: null,
+    scalerUsable: false,
+    conformalQHat: null,
+    conformalBounds: null,
+    simRuleCount: 0,
+    topSimRules: [],
+  }));
+  return { chain: await verifyLedger(file), items, brief: getBrief() || '', reviews: { latest: latestReviews.slice(-20).reverse(), bySeq }, rsi };
 }
 const fail = (status, error) => ({ ok: false, status, error }), jsonRes = (b, status = 200) => Response.json(b, { status, headers: { 'cache-control': 'no-store' } });
 
@@ -174,7 +187,7 @@ export function registerTraceRoutes(ctx, state = { brief: '' }, opts = {}) {
     try {
       let limit = 50;
       try { const b = await readJsonBody(req); if (Number.isInteger(b?.limit) && b.limit > 0 && b.limit <= 200) limit = b.limit; } catch {}
-      return jsonRes({ ok: true, ...(await traceView(opts.ledgerPath || ledgerFile(env), () => state.brief, limit)) });
+      return jsonRes({ ok: true, ...(await traceView(opts.ledgerPath || ledgerFile(env), () => state.brief, limit, env)) });
     } catch { return jsonRes({ ok: false, error: 'Internal trace read error' }, 500); }
   });
 }

@@ -132,6 +132,14 @@ impl DonutClient {
                     && std::env::var("ARC_DONUT_NO_AUTOSPAWN").as_deref() != Ok("1")
                 {
                     if self.try_autospawn_daemon() {
+                        if self.token.is_none() {
+                            if let Some(fresh_tok) = crate::donut_daemon::load_existing_donut_token() {
+                                if fresh_tok.len() <= 4096 && !fresh_tok.contains(['\r', '\n']) {
+                                    let auth_line = format!("Authorization: Bearer {fresh_tok}\r\n");
+                                    request = request.replacen("\r\n", &format!("\r\n{auth_line}"), 1);
+                                }
+                            }
+                        }
                         TcpStream::connect(("127.0.0.1", self.port)).map_err(|e| {
                             format!("Donut API is not reachable on 127.0.0.1:{}: {e}", self.port)
                         })?
@@ -231,6 +239,21 @@ impl DonutClient {
     pub fn storage_state(&self, profile_id: &str) -> Result<Value, String> {
         let id = validate_profile_id(profile_id)?;
         self.request("GET", &format!("/v1/profiles/{}/storage-state", id), None)
+    }
+
+    pub fn observe_profile(&self, profile_id: &str, params: &Value) -> Result<Value, String> {
+        let id = validate_profile_id(profile_id)?;
+        self.request("POST", &format!("/v1/profiles/{}/observe", id), Some(params))
+    }
+
+    pub fn act_profile(&self, profile_id: &str, params: &Value) -> Result<Value, String> {
+        let id = validate_profile_id(profile_id)?;
+        self.request("POST", &format!("/v1/profiles/{}/act", id), Some(params))
+    }
+
+    pub fn stop_profile(&self, profile_id: &str) -> Result<Value, String> {
+        let id = validate_profile_id(profile_id)?;
+        self.request("POST", &format!("/v1/profiles/{}/stop", id), Some(&json!({})))
     }
 
     fn try_autospawn_daemon(&self) -> bool {

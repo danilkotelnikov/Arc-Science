@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeArcCopy } from '../lib/arcunpacked.mjs';
-import { migrateHome, syncInstalledProfilePlugins } from '../tools/install.mjs';
+import { ensureSecurityAndThreatIntelState, migrateHome, syncInstalledProfilePlugins } from '../tools/install.mjs';
 
 const posix = { skip: process.platform === 'win32' && 'Windows has no POSIX modes' };
 const mode = (p) => fs.statSync(p).mode & 0o777;
@@ -104,12 +104,33 @@ test('syncInstalledProfilePlugins refreshes pre-existing profile plugin copies w
   fs.writeFileSync(path.join(a2Dir, 'server.mjs'), '// stale copy\n');
   fs.writeFileSync(thirdPartyFile, '// keep me\n');
 
+  const repoPluginCount = fs.readdirSync(new URL('../plugins', import.meta.url))
+    .filter((d) => fs.existsSync(new URL(`../plugins/${d}/package.json`, import.meta.url))).length;
   const refreshed = syncInstalledProfilePlugins(home);
-  assert.equal(refreshed, 11, '10 local-plugins seeded plus 1 pre-existing profile copy refreshed');
+  assert.equal(refreshed, repoPluginCount + 1, `${repoPluginCount} local-plugins seeded plus 1 pre-existing profile copy refreshed`);
   const repoServer = fs.readFileSync(new URL('../plugins/arc-a2api/lib/server.mjs', import.meta.url), 'utf8');
   assert.equal(fs.readFileSync(path.join(a2Dir, 'server.mjs'), 'utf8'), repoServer);
   assert.equal(fs.existsSync(path.join(home, 'local-plugins', 'arc-core', 'package.json')), true);
   assert.equal(fs.existsSync(path.join(home, 'profiles', 'desktop', 'node_modules', 'arc-core')), false);
   assert.equal(fs.existsSync(path.join(home, 'profiles', 'desktop', 'node_modules', 'arc-a2api', 'test')), false);
   assert.equal(fs.readFileSync(thirdPartyFile, 'utf8'), '// keep me\n');
+});
+
+test('ensureSecurityAndThreatIntelState writes a Donut skill that names tor, donut_run, research_buried, and tor_status', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-donut-skill-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  await ensureSecurityAndThreatIntelState(home);
+  const skill = fs.readFileSync(path.join(home, 'skills', 'persistent-browser', 'SKILL.md'), 'utf8');
+  assert.match(skill, /`tor`/);
+  assert.match(skill, /donut_run/);
+  assert.match(skill, /research_buried/);
+  assert.match(skill, /tor_status/);
+  const profiles = JSON.parse(fs.readFileSync(path.join(home, 'donut', 'profiles.json'), 'utf8'));
+  assert.equal(profiles.profiles.some((p) => p && p.id === 'tor'), true);
+
+  // Corrupt profiles.json must never be overwritten with an empty default store
+  const pFile = path.join(home, 'donut', 'profiles.json');
+  fs.writeFileSync(pFile, '{"version":1,"profiles":[{"id":"personal"', 'utf8');
+  await ensureSecurityAndThreatIntelState(home);
+  assert.equal(fs.readFileSync(pFile, 'utf8'), '{"version":1,"profiles":[{"id":"personal"');
 });

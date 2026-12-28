@@ -38,7 +38,7 @@ export const CLAUDE_MAX_OUTPUT = 128_000;
 export const INLINE_PROMPT_LIMIT = 16_000;
 
 const MODELS = [];
-for (const tier of ['neon', 'carbon', 'hydrogen']) {
+for (const tier of ['neon', 'carbon', 'helium', 'hydrogen']) {
   for (const effort of ['low', 'medium', 'high', 'xhigh']) {
     if (tier === 'carbon' && effort === 'xhigh') continue;
     MODELS.push({
@@ -46,23 +46,13 @@ for (const tier of ['neon', 'carbon', 'hydrogen']) {
       family: 'gemini',
       contextWindow: GEMINI_CONTEXT_1M,
       maxOutputTokens: GEMINI_MAX_OUTPUT,
-      display: `Gemini 4 ${tier[0].toUpperCase()}${tier.slice(1)} (${effort === 'xhigh' ? 'XHigh' : effort[0].toUpperCase() + effort.slice(1)})`,
+      display: `Gemini ${tier[0].toUpperCase()}${tier.slice(1)} (${effort === 'xhigh' ? 'XHigh' : effort[0].toUpperCase() + effort.slice(1)})`,
     });
   }
-}
-for (const effort of ['low', 'medium', 'high']) {
-  MODELS.push({
-    id: `gemini-4-argon-${effort}`,
-    family: 'gemini',
-    contextWindow: GEMINI_CONTEXT_1M,
-    maxOutputTokens: GEMINI_MAX_OUTPUT,
-    display: `Gemini 4 Argon (${effort[0].toUpperCase() + effort.slice(1)})`,
-  });
 }
 for (const [id, display] of [
   ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'],
   ['gemini-pro-orchestrator', 'Orchestrator (Carbon)'],
-  ['gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'],
 ]) {
   MODELS.push({
     id,
@@ -282,7 +272,8 @@ export function prepareAgyArgs({ prompt, display, cwd, tempRoot = os.tmpdir() })
 
 export function runAgy({ prompt, model, cwd, timeoutMs = 240000, idleMs = 150000, onDelta = () => {}, agy = agyPath(), signal }) {
   if (!agy) return Promise.reject(new Error('agy.exe not found'));
-  const display = resolveModel(model)?.display || model;
+  const resolved = resolveModel(model);
+  const display = resolved?.id || model;
   const { args, cleanup } = prepareAgyArgs({ prompt, display, cwd });
 
   return new Promise((resolve, reject) => {

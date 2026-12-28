@@ -22,7 +22,9 @@
     token: '',
     pair: null,
     query: '',
-    tabs: ['setup', 'sessions', 'phone'],
+    remote: null,
+    tgStatus: null,
+    tabs: ['setup', 'sessions', 'phone', 'remote'],
     activeTab: 'setup',
   };
 
@@ -38,6 +40,7 @@
       if (value.notes && typeof value.notes === 'object') state.notes = value.notes;
       if (typeof value.revision === 'string') state.revision = value.revision;
       if (typeof value.lastSync === 'string') state.lastSync = value.lastSync;
+      if (value.remote && typeof value.remote === 'object') state.remote = value.remote;
     }
     state.token = localStorage.getItem(TOKEN_KEY) || '';
     state.query = '';
@@ -50,6 +53,7 @@
         notes: state.notes,
         revision: state.revision,
         lastSync: state.lastSync,
+        remote: state.remote,
       }));
     } catch {
       // Private mode or full storage: the in-memory view still works.
@@ -256,8 +260,10 @@
       const data = await api('/api/status', { timeout: 5000 });
       state.server = true;
       state.status = data;
+      state.tgStatus = data.telegram || null;
       renderHostGrid(data);
       renderTargets(data);
+      renderRemotePanel();
       $('runBtn').disabled = !data.tools?.cargo?.installed && !data.sourceDir;
       const hostLine = $('hostLine');
       if (hostLine) hostLine.textContent = `${data.host.platform} / ${data.host.arch}, local sessions, native builds`;
@@ -329,7 +335,16 @@
         setStatus('sessionSummary', 'Note saved locally. Use Sync now when paired to sync it.', 'ok');
         $('sessionSummary').textContent = `${state.sessions.length} sessions cached, note saved locally`;
       });
-      noteBox.append(textarea, saveBtn);
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'btn small';
+      openBtn.textContent = 'Open in Remote';
+      openBtn.addEventListener('click', () => {
+        if ($('remoteSessionIdInput')) $('remoteSessionIdInput').value = s.id;
+        switchTab('remote');
+        loadSessionTranscript(s.id);
+      });
+      noteBox.append(textarea, saveBtn, openBtn);
       card.appendChild(noteBox);
       list.appendChild(card);
     }
@@ -535,6 +550,195 @@
     }
   }
 
+  function renderRemotePanel() {
+    const rem = state.remote;
+    const tg = state.tgStatus;
+    const revEl = $('remRevVal');
+    const artexEl = $('remArtexVal');
+    const boostEl = $('remBoostVal');
+    const tgEl = $('remTgVal');
+    if (revEl) revEl.textContent = rem?.revision || state.revision || 'offline';
+    const artexOn = rem?.artex ? rem.artex.enabled : true;
+    if (artexEl) artexEl.textContent = artexOn ? 'enabled (--artex)' : 'disabled (--no-artex)';
+    const boostOn = Boolean(rem?.boost?.active);
+    if (boostEl) boostEl.textContent = boostOn ? `active (${rem.boost.crossFamily}, max)` : 'standby';
+    if (tgEl) {
+      tgEl.textContent = tg?.configured
+        ? `paired (${tg.allowedUserCount} user${tg.allowedUserCount === 1 ? '' : 's'})`
+        : tg?.hasBotToken
+          ? 'token set (add user ID)'
+          : 'awaiting host config';
+    }
+    if (tg && Array.isArray(tg.allowedUserIds) && $('tgAllowedUsers') && !$('tgAllowedUsers').value) {
+      $('tgAllowedUsers').value = tg.allowedUserIds.join(', ');
+    }
+    if (tg?.publicUrl && $('tgPublicUrl') && !$('tgPublicUrl').value) {
+      $('tgPublicUrl').value = tg.publicUrl;
+    }
+
+    const goalSummary = $('activeGoalSummary');
+    const goalList = $('activeGoalCriteria');
+    if (goalList) goalList.textContent = '';
+    const g = rem?.activeGoal;
+    if (goalSummary) {
+      if (g && g.active) {
+        goalSummary.textContent = `${g.goalId}: ${g.objective} (ARTEX: ${g.artexPlatform ? 'on' : 'off'})`;
+        for (const c of g.acceptanceCriteria || []) {
+          const li = document.createElement('li');
+          li.textContent = c;
+          goalList.appendChild(li);
+        }
+      } else {
+        goalSummary.textContent = 'Goal contract slot is ready. Enter measurable checkpoints below to lock the active workspace boundary.';
+      }
+    }
+
+    const qList = $('remoteQueueList');
+    if (qList) {
+      qList.textContent = '';
+      const queue = Array.isArray(rem?.remoteQueue) ? [...rem.remoteQueue].reverse() : [];
+      if (!queue.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'Remote command queue is ready. Dispatch a slash command or prompt above to record the first run.';
+        qList.appendChild(empty);
+      } else {
+        for (const item of queue.slice(0, 12)) {
+          const row = document.createElement('article');
+          row.className = 'session';
+          const head = document.createElement('div');
+          head.className = 'session-head';
+          const title = document.createElement('div');
+          title.className = 'session-title';
+          title.textContent = item.prompt || item.action || 'command';
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = item.source || 'remote';
+          head.append(title, badge);
+          const meta = document.createElement('div');
+          meta.className = 'session-meta';
+          meta.textContent = `${item.summary || ''} (${fmtDate(item.at)})`;
+          row.append(head, meta);
+          qList.appendChild(row);
+        }
+      }
+    }
+  }
+
+  async function syncRemoteWorkspace() {
+    if (!state.server) {
+      setStatus('remoteStatus', 'Host unreachable. Displaying cached mobile state.', 'error');
+      return;
+    }
+    const btn = $('remoteSyncBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/remote/sync', {
+        method: 'POST',
+        body: { deviceId: deviceId(), notes: state.notes },
+      });
+      state.remote = res.state;
+      state.notes = mergeNotes(state.notes, res.state.notes || {});
+      state.sessions = mergeSessions(state.sessions, res.state.sessions?.items || []);
+      state.revision = res.state.revision || state.revision;
+      state.lastSync = res.syncedAt || new Date().toISOString();
+      saveCache();
+      renderSessions();
+      renderRemotePanel();
+      setStatus('remoteStatus', `Workspace synced (revision ${state.revision}).`, 'ok');
+      try { window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.('success'); } catch { /* ignore */ }
+    } catch (err) {
+      setStatus('remoteStatus', `Workspace sync failed: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function runRemoteCommand(payload, okMsg) {
+    if (!state.server) {
+      setStatus('remoteStatus', 'Connect to the Arc Harness host to dispatch remote commands.', 'error');
+      return;
+    }
+    try {
+      await api('/api/remote/command', { method: 'POST', body: payload });
+      const fresh = await api('/api/remote/state');
+      state.remote = fresh;
+      state.sessions = mergeSessions(state.sessions, fresh.sessions?.items || []);
+      state.revision = fresh.revision || state.revision;
+      saveCache();
+      renderSessions();
+      renderRemotePanel();
+      setStatus('remoteStatus', okMsg || 'Command applied and synchronized.', 'ok');
+    } catch (err) {
+      setStatus('remoteStatus', `Command failed: ${err.message}`, 'error');
+    }
+  }
+
+  async function loadSessionTranscript(explicitId) {
+    const sid = String(explicitId || $('remoteSessionIdInput')?.value || 'arc-mobile-telegram').trim();
+    const box = $('remoteTranscriptBox');
+    if (!box) return;
+    if (!state.server) {
+      setStatus('remoteStatus', 'Connect to the Arc Harness host to load session transcripts.', 'error');
+      return;
+    }
+    try {
+      const res = await api(`/api/remote/session/${encodeURIComponent(sid)}`);
+      box.textContent = '';
+      box.classList.remove('hidden');
+      const msgs = Array.isArray(res.session?.messages) ? res.session.messages : [];
+      if (!msgs.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = `Session ${sid} has zero messages recorded yet.`;
+        box.appendChild(empty);
+      } else {
+        for (const m of msgs.slice(-12)) {
+          const item = document.createElement('article');
+          item.className = 'session';
+          const head = document.createElement('div');
+          head.className = 'session-head';
+          const role = document.createElement('div');
+          role.className = 'session-title';
+          role.textContent = m.role === 'user' ? 'Operator' : 'Arc Harness';
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = sid;
+          head.append(role, badge);
+          const body = document.createElement('div');
+          body.className = 'session-meta';
+          body.textContent = String(m.text || '');
+          item.append(head, body);
+          box.appendChild(item);
+        }
+      }
+      setStatus('remoteStatus', `Loaded transcript for ${sid} (${msgs.length} messages).`, 'ok');
+    } catch (err) {
+      box.classList.add('hidden');
+      setStatus('remoteStatus', `Transcript lookup: ${err.message}`, 'error');
+    }
+  }
+
+  async function saveTelegramHostConfig() {
+    const allowedUserIds = ($('tgAllowedUsers')?.value || '').trim();
+    const publicUrl = ($('tgPublicUrl')?.value || '').trim();
+    const botToken = ($('tgBotToken')?.value || '').trim();
+    const webhookSecret = ($('tgWebhookSecret')?.value || '').trim();
+    try {
+      const res = await api('/api/telegram/config', {
+        method: 'POST',
+        body: { allowedUserIds, publicUrl, botToken, webhookSecret },
+      });
+      state.tgStatus = res.status;
+      if ($('tgBotToken')) $('tgBotToken').value = '';
+      if ($('tgWebhookSecret')) $('tgWebhookSecret').value = '';
+      renderRemotePanel();
+      setStatus('tgConfigStatus', 'Telegram host configuration saved.', 'ok');
+    } catch (err) {
+      setStatus('tgConfigStatus', `Save failed: ${err.message}`, 'error');
+    }
+  }
+
   async function cancelBuild() {
     if (!state.jobId) return;
     try {
@@ -581,6 +785,44 @@
       try { await navigator.clipboard.writeText(state.pair.bundleUrl); setStatus('pairStatus', 'Bundle link copied.'); }
       catch { setStatus('pairStatus', state.pair.bundleUrl); }
     });
+    $('remoteSyncBtn')?.addEventListener('click', syncRemoteWorkspace);
+    $('toggleArtexBtn')?.addEventListener('click', () => {
+      const cur = state.remote?.artex ? state.remote.artex.enabled : true;
+      runRemoteCommand({ action: 'artex_toggle', enabled: !cur }, `ARTEX platform set to ${!cur ? '--artex' : '--no-artex'}.`);
+    });
+    $('toggleBoostBtn')?.addEventListener('click', () => {
+      const cur = Boolean(state.remote?.boost?.active);
+      runRemoteCommand({ action: 'boost_toggle', enabled: !cur }, !cur ? 'Boost max-effort cross-family escalation enabled.' : 'Boost escalation disabled.');
+    });
+    $('lockGoalBtn')?.addEventListener('click', () => {
+      const objective = ($('goalInput')?.value || '').trim();
+      if (!objective) { setStatus('remoteStatus', 'Enter a measurable Goal objective first.', 'error'); return; }
+      runRemoteCommand({ action: 'goal_set', objective }, 'Goal Contract locked and synced.');
+      $('goalInput').value = '';
+    });
+    $('clearGoalBtn')?.addEventListener('click', () => {
+      runRemoteCommand({ action: 'goal_clear' }, 'Active Goal Contract cleared.');
+    });
+    document.querySelectorAll('[data-remote-slash]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const box = $('remotePromptInput');
+        if (!box) return;
+        const tok = btn.getAttribute('data-remote-slash') || '';
+        const cur = box.value.trim();
+        box.value = cur ? `${tok} ${cur}` : `${tok} `;
+        box.focus();
+      });
+    });
+    $('sendPromptBtn')?.addEventListener('click', async () => {
+      const prompt = ($('remotePromptInput')?.value || '').trim();
+      const sessionId = ($('remoteSessionIdInput')?.value || 'arc-mobile-telegram').trim();
+      if (!prompt) { setStatus('remoteStatus', 'Enter a remote slash command or prompt.', 'error'); return; }
+      $('remotePromptInput').value = '';
+      await runRemoteCommand({ action: 'prompt_dispatch', sessionId, prompt }, 'Remote prompt dispatched and recorded.');
+      await loadSessionTranscript(sessionId);
+    });
+    $('loadTranscriptBtn')?.addEventListener('click', () => loadSessionTranscript());
+    $('saveTgConfigBtn')?.addEventListener('click', saveTelegramHostConfig);
   }
 
   async function boot() {
@@ -605,34 +847,84 @@
         setBanner(`Bundle QR could not be decoded: ${err.message}`, 'error');
       }
     }
-    if (/Telegram/i.test(navigator.userAgent)) {
-      const s = document.createElement('script');
-      s.src = 'https://telegram.org/js/telegram-web-app.js';
-      s.onload = () => {
+    const extractTelegramInitData = () => {
+      if (typeof window.Telegram?.WebApp?.initData === 'string' && window.Telegram.WebApp.initData.length > 10) {
+        return window.Telegram.WebApp.initData;
+      }
+      const rawHash = (location.hash || '').replace(/^#/, '');
+      if (rawHash.includes('tgWebAppData=')) {
         try {
-          if (window.Telegram && window.Telegram.WebApp) {
-            const wa = window.Telegram.WebApp;
-            wa.ready();
-            wa.expand();
-            if (wa.themeParams && wa.themeParams.bg_color) {
-              // Keep the Arc Harness warm palette; Telegram only provides ready/expand integration.
-            }
-          }
+          const hp = new URLSearchParams(rawHash);
+          const d = hp.get('tgWebAppData');
+          if (d && d.length > 10) return d;
         } catch { /* ignore */ }
-      };
-      document.head.appendChild(s);
+      }
+      try {
+        const sp = new URLSearchParams(location.search || '');
+        const d = sp.get('tgWebAppData');
+        if (d && d.length > 10) return d;
+      } catch { /* ignore */ }
+      return '';
+    };
+
+    const isTelegramMiniApp =
+      Boolean(extractTelegramInitData()) ||
+      (location.hash || '').includes('tgWebAppPlatform=') ||
+      Boolean(window.Telegram && window.Telegram.WebApp) ||
+      Boolean(window.TelegramWebviewProxy || window.TelegramWebview) ||
+      /Telegram/i.test(navigator.userAgent);
+
+    if (isTelegramMiniApp) {
+      switchTab('remote');
+      if (!window.Telegram?.WebApp) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1800);
+          const s = document.createElement('script');
+          s.src = 'https://telegram.org/js/telegram-web-app.js';
+          s.onload = () => { clearTimeout(timer); resolve(); };
+          s.onerror = () => { clearTimeout(timer); resolve(); };
+          document.head.appendChild(s);
+        });
+      }
+      try {
+        const wa = window.Telegram && window.Telegram.WebApp;
+        if (wa) {
+          wa.ready();
+          wa.expand();
+          if (!localStorage.getItem(THEME_KEY) && (wa.colorScheme === 'dark' || wa.colorScheme === 'light')) {
+            applyTheme(wa.colorScheme === 'dark' ? 'dark' : 'paper');
+          }
+        }
+        const initData = extractTelegramInitData();
+        if (initData) {
+          const auth = await api('/api/telegram/auth', {
+            method: 'POST',
+            body: { initData },
+          });
+          if (auth && auth.token) {
+            state.token = auth.token;
+            try { localStorage.setItem(TOKEN_KEY, auth.token); } catch { /* ignore */ }
+            setBanner(`Authenticated via Telegram Mini App (${auth.user?.firstName || auth.user?.id || 'operator'}).`, 'ok');
+          }
+        }
+      } catch (err) {
+        setBanner(`Telegram Mini App auth note: ${err.message}`, 'error');
+      }
     }
     await loadServerStatus();
-    if (state.server && state.token) {
+    if (state.server && (state.token || state.status?.authorized)) {
       try {
-        const snap = await api('/api/sessions');
-        state.sessions = mergeSessions(state.sessions, snap.items || []);
-        state.revision = snap.revision || state.revision;
+        const rem = await api('/api/remote/state');
+        state.remote = rem;
+        state.sessions = mergeSessions(state.sessions, rem.sessions?.items || []);
+        state.notes = mergeNotes(state.notes, rem.notes || {});
+        state.revision = rem.revision || state.revision;
         state.lastSync = new Date().toISOString();
         saveCache();
       } catch { /* cached view still works */ }
     }
     renderSessions();
+    renderRemotePanel();
     if (!state.server) $('setupStatus').textContent = 'Start the wizard host locally to enable native builds and QR pairing.';
     const version = $('versionLine');
     if (version && state.status?.version) version.textContent = state.status.version;

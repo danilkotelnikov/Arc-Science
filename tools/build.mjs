@@ -13,6 +13,7 @@ import { swapPicture } from '../lib/whaleimg.mjs';
 import { arcText, LEFT } from '../lib/arcnames.mjs';
 import { makeArcCopy } from '../lib/arcunpacked.mjs';
 import { applyOAuthPatches } from '../lib/oauth-patches.mjs';
+import { applyModelUiPatches } from '../lib/model-ui-patches.mjs';
 import { applyA2APIPatches } from '../lib/a2api-patches.mjs';
 import { applyResidualChinesePatches, purgeUnpackedChinese } from '../lib/residual-chinese.mjs';
 import { applyKatexDollarPatch } from '../lib/katex-dollar-patch.mjs';
@@ -144,6 +145,7 @@ const NAME_STYLE = '{fontFamily:"Geist, ui-sans-serif, system-ui, -apple-system,
 
 // ---- patch 2b: OAuth providers, RPC bridge, and Settings UI (lib/oauth-patches.mjs)
 applyOAuthPatches({ text, put, must, report });
+applyModelUiPatches({ text, put, must, mustParse, report });
 
 // ---- patch 2c: A2API (Gemini App) Settings -> Models accounts section
 applyA2APIPatches({ text, put, must, mustParse, report });
@@ -632,7 +634,7 @@ Use this image in Markdown:
 {
   const p = DS + 'dsh-web-app/cordis.patch.yml';
   let s = text(p);
-  const OFF = ['ui-plugin-manager', 'ui-settings-plugin-inventory', 'ui-settings-plugins', 'ui-settings-account', 'ui-settings-session-log', 'ui-settings-web-search', 'ui-schedule', 'ui-trajectory', 'ui-skill', 'ui-settings-subagent', 'ui-agent-preset', 'entry-customization'];
+  const OFF = ['ui-plugin-manager', 'ui-settings-plugin-inventory', 'ui-settings-plugins', 'ui-settings-account', 'ui-settings-session-log', 'ui-settings-web-search', 'ui-schedule', 'ui-skill', 'ui-agent-preset', 'entry-customization'];
   for (const id of OFF) {
     const re = new RegExp(`(\\n {4}- id: ${id}\\r?\\n {6}name: [^\\r\\n]+(\\r?\\n))(?! {6}disabled:)`);
     must(re.test(s), `lean core: row ${id} not found, or it is disabled already`);
@@ -642,17 +644,9 @@ Use this image in Markdown:
   report.push(`lean core: ${OFF.length} browser rows switched off (${OFF.join(', ')})`);
 }
 
-// ---- patch 15: remove the "Show coding view" row from General settings
+// ---- patch 15: keep the coding view row so trajectory, diffs, and command launch stay reachable
 {
-  const p = DS + 'dsh-client-ui-settings-general/lib/client.js';
-  const s = text(p);
-  const re = /ctx\.slots\.inject\("settings\.general\.item", \(\) => ctx\.slots\.register\(\{\s*name: "settings\.general\.item",\s*id: "developer-tools",[\s\S]*?\}, DeveloperToolsRow\)\);\s*/g;
-  const n = (s.match(re) || []).length;
-  must(n === 1, 'coding view row: expected 1 registration, found ' + n);
-  const out = s.replace(re, '');
-  mustParse(out, p);
-  put(p, out);
-  report.push('coding view row: removed from General settings');
+  report.push('coding view row: kept in General settings');
 }
 
 // ---- patch 15b: preserve Google thought_signature across multi-turn and parallel tool calls in pi-ai openai-completions
@@ -671,79 +665,201 @@ Use this image in Markdown:
   report.push('pi-ai openai-completions: Google thought_signature captured on stream and replayed on tool_calls');
 }
 
-// ---- patch 15c: show the desktop window immediately on launch and play a choreographed skippable intro animation (zero eyebrow kickers, zero global leaks)
+// ---- patch 15c: fast non-blocking startup, pinned Taskbar/Alt+Tab icon, real loading checkpoints, and instant Esc dismissal
 {
+  must(fs.existsSync(path.join(root, 'brand', 'dist', 'tray.ico')), 'brand/dist/tray.ico exists for Windows Taskbar and Alt+Tab');
   const MAIN = 'lib/main.js';
-  const navFind = '\t\tstartup ??= (async () => {\n\t\t\tawait navigateMain(applicationUrl);\n\t\t\tawait backend.start(async () => {';
-  const navRepl = '\t\tstartup ??= (async () => {\n\t\t\tawait navigateMain(applicationUrl);\n\t\t\tif (mainWindow && !mainWindow.isDestroyed() && !quitting) mainWindow.show();\n\t\t\tawait backend.start(async () => {';
-  put(MAIN, replaceOnce(text(MAIN), navFind, navRepl, 'main window immediate show on startup'));
+  let mainCode = text(MAIN);
+  must(/\bnativeImage\b/.test(mainCode), 'lib/main.js imports nativeImage');
+  must(/\bnativeTheme\b/.test(mainCode), 'lib/main.js imports nativeTheme');
+  must(/\blet\s+mainWindow\b/.test(mainCode), 'lib/main.js declares mainWindow');
+  must(/\blet\s+quitting\b/.test(mainCode), 'lib/main.js declares quitting');
+  mainCode = replaceOnce(
+    mainCode,
+    'async function main() {\n\tconst desktopSettings = readDesktopSettings(app.getPath("userData"));',
+    'async function main() {\n\tfor (const _arcStd of [process.stdout, process.stderr]) {\n\t\t_arcStd?.on?.("error", (_arcErr) => {\n\t\t\tif (_arcErr && (_arcErr.code === "EPIPE" || _arcErr.code === "EOF" || _arcErr.code === "ERR_STREAM_DESTROYED")) return;\n\t\t});\n\t}\n\tconst desktopSettings = readDesktopSettings(app.getPath("userData"));',
+    'main.js stdout/stderr EPIPE broken-pipe resilience',
+  );
+  mainCode = replaceOnce(
+    mainCode,
+    'function createWindow(preload, show = false, primary = false) {\n\tconst window = new BrowserWindow({\n\t\twidth: 1280,',
+    'function _arcResolveWinIconPath() {\n\tif (process.platform !== "win32") return void 0;\n\tconst candidate = app.isPackaged ? join(process.resourcesPath, "tray.ico") : join(app.getAppPath(), "resources", "tray-windows.ico");\n\treturn existsSync(candidate) ? candidate : void 0;\n}\nfunction createWindow(preload, show = false, primary = false) {\n\tif (process.platform === "win32") try { app.setAppUserModelId("com.arc-science.arc-harness"); } catch {}\n\tconst _arcWinIcon = _arcResolveWinIconPath();\n\tconst window = new BrowserWindow({\n\t\twidth: 1280,\n\t\tbackgroundColor: nativeTheme.shouldUseDarkColors ? "#171614" : "#faf9f6",\n\t\t..._arcWinIcon !== void 0 ? { icon: _arcWinIcon } : {},',
+    'main.js BrowserWindow early AppUserModelId, themed backgroundColor, and tray.ico icon option',
+  );
+  mainCode = replaceOnce(
+    mainCode,
+    '\t\t\twebviewTag: primary,\n\t\t\tdevTools: true\n\t\t}\n\t});',
+    '\t\t\twebviewTag: primary,\n\t\t\tdevTools: true\n\t\t}\n\t});\n\tif (process.platform === "win32" && _arcWinIcon !== void 0) {\n\t\ttry {\n\t\t\tconst _arcImg = nativeImage.createFromPath(_arcWinIcon);\n\t\t\tif (!_arcImg.isEmpty()) window.setIcon(_arcImg);\n\t\t} catch {}\n\t\tif (primary) try {\n\t\t\twindow.setAppDetails({\n\t\t\t\tappId: "com.arc-science.arc-harness",\n\t\t\t\tappIconPath: _arcWinIcon,\n\t\t\t\tappIconIndex: 0,\n\t\t\t\trelaunchCommand: `"${process.execPath}"`,\n\t\t\t\trelaunchDisplayName: "Arc Harness"\n\t\t\t});\n\t\t} catch {}\n\t}',
+    'main.js BrowserWindow setIcon and Windows setAppDetails for Taskbar and Alt+Tab',
+  );
+  mainCode = replaceOnce(
+    mainCode,
+    '\t\t...platform === "win32" ? {\n\t\t\ttitleBarStyle: "hidden",',
+    '\t\t...platform === "win32" ? {\n\t\t\t...(() => { const ic = _arcResolveWinIconPath(); return ic !== void 0 ? { icon: ic } : {}; })(),\n\t\t\ttitleBarStyle: "hidden",',
+    'main.js welcomeWindowOptions Windows icon',
+  );
+  mainCode = replaceOnce(
+    mainCode,
+    '\tconst createMainWindow = () => {\n\t\tconst window = createWindow(appPreload, false, true);\n\t\tmainWindow = window;',
+    '\tconst createMainWindow = () => {\n\t\tconst window = createWindow(appPreload, false, true);\n\t\tmainWindow = window;\n\t\tconst _arcBootEsc = (_event, input) => {\n\t\t\tif (input.type === "keyDown" && input.key === "Escape") {\n\t\t\t\twindow.webContents.removeListener("before-input-event", _arcBootEsc);\n\t\t\t\twindow.webContents.executeJavaScript(\'document.querySelector(".as-skip-btn")?.click()\', true).catch(() => {});\n\t\t\t}\n\t\t};\n\t\twindow.webContents.on("before-input-event", _arcBootEsc);\n\t\twindow.webContents.once("did-finish-load", () => {\n\t\t\tconst _arcEscTimer = setTimeout(() => { if (!window.isDestroyed()) window.webContents.removeListener("before-input-event", _arcBootEsc); }, 12000);\n\t\t\t_arcEscTimer.unref?.();\n\t\t});',
+    'main.js self-detaching native Escape key forwarding to startup skip control',
+  );
+  const navFind = '\t\tstartup ??= (async () => {\n\t\t\tawait navigateMain(applicationUrl);\n\t\t\tawait backend.start(async () => {\n\t\t\t\tawait Promise.all([manager.applyRelease(), prepareHostEnvironment()]);\n\t\t\t});';
+  const navRepl = '\t\tstartup ??= (async () => {\n\t\t\tif (process.platform === "win32") try { app.setAppUserModelId("com.arc-science.arc-harness"); } catch {}\n\t\t\tif (mainWindow && !mainWindow.isDestroyed()) {\n\t\t\t\tconst showClean = () => {\n\t\t\t\t\tif (mainWindow && !mainWindow.isDestroyed() && !quitting && !mainWindow.isVisible()) {\n\t\t\t\t\t\tmainWindow.show();\n\t\t\t\t\t\tmainWindow.focus();\n\t\t\t\t\t\tmainWindow.webContents.focus();\n\t\t\t\t\t}\n\t\t\t\t};\n\t\t\t\tmainWindow.once("ready-to-show", showClean);\n\t\t\t\tmainWindow.webContents.once("did-finish-load", showClean);\n\t\t\t\tconst _arcShowFallback = setTimeout(showClean, 2200);\n\t\t\t\t_arcShowFallback.unref?.();\n\t\t\t}\n\t\t\tawait Promise.all([\n\t\t\t\tnavigateMain(applicationUrl),\n\t\t\t\tbackend.start(async () => {\n\t\t\t\t\tawait Promise.all([manager.applyRelease(), prepareHostEnvironment()]);\n\t\t\t\t}),\n\t\t\t]);';
+  mainCode = replaceOnce(mainCode, navFind, navRepl, 'main window parallel frontend navigation + backend boot and clean ready-to-show');
+  mustParse(mainCode, MAIN);
+  put(MAIN, mainCode);
+
+  // Bound chokidar watches, cache 930 Zstd session headers, deduplicate workspace realpath stats, and bound non-fatal MCP handshakes
+  const credPath = DS + 'dsh-credentials-local/lib/index.js';
+  let credCode = replaceOnce(
+    text(credPath),
+    '\t\tconst watcher = watch(await canonicalizeWatchPath(this.spec.filename), {\n\t\t\tignoreInitial: true,',
+    '\t\tconst watcher = watch(await canonicalizeWatchPath(this.spec.filename), {\n\t\t\tdepth: 0,\n\t\t\tignoreInitial: true,',
+    'credentials-local depth:0 watch bound on ~/.arc',
+  );
+  mustParse(credCode, credPath);
+  put(credPath, credCode);
+
+  const hmrPath = DS + 'dsh-hmr/lib/index.js';
+  const hmrOrig = text(hmrPath);
+  must(/\bstat\b/.test(hmrOrig), 'dsh-hmr imports stat from node:fs/promises');
+  let hmrCode = replaceOnce(
+    hmrOrig,
+    '\tconst { cwd: _cwd, ignored: _ignored, ...watchOptions } = options;\n\tconst watcher = watch(target.root, {\n\t\tawaitWriteFinish: true,\n\t\t...watchOptions,\n\t\tdepth: target.depth,\n\t\tignoreInitial: false,',
+    '\tconst { cwd: _cwd, ignored: _ignored, ...watchOptions } = options;\n\tconst _arcExisted = await stat(target.filename).then(() => true, () => false);\n\tconst _arcAwf = watchOptions.awaitWriteFinish && typeof watchOptions.awaitWriteFinish === "object"\n\t\t? watchOptions.awaitWriteFinish\n\t\t: watchOptions.awaitWriteFinish === false ? false : { stabilityThreshold: 200, pollInterval: 25 };\n\tconst watcher = watch(target.root, {\n\t\t...watchOptions,\n\t\tawaitWriteFinish: _arcAwf,\n\t\tdepth: target.depth,\n\t\tignoreInitial: _arcExisted,',
+    'dsh-hmr caller-respecting awaitWriteFinish and skip redundant initial config reload',
+  );
+  mustParse(hmrCode, hmrPath);
+  put(hmrPath, hmrCode);
+
+  const mcpPath = DS + 'dsh-mcp-client/lib/index.js';
+  let mcpCode = replaceOnce(
+    text(mcpPath),
+    '\tconst outcome = await connection.ready;',
+    '\tconst _arcMcpObserved = Promise.resolve(connection.ready).then(\n\t\t(real) => {\n\t\t\tif (!config.failOnStartupError && real?.error !== void 0) ctx.logger?.warn?.(`mcp-client(${config.serverName}): deferred startup error: ${real.error?.message || real.error}`);\n\t\t\treturn real;\n\t\t},\n\t\t(err) => {\n\t\t\tif (!config.failOnStartupError) ctx.logger?.warn?.(`mcp-client(${config.serverName}): deferred startup rejection: ${err?.message || err}`);\n\t\t\treturn { error: err };\n\t\t},\n\t);\n\tconst outcome = config.failOnStartupError ? await connection.ready : await Promise.race([_arcMcpObserved, new Promise((resolve) => { const t = setTimeout(() => resolve({ pending: true, error: void 0 }), 450); t.unref?.(); })]);',
+    'dsh-mcp-client observed non-blocking startup bound for non-fatal MCP servers',
+  );
+  mustParse(mcpCode, mcpPath);
+  put(mcpPath, mcpCode);
+
+  const spPath = DS + 'dsh-session-persistence-jsonl/lib/index.js';
+  let spCode = text(spPath);
+  spCode = replaceOnce(
+    spCode,
+    'import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, truncate } from "node:fs/promises";',
+    'import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";',
+    'session-persistence-jsonl fs/promises rename+writeFile imports',
+  );
+  spCode = replaceOnce(
+    spCode,
+    '\t\tthis.assertUsableRoot();\n\t}',
+    '\t\tthis.assertUsableRoot();\n\t\tthis._arcHeaderMemo = new Map();\n\t\tthis._arcHeaderCacheFile = basename(this.root) === "sessions" ? join(dirname(this.root), "cache", "session-headers-v1.json") : void 0;\n\t\tthis._arcHeaderCacheLoaded = false;\n\t\tthis._arcHeaderCacheDirty = false;\n\t}',
+    'session-persistence-jsonl header memo cache state',
+  );
+  spCode = replaceOnce(
+    spCode,
+    '\tasync listArtifacts(signal) {\n\t\tsignal?.throwIfAborted();\n\t\tawait this.ensureRootEncoding();\n\t\tsignal?.throwIfAborted();\n\t\tconst generations = await this.listGenerations(signal);',
+    '\tasync listArtifacts(signal) {\n\t\tsignal?.throwIfAborted();\n\t\tawait this.ensureRootEncoding();\n\t\tif (!this._arcHeaderCacheLoaded) {\n\t\t\tthis._arcHeaderCacheLoaded = true;\n\t\t\tif (this._arcHeaderCacheFile !== void 0) {\n\t\t\t\ttry {\n\t\t\t\t\tconst raw = JSON.parse(await readFile(this._arcHeaderCacheFile, "utf8"));\n\t\t\t\t\tif (raw && typeof raw === "object" && raw.entries && typeof raw.entries === "object") {\n\t\t\t\t\t\tfor (const [k, v] of Object.entries(raw.entries)) {\n\t\t\t\t\t\t\tif (typeof v === "string" && !this._arcHeaderMemo.has(k)) this._arcHeaderMemo.set(k, v);\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t} catch {}\n\t\t\t}\n\t\t}\n\t\tsignal?.throwIfAborted();\n\t\tconst generations = await this.listGenerations(signal);',
+    'session-persistence-jsonl load disk header cache once before scanning generations',
+  );
+  spCode = replaceOnce(
+    spCode,
+    '\t\tsignal?.throwIfAborted();\n\t\treturn artifacts;\n\t}',
+    '\t\tif (this._arcHeaderCacheDirty && this._arcHeaderCacheFile !== void 0) {\n\t\t\tthis._arcHeaderCacheDirty = false;\n\t\t\tconst cacheFile = this._arcHeaderCacheFile;\n\t\t\tconst entries = {};\n\t\t\tconst activePaths = new Set(generations.map((g) => g.sourcePath));\n\t\t\tfor (const [k, v] of this._arcHeaderMemo) {\n\t\t\t\tconst nulIdx = k.indexOf("\\0");\n\t\t\t\tif (nulIdx > 0 && activePaths.has(k.slice(0, nulIdx))) entries[k] = v;\n\t\t\t}\n\t\t\t(async () => {\n\t\t\t\tawait mkdir(dirname(cacheFile), { recursive: true });\n\t\t\t\tconst tmp = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;\n\t\t\t\tawait writeFile(tmp, JSON.stringify({ version: 1, entries }), "utf8");\n\t\t\t\tawait rename(tmp, cacheFile).catch(async () => { await rm(tmp, { force: true }).catch(() => {}); });\n\t\t\t})().catch(() => {});\n\t\t}\n\t\tsignal?.throwIfAborted();\n\t\treturn artifacts;\n\t}',
+    'session-persistence-jsonl persist active header memo cache asynchronously',
+  );
+  spCode = replaceOnce(
+    spCode,
+    '\tasync readGenerationHeader(selected, expectedId, signal) {\n\t\tlet first;\n\t\ttry {\n\t\t\tfirst = this.compression === "zstd" ? await this.readFirstZstdLine(selected.sourcePath, signal) : await this.readFirstLine(selected.sourcePath, signal);\n\t\t} catch (error) {\n\t\t\tsignal?.throwIfAborted();\n\t\t\tif (isENOENT(error)) return void 0;\n\t\t\tthrow error;\n\t\t}',
+    '\tasync readGenerationHeader(selected, expectedId, signal) {\n\t\tlet first;\n\t\tlet _arcMemoKey;\n\t\tif (expectedId === void 0 && this._arcHeaderMemo !== void 0) {\n\t\t\ttry {\n\t\t\t\tconst _arcSt = await stat(selected.sourcePath, { bigint: true });\n\t\t\t\t_arcMemoKey = `${selected.sourcePath}\\0${_arcSt.size}:${_arcSt.mtimeNs}:${selected.sourceVersion}`;\n\t\t\t\tfirst = this._arcHeaderMemo.get(_arcMemoKey);\n\t\t\t} catch (error) {\n\t\t\t\tsignal?.throwIfAborted();\n\t\t\t\tif (isENOENT(error)) return void 0;\n\t\t\t}\n\t\t}\n\t\tif (first === void 0) {\n\t\t\ttry {\n\t\t\t\tfirst = this.compression === "zstd" ? await this.readFirstZstdLine(selected.sourcePath, signal) : await this.readFirstLine(selected.sourcePath, signal);\n\t\t\t\tif (first !== void 0 && _arcMemoKey !== void 0 && this._arcHeaderMemo !== void 0) {\n\t\t\t\t\tthis._arcHeaderMemo.set(_arcMemoKey, first);\n\t\t\t\t\tthis._arcHeaderCacheDirty = true;\n\t\t\t\t}\n\t\t\t} catch (error) {\n\t\t\t\tsignal?.throwIfAborted();\n\t\t\t\tif (isENOENT(error)) return void 0;\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}',
+    'session-persistence-jsonl stat-keyed Zstd generation header memoization',
+  );
+  mustParse(spCode, spPath);
+  put(spPath, spCode);
+
+  const wsPath = DS + 'dsh-workspace/lib/index.js';
+  let wsCode = replaceOnce(
+    text(wsPath),
+    '\tasync indexHeaders(headers) {\n\t\tfor (const header of headers) await this.indexHeader(header);\n\t}',
+    '\tasync indexHeaders(headers) {\n\t\tconst _arcCwdBatch = new Map();\n\t\tconst _arcResolveCwd = (cwd) => {\n\t\t\tlet pending = _arcCwdBatch.get(cwd);\n\t\t\tif (pending === void 0) {\n\t\t\t\tpending = (async () => {\n\t\t\t\t\tconst resolved = await realpathNormalize(cwd);\n\t\t\t\t\tconst st = await stat(resolved);\n\t\t\t\t\treturn { ok: true, resolved, isDir: st.isDirectory() };\n\t\t\t\t})().catch((error) => ({ ok: false, error }));\n\t\t\t\t_arcCwdBatch.set(cwd, pending);\n\t\t\t}\n\t\t\treturn pending;\n\t\t};\n\t\tawait Promise.all(headers.map((h) => (h.cwd !== void 0 ? _arcResolveCwd(h.cwd) : void 0)));\n\t\tfor (const header of headers) {\n\t\t\tthis.headers.set(header.id, header);\n\t\t\tthis.sessionPaths.delete(header.id);\n\t\t\tthis.missingSessionPaths.delete(header.id);\n\t\t\tif (header.cwd === void 0) {\n\t\t\t\tthis.invalidSessionPaths.set(header.id, "header has no cwd");\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tconst outcome = await _arcResolveCwd(header.cwd);\n\t\t\tif (outcome.ok) {\n\t\t\t\tif (!outcome.isDir) {\n\t\t\t\t\tthis.invalidSessionPaths.set(header.id, `cwd \'${header.cwd}\' is not a directory`);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\t\t\t\tthis.sessionPaths.set(header.id, outcome.resolved);\n\t\t\t\tthis.invalidSessionPaths.delete(header.id);\n\t\t\t} else {\n\t\t\t\tconst error = outcome.error;\n\t\t\t\tif (fullyQualifiedWorkspacePath(header.cwd) && error instanceof Error && "code" in error && error.code === "ENOENT") this.missingSessionPaths.add(header.id);\n\t\t\t\tthis.invalidSessionPaths.set(header.id, `cwd \'${header.cwd}\' does not resolve`);\n\t\t\t}\n\t\t}\n\t}',
+    'dsh-workspace batch-deduplicated realpathNormalize+stat across unique session cwds',
+  );
+  mustParse(wsCode, wsPath);
+  put(wsPath, wsCode);
 
   const p = DS + 'dsh-web-frontend/dist/assets/index-BXV-oxvX.js';
   let s = text(p);
   const introCss = [
-    '._boot_u7vgf_3[data-dsh-boot]{--as-bg:#faf9f6;--as-bg-glow:#f4f2ed;--as-surface:#f4f2ed;--as-chip:#ece9e2;--as-border:#e6e2da;--as-border-strong:#d2cdc2;--as-ink:#26231f;--as-cube:#0a0a0a;--as-accent:#54453c;--as-sand:#a89272;--as-muted:#645e55;position:fixed;inset:0;z-index:99999;display:grid;place-items:center;overflow:hidden;user-select:none;background:radial-gradient(circle at 50% 42%,var(--as-bg-glow) 0%,var(--as-bg) 70%);color:var(--as-ink);font-family:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;transition:opacity 220ms cubic-bezier(0.22,1,0.36,1),transform 220ms cubic-bezier(0.22,1,0.36,1)}',
-    'body[data-ds-dark-theme] ._boot_u7vgf_3[data-dsh-boot]{--as-bg:#171614;--as-bg-glow:#1f1e1b;--as-surface:#1f1e1b;--as-chip:#272521;--as-border:#2e2b26;--as-border-strong:#3c3935;--as-ink:#f0eee9;--as-cube:#ffffff;--as-accent:#ede6d8;--as-sand:#a89272;--as-muted:#a39d93}',
-    '._boot_u7vgf_3[data-dsh-boot][data-exiting="true"]{opacity:0;transform:scale(1.018);pointer-events:none}',
-    '.as-intro-grid{position:absolute;inset:0;background-image:radial-gradient(var(--as-border-strong) 1px,transparent 1px);background-size:24px 24px;background-position:center center;opacity:0;transform:scale(1.06);animation:asGridIn 1400ms cubic-bezier(0.16,1,0.3,1) 40ms forwards;pointer-events:none}',
-    '.as-intro-axis-h,.as-intro-axis-v{position:absolute;background:var(--as-border);pointer-events:none}',
-    '.as-intro-axis-h{left:0;right:0;top:50%;height:1px;transform:scaleX(0);animation:asAxisX 1250ms cubic-bezier(0.16,1,0.3,1) 80ms forwards}',
-    '.as-intro-axis-v{top:0;bottom:0;left:50%;width:1px;transform:scaleY(0);animation:asAxisY 1250ms cubic-bezier(0.16,1,0.3,1) 80ms forwards}',
-    '._boot_u7vgf_3[data-dsh-boot] ._card_u7vgf_24{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;gap:0;max-width:560px;width:calc(100% - 48px);padding:36px 32px 28px;text-align:center}',
-    '.as-intro-emblem{position:relative;width:148px;height:148px;display:grid;place-items:center;margin-bottom:22px}',
-    '.as-intro-orbit{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}',
-    '.as-orbit-dash{stroke:var(--as-border-strong);stroke-width:1.2;stroke-dasharray:4 6;fill:none;transform-origin:128px 128px;opacity:0;animation:asOrbitSpin 18s linear infinite,asFadeIn 900ms cubic-bezier(0.16,1,0.3,1) 120ms forwards}',
-    '.as-orbit-arc{stroke:var(--as-sand);stroke-width:1.6;stroke-linecap:round;fill:none;stroke-dasharray:1000;stroke-dashoffset:1000;transform-origin:128px 128px;transform:rotate(-90deg);animation:asStrokeDraw 1450ms cubic-bezier(0.16,1,0.3,1) 160ms forwards}',
-    '.as-orbit-pulse{stroke:var(--as-sand);stroke-width:1.8;fill:none;opacity:0;transform-origin:128px 128px}',
-    '.as-orbit-pulse[data-pulse="1"]{animation:asPulseWave 920ms cubic-bezier(0.16,1,0.3,1) forwards}',
-    '.as-cube-stage{position:relative;width:92px;height:92px;display:grid;place-items:center;transform:translateY(16px) scale(0.86);opacity:0;animation:asCubeRise 1100ms cubic-bezier(0.16,1,0.3,1) 60ms forwards}',
-    '.as-cube-wire,.as-cube-solid{position:absolute;inset:0;width:100%;height:100%;overflow:visible}',
-    '.as-cube-wire path{fill:none;stroke:var(--as-accent);stroke-width:3.6;stroke-linejoin:round;stroke-linecap:round;stroke-dasharray:1000;stroke-dashoffset:1000;animation:asStrokeDraw 1150ms cubic-bezier(0.22,1,0.36,1) var(--as-d,0ms) forwards}',
-    '.as-cube-solid{opacity:0;transform-origin:50% 50%;animation:asSolidFade 620ms cubic-bezier(0.22,1,0.36,1) 920ms forwards}',
+    '._boot_u7vgf_3[data-dsh-boot]{--as-bg:#faf9f6;--as-bg-glow:#f4f2ed;--as-surface:#f4f2ed;--as-chip:#ece9e2;--as-border:#e6e2da;--as-border-strong:#d2cdc2;--as-ink:#26231f;--as-cube:#0a0a0a;--as-accent:#54453c;--as-sand:#8c7456;--as-muted:#645e55;position:fixed;inset:0;z-index:99999;display:grid;place-items:center;overflow:hidden;user-select:none;background:radial-gradient(circle at 50% 38%,var(--as-bg-glow) 0%,var(--as-bg) 72%);color:var(--as-ink);font-family:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;transition:opacity 150ms cubic-bezier(0.22,1,0.36,1)}',
+    'body[data-ds-dark-theme] ._boot_u7vgf_3[data-dsh-boot],._boot_u7vgf_3[data-dsh-boot][data-arc-dark="true"]{--as-bg:#171614;--as-bg-glow:#1f1e1b;--as-surface:#1f1e1b;--as-chip:#272521;--as-border:#2e2b26;--as-border-strong:#3c3935;--as-ink:#f0eee9;--as-cube:#ffffff;--as-accent:#ede6d8;--as-sand:#b8a282;--as-muted:#a39d93}',
+    '._boot_u7vgf_3[data-dsh-boot][data-exiting="true"]{opacity:0;pointer-events:none}',
+    '._boot_u7vgf_3[data-dsh-boot] ._card_u7vgf_24{position:relative;z-index:2;display:flex;flex-direction:column;align-items:stretch;gap:18px;max-width:420px;width:calc(100% - 48px);padding:24px 0;text-align:left;animation:asBootIn 180ms cubic-bezier(0.22,1,0.36,1) both}',
+    '.as-boot-head{display:flex;align-items:center;gap:14px}',
+    '.as-cube-stage{position:relative;width:44px;height:44px;flex:none;display:grid;place-items:center}',
+    '.as-cube-solid{width:44px;height:44px;overflow:visible;transform-origin:50% 50%}',
     '.as-cube-solid path{fill:var(--as-cube);fill-rule:evenodd}',
-    '.as-cube-solid[data-turn="1"]{opacity:1;animation:asCubeTurn 680ms cubic-bezier(0.34,1.56,0.64,1) forwards}',
-    '._boot_u7vgf_3[data-dsh-boot] ._wordmark_u7vgf_31{display:inline-flex;flex-wrap:wrap;justify-content:center;font-size:38px;line-height:1.12;font-weight:600;letter-spacing:-0.025em;color:var(--as-ink);margin:0 0 10px}',
-    '.as-char{display:inline-block;overflow:hidden;vertical-align:bottom;padding-bottom:2px}',
-    '.as-char-in{display:inline-block;transform:translateY(115%) rotateZ(5deg);opacity:0;transform-origin:left bottom;animation:asCharIn 720ms cubic-bezier(0.16,1,0.3,1) var(--as-cd,1450ms) forwards}',
-    '.as-tagline{font-size:14px;line-height:1.5;color:var(--as-muted);max-width:430px;margin:0 0 18px;opacity:0;transform:translateY(10px);animation:asSlideUp 700ms cubic-bezier(0.16,1,0.3,1) 2050ms forwards}',
-    '.as-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-bottom:26px}',
-    '.as-pill{padding:4px 10px;border-radius:6px;background:var(--as-chip);border:1px solid var(--as-border);font-family:"Geist Mono",ui-monospace,Consolas,monospace;font-size:11px;color:var(--as-ink);opacity:0;transform:translateY(10px) scale(0.94);animation:asPillIn 580ms cubic-bezier(0.34,1.56,0.64,1) var(--as-pd,2350ms) forwards}',
-    '.as-footer{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;max-width:340px;opacity:0;transform:translateY(8px);animation:asSlideUp 620ms cubic-bezier(0.16,1,0.3,1) 950ms forwards}',
+    '.as-cube-solid[data-turn="1"]{animation:asCubeTurn 360ms cubic-bezier(0.22,1,0.36,1) forwards}',
+    '.as-head-copy{display:flex;flex-direction:column;gap:2px;min-width:0}',
+    '._boot_u7vgf_3[data-dsh-boot] ._wordmark_u7vgf_31{font-size:22px;line-height:1.2;font-weight:600;letter-spacing:-0.02em;color:var(--as-ink);margin:0}',
+    '.as-subtitle{font-size:12.5px;line-height:1.4;color:var(--as-muted);margin:0}',
+    '.as-checkpoints{display:flex;flex-direction:column;border-top:1px solid var(--as-border);border-bottom:1px solid var(--as-border);padding:6px 0}',
+    '.as-cp-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 2px;font-size:12.5px;line-height:1.35;color:var(--as-muted);transition:color 120ms ease}',
+    '.as-cp-row[data-state="active"]{color:var(--as-ink);font-weight:500}',
+    '.as-cp-row[data-state="done"]{color:var(--as-ink)}',
+    '.as-cp-left{display:inline-flex;align-items:center;gap:9px;min-width:0}',
+    '.as-cp-icon{width:14px;height:14px;flex:none;display:inline-grid;place-items:center;color:var(--as-muted)}',
+    '.as-cp-row[data-state="active"] .as-cp-icon{color:var(--as-accent)}',
+    '.as-cp-row[data-state="done"] .as-cp-icon{color:var(--as-sand)}',
+    '.as-cp-spin{transform-origin:7px 7px;animation:asSpin 760ms linear infinite}',
+    '.as-cp-meta{font-family:"Geist Mono",ui-monospace,Consolas,monospace;font-size:11px;color:var(--as-muted);font-variant-numeric:tabular-nums;white-space:nowrap}',
+    '.as-footer{display:flex;flex-direction:column;gap:10px;width:100%}',
     '.as-prog-track{position:relative;width:100%;height:3px;border-radius:999px;background:var(--as-border);overflow:hidden}',
-    '.as-prog-bar{position:absolute;inset:0;background:var(--as-accent);transform-origin:left center;transform:scaleX(0.04);transition:transform 100ms linear}',
+    '.as-prog-bar{position:absolute;inset:0;background:var(--as-accent);transform-origin:left center;transform:scaleX(0.08);transition:transform 110ms linear}',
     '.as-meta-row{display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px}',
     '.as-status-left{display:inline-flex;align-items:center;gap:8px;min-width:0}',
+    '._boot_u7vgf_3[data-dsh-boot] ._spinner_u7vgf_35{display:none}',
     '._boot_u7vgf_3[data-dsh-boot] ._hint_u7vgf_39{font-family:"Geist Mono",ui-monospace,Consolas,monospace;font-size:11.5px;line-height:16px;color:var(--as-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-    '.as-skip-btn{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:8px;background:var(--as-surface);border:1px solid var(--as-border-strong);color:var(--as-ink);font-size:12px;font-weight:500;line-height:16px;cursor:pointer;transition:transform 140ms ease,background-color 140ms ease}',
-    '.as-skip-btn:hover{background:var(--as-chip);transform:translateY(-1px)}',
-    '.as-skip-btn:active{transform:translateY(0) scale(0.98)}',
+    '.as-skip-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:7px;background:var(--as-surface);border:1px solid var(--as-border-strong);color:var(--as-ink);font-size:12px;font-weight:500;line-height:16px;cursor:pointer;transition:background-color 120ms ease}',
+    '.as-skip-btn:hover{background:var(--as-chip)}',
     '.as-skip-kbd{padding:1px 5px;border-radius:4px;background:var(--as-chip);border:1px solid var(--as-border-strong);font-family:"Geist Mono",ui-monospace,Consolas,monospace;font-size:10px;color:var(--as-muted)}',
-    '@keyframes asGridIn{to{opacity:0.55;transform:scale(1)}}',
-    '@keyframes asAxisX{to{transform:scaleX(1)}}',
-    '@keyframes asAxisY{to{transform:scaleY(1)}}',
-    '@keyframes asOrbitSpin{to{transform:rotate(360deg)}}',
-    '@keyframes asFadeIn{to{opacity:1}}',
-    '@keyframes asStrokeDraw{to{stroke-dashoffset:0}}',
-    '@keyframes asCubeRise{to{opacity:1;transform:translateY(0) scale(1)}}',
-    '@keyframes asSolidFade{to{opacity:1}}',
-    '@keyframes asCubeTurn{0%{transform:scaleX(1) scaleY(1) translateY(0)}44%{transform:scaleX(0.03) scaleY(1.06) translateY(-4px)}76%{transform:scaleX(1.07) scaleY(0.97) translateY(1px)}100%{transform:scaleX(1) scaleY(1) translateY(0)}}',
-    '@keyframes asPulseWave{0%{opacity:0.75;transform:scale(0.74)}100%{opacity:0;transform:scale(1.42)}}',
-    '@keyframes asSlideUp{to{opacity:1;transform:translateY(0)}}',
-    '@keyframes asCharIn{to{opacity:1;transform:translateY(0) rotateZ(0deg)}}',
-    '@keyframes asPillIn{to{opacity:1;transform:translateY(0) scale(1)}}',
-    '@media (prefers-reduced-motion:reduce){.as-intro-grid,.as-intro-axis-h,.as-intro-axis-v,.as-orbit-dash,.as-orbit-arc,.as-cube-stage,.as-cube-wire path,.as-cube-solid,.as-char-in,.as-tagline,.as-pill,.as-footer{animation-duration:1ms !important;animation-delay:0ms !important}}',
+    '.as-compact-shell{display:none}',
+    '.as-compact-cube{width:16px;height:16px;flex:none}',
+    '.as-compact-cube path{fill:var(--as-cube);fill-rule:evenodd}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"]{background:var(--as-bg);pointer-events:none;display:block;transition:none}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-compact-shell{position:fixed;inset:0;z-index:1;display:grid;grid-template-rows:38px 1fr;background:var(--as-bg)}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-compact-bar{height:38px;display:flex;align-items:center;gap:9px;padding:0 144px 0 14px;border-bottom:1px solid var(--as-border);background:var(--as-surface);-webkit-app-region:drag;pointer-events:auto}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-compact-title{font-size:12.5px;font-weight:600;color:var(--as-ink);letter-spacing:-0.01em}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-compact-body{display:grid;grid-template-columns:220px 1fr;min-height:0}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-compact-rail{background:var(--as-surface);border-right:1px solid var(--as-border)}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-compact-main{background:var(--as-bg)}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] ._card_u7vgf_24{position:relative;z-index:3;max-width:none;width:100%;padding:0;margin:0;gap:0;animation:none}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-boot-head,._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-checkpoints,._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-skip-btn{display:none}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-prog-track{position:fixed;top:0;left:0;right:0;z-index:4;height:2px;border-radius:0}',
+    '._boot_u7vgf_3[data-dsh-boot][data-compact="true"] .as-meta-row{position:fixed;right:14px;bottom:14px;z-index:4;width:auto;padding:5px 10px;border-radius:7px;background:var(--as-surface);border:1px solid var(--as-border-strong)}',
+    '@keyframes asBootIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}',
+    '@keyframes asSpin{to{transform:rotate(360deg)}}',
+    '@keyframes asCubeTurn{0%{transform:scaleX(1)}46%{transform:scaleX(0.08)}100%{transform:scaleX(1)}}',
+    '@media (prefers-reduced-motion:reduce){._boot_u7vgf_3[data-dsh-boot] ._card_u7vgf_24,.as-cp-spin,.as-cube-solid[data-turn="1"]{animation:none !important}}',
   ].join('\n');
 
   const oldZz = `var zZ=class{root;card;wordmark;spinner;hint;states=new Map;active=new Set;total=0;failure;constructor(e){this.root=Yn(Kn.boot),this.root.dataset.dshBoot="",this.card=Yn(Kn.card),this.wordmark=Yn(Kn.wordmark,"HARNESS"),this.spinner=Yn(Kn.spinner),this.spinner.dataset.dshBootSpinner="",this.hint=Yn(Kn.hint,"Loading plugins\u2026"),this.card.append(this.wordmark,this.spinner,this.hint),this.root.append(this.card),e.append(this.root),this.updateProgress()}setTotal(e){this.total=e,this.updateProgress()}setState(e,t){this.states.set(e,t),t==="active"&&this.active.add(e),this.updateProgress(),this.render()}fail(e){this.failure=e,this.render()}dispose(){this.root.remove()}render(){const e=[...this.states].filter(([,r])=>r==="failed").map(([r])=>r);if(this.failure===void 0&&e.length===0){this.spinner.parentElement!==this.card&&this.card.replaceChildren(this.wordmark,this.spinner,this.hint);return}const t=Yn(Kn.failed);t.append(Yn(Kn.failedTitle,"Failed to load plugins"));for(const r of e)t.append(Yn(Kn.failedItem,r));this.failure!==void 0&&t.append(Yn(Kn.failedItem,this.failure)),this.card.replaceChildren(this.wordmark,t)}updateProgress(){const e=this.total===0?0:Math.min(this.active.size/this.total,1);this.spinner.style.setProperty("--dsh-boot-arc",\`\${String(Math.round(72+e*216))}deg\`)}};`;
 
-  const newZz = `var zZ=class{root;card;wordmark;spinner;hint;progBar;solidSvg;pulseCircle;states=new Map;active=new Set;total=0;failure;startTime=performance.now();minDurationMs=7400;skipped=!1;disposed=!1;timers=[];rafId=0;skipWaiters=[];keyHandler;constructor(e){const doc=e.ownerDocument||document;if(!doc.getElementById("as-intro-style")){const st=doc.createElement("style");st.id="as-intro-style";st.textContent=${lit(introCss)};doc.head.append(st)}this.root=Yn(Kn.boot);this.root.dataset.dshBoot="";const grid=Yn("as-intro-grid"),axH=Yn("as-intro-axis-h"),axV=Yn("as-intro-axis-v");this.card=Yn(Kn.card);const ns="http://www.w3.org/2000/svg";const emblem=Yn("as-intro-emblem");const orbit=doc.createElementNS(ns,"svg");orbit.setAttribute("viewBox","0 0 256 256");orbit.setAttribute("class","as-intro-orbit");const cDash=doc.createElementNS(ns,"circle");cDash.setAttribute("cx","128");cDash.setAttribute("cy","128");cDash.setAttribute("r","118");cDash.setAttribute("class","as-orbit-dash");const cArc=doc.createElementNS(ns,"circle");cArc.setAttribute("cx","128");cArc.setAttribute("cy","128");cArc.setAttribute("r","102");cArc.setAttribute("pathLength","1000");cArc.setAttribute("class","as-orbit-arc");this.pulseCircle=doc.createElementNS(ns,"circle");this.pulseCircle.setAttribute("cx","128");this.pulseCircle.setAttribute("cy","128");this.pulseCircle.setAttribute("r","90");this.pulseCircle.setAttribute("class","as-orbit-pulse");orbit.append(cDash,cArc,this.pulseCircle);const cubeStage=Yn("as-cube-stage");const wire=doc.createElementNS(ns,"svg");wire.setAttribute("viewBox",${lit(brand.view)});wire.setAttribute("class","as-cube-wire");[${lit(brand.top)},${lit(brand.leftPlain)},${lit(brand.rightFaceRight)}].forEach((d,idx)=>{const pt=doc.createElementNS(ns,"path");pt.setAttribute("d",d);pt.setAttribute("pathLength","1000");pt.style.setProperty("--as-d",idx*130+"ms");wire.append(pt)});this.solidSvg=doc.createElementNS(ns,"svg");this.solidSvg.setAttribute("viewBox",${lit(brand.view)});this.solidSvg.setAttribute("class","as-cube-solid");this.setCubeFace("right");cubeStage.append(wire,this.solidSvg);emblem.append(orbit,cubeStage);this.wordmark=Yn(Kn.wordmark);const titleStr="Arc Harness";for(let i=0;i<titleStr.length;i++){const ch=titleStr[i],outer=doc.createElement("span"),inner=doc.createElement("span");outer.className="as-char";inner.className="as-char-in";inner.textContent=ch===" "?"\\u00a0":ch;inner.style.setProperty("--as-cd",1450+i*38+"ms");outer.append(inner);this.wordmark.append(outer)}const tagline=Yn("as-tagline","Plan, freeze, and verify work with shared memory and model routing.");const pills=Yn("as-pills");["Muse Code","Google AI Ultra","Cammut Memory","Accept Gate"].forEach((lbl,idx)=>{const pl=Yn("as-pill",lbl);pl.style.setProperty("--as-pd",2350+idx*95+"ms");pills.append(pl)});const footer=Yn("as-footer"),track=Yn("as-prog-track");this.progBar=Yn("as-prog-bar");track.append(this.progBar);const metaRow=Yn("as-meta-row"),leftRow=Yn("as-status-left");this.spinner=Yn(Kn.spinner);this.spinner.dataset.dshBootSpinner="";this.hint=Yn(Kn.hint,"Loading plugins\u2026");leftRow.append(this.spinner,this.hint);const skipBtn=Yn("as-skip-btn");skipBtn.setAttribute("role","button");skipBtn.setAttribute("tabindex","0");skipBtn.setAttribute("aria-label","Skip intro");const skipLbl=doc.createElement("span");skipLbl.textContent="Skip intro";const skipKbd=Yn("as-skip-kbd","Esc");skipBtn.append(skipLbl,skipKbd);skipBtn.addEventListener("click",()=>this.skip());skipBtn.addEventListener("keydown",(ev)=>{if(ev.key==="Enter"||ev.key===" "||ev.key==="Escape"){ev.preventDefault();this.skip()}});metaRow.append(leftRow,skipBtn);footer.append(track,metaRow);this.card.append(emblem,this.wordmark,tagline,pills,footer);this.root.append(grid,axH,axV,this.card);(doc.body||e).append(this.root);this.keyHandler=(ev)=>{if(ev.key==="Escape"||ev.key===" "||ev.key==="Enter"){this.skip()}};window.addEventListener("keydown",this.keyHandler,{capture:!0});this.timers.push(setTimeout(()=>this.turnCube("as"),1650),setTimeout(()=>this.turnCube("right"),4450),setTimeout(()=>this.turnCube("as"),5750));const tick=()=>{if(this.disposed)return;const elapsed=performance.now()-this.startTime;const tRatio=Math.min(elapsed/this.minDurationMs,1);const pRatio=this.total===0?0.2:Math.min(this.active.size/this.total,1);const combined=Math.max(0.04,Math.min(1,tRatio*0.78+pRatio*0.22));if(this.progBar)this.progBar.style.transform=\`scaleX(\${combined.toFixed(3)})\`;if(tRatio<1||pRatio<1)this.rafId=requestAnimationFrame(tick)};this.rafId=requestAnimationFrame(tick);this.updateProgress()}setCubeFace(mode){if(!this.solidSvg)return;const ns="http://www.w3.org/2000/svg";const faces=mode==="right"?[${lit(brand.top)},${lit(brand.rightFaceLeft)},${lit(brand.rightFaceRight)}]:[${lit(brand.top)},${lit(brand.leftAS)},${lit(brand.right)}];this.solidSvg.replaceChildren(...faces.map((d)=>{const p=document.createElementNS(ns,"path");p.setAttribute("d",d);return p}))}turnCube(targetFace){if(this.disposed||!this.solidSvg)return;this.solidSvg.removeAttribute("data-turn");void this.solidSvg.offsetWidth;this.solidSvg.setAttribute("data-turn","1");if(this.pulseCircle){this.pulseCircle.removeAttribute("data-pulse");void this.pulseCircle.offsetWidth;this.pulseCircle.setAttribute("data-pulse","1")}this.timers.push(setTimeout(()=>{if(!this.disposed)this.setCubeFace(targetFace)},300))}skip(){if(this.skipped)return;this.skipped=!0;while(this.skipWaiters.length){const r=this.skipWaiters.pop();r()}}async waitUntilReady(){if(this.hint&&!this.failure)this.hint.textContent="Starting workbench\u2026";if(this.skipped||this.failure!==void 0)return;const rem=Math.max(0,this.minDurationMs-(performance.now()-this.startTime));if(rem<=0)return;await new Promise((res)=>{const t=setTimeout(res,rem);this.timers.push(t);this.skipWaiters.push(()=>{clearTimeout(t);res()})})}async finish(){if(this.disposed||this.failure!==void 0)return;if(this.progBar)this.progBar.style.transform="scaleX(1)";this.root.setAttribute("data-exiting","true");const ms=this.skipped?110:220;await new Promise((r)=>setTimeout(r,ms));this.dispose()}setTotal(e){this.total=e,this.updateProgress()}setState(e,t){this.states.set(e,t),t==="active"&&this.active.add(e),this.updateProgress(),this.render()}fail(e){this.failure=e,this.skip(),this.render()}dispose(){if(this.disposed)return;this.disposed=!0;if(this.keyHandler)window.removeEventListener("keydown",this.keyHandler,{capture:!0});if(this.rafId)cancelAnimationFrame(this.rafId);for(const t of this.timers)clearTimeout(t);this.timers.length=0;this.root.remove()}render(){const e=[...this.states].filter(([,r])=>r==="failed").map(([r])=>r);if(this.failure===void 0&&e.length===0)return;const t=Yn(Kn.failed);t.append(Yn(Kn.failedTitle,"Failed to load plugins"));for(const r of e)t.append(Yn(Kn.failedItem,r));this.failure!==void 0&&t.append(Yn(Kn.failedItem,this.failure)),this.card.replaceChildren(this.wordmark,t)}updateProgress(){const e=this.total===0?0:Math.min(this.active.size/this.total,1);this.spinner.style.setProperty("--dsh-boot-arc",\`\${String(Math.round(72+e*216))}deg\`);if(this.hint&&!this.failure&&this.total>0)this.hint.textContent=this.active.size>=this.total?"Workbench ready":\`Loading plugins (\${this.active.size}/\${this.total})\u2026\`}};`;
+  const newZz = `var zZ=class{root;card;wordmark;spinner;hint;progBar;solidSvg;cpRows=new Map;buckets={stores:{seen:new Set,done:new Set,failed:!1},models:{seen:new Set,done:new Set,failed:!1},mount:{seen:new Set,done:new Set,failed:!1}};mounting=!1;mounted=!1;hostReadyMs=0;states=new Map;active=new Set;total=0;failure;startTime=performance.now();minDurationMs=0;skipped=!1;disposed=!1;timers=[];skipWaiters=[];keyHandler;constructor(e){const doc=e.ownerDocument||document;if(!doc.getElementById("as-intro-style")){const st=doc.createElement("style");st.id="as-intro-style";st.textContent=${lit(introCss)};doc.head.append(st)}this.root=Yn(Kn.boot);this.root.dataset.dshBoot="";const isDark=Boolean(doc.body?.hasAttribute?.("data-ds-dark-theme")||globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches);if(isDark)this.root.dataset.arcDark="true";const ns="http://www.w3.org/2000/svg";const shellEl=Yn("as-compact-shell"),shellBar=Yn("as-compact-bar"),miniSvg=doc.createElementNS(ns,"svg");miniSvg.setAttribute("viewBox",${lit(brand.view)});miniSvg.setAttribute("class","as-compact-cube");[${lit(brand.top)},${lit(brand.leftAS)},${lit(brand.right)}].forEach((d)=>{const p=doc.createElementNS(ns,"path");p.setAttribute("d",d);miniSvg.append(p)});shellBar.append(miniSvg,Yn("as-compact-title","Arc Harness"));const shellBody=Yn("as-compact-body");shellBody.append(Yn("as-compact-rail"),Yn("as-compact-main"));shellEl.append(shellBar,shellBody);this.card=Yn(Kn.card);const head=Yn("as-boot-head");const cubeStage=Yn("as-cube-stage");this.solidSvg=doc.createElementNS(ns,"svg");this.solidSvg.setAttribute("viewBox",${lit(brand.view)});this.solidSvg.setAttribute("class","as-cube-solid");this.setCubeFace("as");cubeStage.append(this.solidSvg);const headCopy=Yn("as-head-copy");this.wordmark=Yn(Kn.wordmark,"Arc Harness");const sub=Yn("as-subtitle","Local workbench startup");headCopy.append(this.wordmark,sub);head.append(cubeStage,headCopy);const cpBox=Yn("as-checkpoints");[["host","Desktop host & local server"],["stores","Core UI & workspace stores"],["models","Model routing & providers"],["mount","Extensions & workbench mount"]].forEach(([key,label])=>{const row=Yn("as-cp-row");row.setAttribute("data-as-checkpoint",key);row.dataset.state=key==="host"?"active":"pending";const left=Yn("as-cp-left"),ic=Yn("as-cp-icon"),txt=doc.createElement("span");txt.textContent=label;left.append(ic,txt);const meta=Yn("as-cp-meta",key==="host"?"Connecting\\u2026":"Queued");row.append(left,meta);cpBox.append(row);this.cpRows.set(key,{row,ic,meta});this.paintCpIcon(ic,row.dataset.state)});const footer=Yn("as-footer"),track=Yn("as-prog-track");this.progBar=Yn("as-prog-bar");track.append(this.progBar);const metaRow=Yn("as-meta-row"),leftRow=Yn("as-status-left");this.spinner=Yn(Kn.spinner);this.spinner.dataset.dshBootSpinner="";this.hint=Yn(Kn.hint,"Connecting local host\\u2026");leftRow.append(this.spinner,this.hint);const skipBtn=doc.createElement("button");skipBtn.type="button";skipBtn.className="as-skip-btn";skipBtn.setAttribute("aria-label","Skip intro");const skipLbl=doc.createElement("span");skipLbl.textContent="Skip";const skipKbd=Yn("as-skip-kbd","Esc");skipBtn.append(skipLbl,skipKbd);skipBtn.addEventListener("click",(ev)=>{ev.preventDefault();this.skip()});metaRow.append(leftRow,skipBtn);footer.append(track,metaRow);this.card.append(head,cpBox,footer);this.root.append(shellEl,this.card);(doc.body||e).append(this.root);this.keyHandler=(ev)=>{if(ev.key==="Escape"){ev.preventDefault();ev.stopPropagation();this.skip()}};window.addEventListener("keydown",this.keyHandler,{capture:!0});doc.addEventListener("keydown",this.keyHandler,{capture:!0});this.updateProgress()}classifyPlugin(id){const s=String(id||"");if(/store|slots|theme|locale|core|commands|router|layout|dock|primitives/i.test(s))return"stores";if(/model|llm|chat|conversation|input-trigger|settings|a2api|oauth|provider/i.test(s))return"models";return"mount"}detachKeys(){if(!this.keyHandler)return;const h=this.keyHandler;this.keyHandler=void 0;const doc=this.root?.ownerDocument||document;window.removeEventListener("keydown",h,{capture:!0});doc.removeEventListener("keydown",h,{capture:!0})}paintCpIcon(ic,state){const doc=this.root?.ownerDocument||document,ns="http://www.w3.org/2000/svg";const svg=doc.createElementNS(ns,"svg");svg.setAttribute("width","14");svg.setAttribute("height","14");svg.setAttribute("viewBox","0 0 14 14");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.45");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");if(state==="done"){const p=doc.createElementNS(ns,"path");p.setAttribute("d","M3.4 7.3 5.9 9.8 10.7 4.6");svg.append(p)}else if(state==="active"){const c=doc.createElementNS(ns,"circle");c.setAttribute("cx","7");c.setAttribute("cy","7");c.setAttribute("r","4.8");c.setAttribute("stroke-dasharray","19 12");c.setAttribute("class","as-cp-spin");svg.append(c)}else if(state==="failed"){const p=doc.createElementNS(ns,"path");p.setAttribute("d","M7 3.8v3.8M7 10.1v.2");svg.append(p)}else{const c=doc.createElementNS(ns,"circle");c.setAttribute("cx","7");c.setAttribute("cy","7");c.setAttribute("r","4.4");c.setAttribute("stroke-opacity","0.38");svg.append(c)}ic.replaceChildren(svg)}setCp(key,state,metaText){const entry=this.cpRows.get(key);if(!entry)return;if(entry.row.dataset.state!==state){entry.row.dataset.state=state;this.paintCpIcon(entry.ic,state)}if(metaText!==void 0)entry.meta.textContent=metaText}setCubeFace(mode){if(!this.solidSvg)return;const doc=this.root?.ownerDocument||document,ns="http://www.w3.org/2000/svg";const faces=mode==="right"?[${lit(brand.top)},${lit(brand.rightFaceLeft)},${lit(brand.rightFaceRight)}]:[${lit(brand.top)},${lit(brand.leftAS)},${lit(brand.right)}];this.solidSvg.replaceChildren(...faces.map((d)=>{const p=doc.createElementNS(ns,"path");p.setAttribute("d",d);return p}))}turnCube(targetFace){if(this.disposed||!this.solidSvg)return;this.solidSvg.removeAttribute("data-turn");void this.solidSvg.offsetWidth;this.solidSvg.setAttribute("data-turn","1");this.timers.push(setTimeout(()=>{if(!this.disposed)this.setCubeFace(targetFace)},165))}skip(){this.detachKeys();if(this.skipped)return;this.skipped=!0;if(this.failure===void 0)this.root.setAttribute("data-compact","true");while(this.skipWaiters.length){const r=this.skipWaiters.pop();r()}}async waitUntilReady(){this.mounting=!0;this.updateProgress();if(this.skipped||this.failure!==void 0)return;const rem=Math.max(0,this.minDurationMs-(performance.now()-this.startTime));if(rem<=0)return;await new Promise((res)=>{const t=setTimeout(res,rem);this.timers.push(t);this.skipWaiters.push(()=>{clearTimeout(t);res()})})}async finish(){this.detachKeys();if(this.disposed||this.failure!==void 0)return;this.mounted=!0;this.updateProgress();if(this.skipped){this.dispose();return}this.root.setAttribute("data-exiting","true");await new Promise((r)=>setTimeout(r,140));this.dispose()}setTotal(e){this.total=e;if(!this.hostReadyMs){this.hostReadyMs=Math.max(1,performance.now()-this.startTime);this.turnCube("as")}this.updateProgress()}setState(e,t){this.states.set(e,t);const bk=this.buckets[this.classifyPlugin(e)];bk.seen.add(e);if(t==="active"){this.active.add(e);bk.done.add(e)}else if(t==="failed"){bk.failed=!0}this.updateProgress();this.render()}fail(e){this.failure=e;this.detachKeys();this.root.removeAttribute("data-compact");this.updateProgress();this.render()}dispose(){if(this.disposed)return;this.disposed=!0;this.detachKeys();for(const t of this.timers)clearTimeout(t);this.timers.length=0;this.root.remove()}render(){const e=[...this.states].filter(([,r])=>r==="failed").map(([r])=>r);if(this.failure===void 0&&e.length===0)return;this.detachKeys();this.root.removeAttribute("data-compact");const t=Yn(Kn.failed);t.append(Yn(Kn.failedTitle,"Failed to load plugins"));for(const r of e)t.append(Yn(Kn.failedItem,r));this.failure!==void 0&&t.append(Yn(Kn.failedItem,this.failure)),this.card.replaceChildren(this.wordmark,t)}updateProgress(){const n=this.active.size,tot=this.total;const ratio=tot===0?0:Math.min(n/tot,1);this.spinner.style.setProperty("--dsh-boot-arc",\`\${String(Math.round(72+ratio*216))}deg\`);if(tot===0){this.setCp("host",this.failure?"failed":"active",this.failure?"Failed":"Connecting\\u2026");if(this.progBar)this.progBar.style.transform="scaleX(0.080)";return}this.setCp("host","done",\`\${(this.hostReadyMs/1e3).toFixed(1)}s\`);const allPluginsDone=n>=tot;const updBucket=(key,isFinalMount)=>{const b=this.buckets[key],seen=b.seen.size,done=b.done.size;if(b.failed){this.setCp(key,"failed","Failed");return}if(isFinalMount){if(this.mounted)this.setCp(key,"done","Ready");else if(this.mounting)this.setCp(key,"active","Mounting\\u2026");else if(seen>0)this.setCp(key,"active",\`\${done}/\${seen}\`);else this.setCp(key,allPluginsDone?"active":"pending",allPluginsDone?"Mounting\\u2026":"Queued");return}if(seen===0){this.setCp(key,allPluginsDone?"done":"pending",allPluginsDone?"Ready":"Queued")}else if(done>=seen&&allPluginsDone||done>=seen&&done>0&&seen>0&&b.seen.size===done){this.setCp(key,"done","Ready")}else{this.setCp(key,"active",\`\${done}/\${seen}\`)}};updBucket("stores",!1);updBucket("models",!1);updBucket("mount",!0);const bar=this.mounted?1:this.mounting?0.97:ratio;if(this.progBar)this.progBar.style.transform=\`scaleX(\${Math.max(0.12,bar).toFixed(3)})\`;if(this.hint&&!this.failure)this.hint.textContent=this.mounted?"Workbench ready":this.mounting?"Mounting workbench\\u2026":allPluginsDone?"Workbench ready":\`Loading plugins (\${n}/\${tot})\\u2026\`}};`;
 
-  s = replaceOnce(s, oldZz, newZz, 'choreographed intro zZ class in dsh-web-frontend');
+  s = replaceOnce(s, oldZz, newZz, 'checkpoint startup zZ class in dsh-web-frontend');
+  s = replaceOnce(
+    s,
+    'async function UZ(e,t){for(const r of e)switch(r.kind){',
+    'async function UZ(e,t){try{for(const r of e)if(r.kind==="script-src"&&typeof r.src==="string"&&typeof document!=="undefined"&&document.head){const l=document.createElement("link");l.rel="preload";l.as="script";l.href=r.src;document.head.append(l)}}catch{}for(const r of e)switch(r.kind){',
+    'UZ parallel script-src link preload in dsh-web-frontend',
+  );
   const rzFind = 'this.stopDragRecall=TZ({document:this.container.ownerDocument}),await EZ(s,this.container)';
-  const rzRepl = 'this.stopDragRecall=TZ({document:this.container.ownerDocument}),await this.page.waitUntilReady(),await EZ(s,this.container),await this.page.finish()';
-  s = replaceOnce(s, rzFind, rzRepl, 'RZ.run waitUntilReady and finish hook');
+  const rzRepl = 'this.stopDragRecall=TZ({document:this.container.ownerDocument}),await this.page.waitUntilReady();try{await EZ(s,this.container)}catch(_arcMountErr){this.page.detachKeys();throw _arcMountErr}await this.page.finish()';
+  s = replaceOnce(s, rzFind, rzRepl, 'RZ.run waitUntilReady, mount error guard, and finish hook');
   mustParse(s, p);
   put(p, s);
-  report.push('intro animation: choreographed AS cube and kinetic type intro (7.4s default, skippable, zero eyebrow kickers or global leaks)');
+  report.push('startup & intro: parallel frontend/backend boot, Zstd session header cache, batch workspace realpath, non-blocking MCP/HMR/credentials watches, pinned Taskbar & Alt+Tab icon, 4 real signal-bound checkpoints, and themed Esc compact workbench shell');
 }
 
 // ---- patch 15d: prevent currency dollar signs from being parsed as KaTeX inlineMath
@@ -1262,7 +1378,7 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
   s = replaceOnce(s, useFind, useNew, 'client hints: the use stage');
 
   const classifyFind = `function classifyPiAiError(message) {\n\tif (/\\b(?:401|403)\\b/.test(message)) return "AUTH";\n\tif (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE;\n\tif (/\\b429\\b|rate.?limit/i.test(message)) return "RATE_LIMIT";\n\tif (/\\b413\\b|failed to buffer the request body:\\s*length limit exceeded|payload too large|request body too large/i.test(message)) return "INVALID_REQUEST";\n\tif (/\\b400\\b|invalid.?request/i.test(message)) return "INVALID_REQUEST";\n\tif (/\\b5\\d\\d\\b/.test(message)) return "SERVER";`;
-  const classifyNew = `function classifyPiAiError(message, status) {\n\tif (status === 401 || status === 403 || /\\b(?:401|403)\\b/.test(message)) return "AUTH";\n\tif (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE;\n\tif (status === 429 || /\\b429\\b|rate.?limit/i.test(message)) return "RATE_LIMIT";\n\tif (/\\b413\\b|failed to buffer the request body:\\s*length limit exceeded|payload too large|request body too large/i.test(message)) return "INVALID_REQUEST";\n\tif (status === 400 || status === 422 || /\\b400\\b|invalid.?request/i.test(message)) return "INVALID_REQUEST";\n\tif ((status !== void 0 && status >= 500 && status <= 599) || /\\b5\\d\\d\\b/.test(message)) return "SERVER";`;
+  const classifyNew = `function classifyPiAiError(message, status) {\n\tif ((status === 403 || /\\b403\\b/.test(message)) && /\\b(?:model_access_required|model_not_allowed|closed_model_pay_per_use|model_unavailable_in_region)\\b|"type"\\s*:\\s*"permission_error"/i.test(message)) return "INVALID_REQUEST";\n\tif (status === 401 || status === 403 || /\\b(?:401|403)\\b/.test(message)) return "AUTH";\n\tif (status === 402 || /\\b402\\b|\\bbudget[\\s_-]+(?:exceeded|exhausted)\\b|\\b(?:key|member|development)[\\s_-]+(?:budget|credits?)[\\s_-]+exhausted\\b/i.test(message) || isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE;\n\tif (status === 429 || /\\b429\\b|rate.?limit/i.test(message)) return "RATE_LIMIT";\n\tif (/\\b413\\b|failed to buffer the request body:\\s*length limit exceeded|payload too large|request body too large/i.test(message)) return "INVALID_REQUEST";\n\tif (status === 400 || status === 422 || /\\b400\\b|invalid.?request/i.test(message)) return "INVALID_REQUEST";\n\tif ((status !== void 0 && status >= 500 && status <= 599) || /\\b5\\d\\d\\b/.test(message)) return "SERVER";`;
   s = replaceOnce(s, classifyFind, classifyNew, 'rate limit: classifyPiAiError status support');
 
   const stopErrFind = `\t\tcase "error": {\n\t\t\tconst text = message.errorMessage ?? "pi-ai stream error";\n\t\t\treturn {\n\t\t\t\tkind: "error",\n\t\t\t\tfailure: {\n\t\t\t\t\tmessage: text,\n\t\t\t\t\tcode: classifyPiAiError(text)\n\t\t\t\t}\n\t\t\t};\n\t\t}`;
@@ -1428,7 +1544,10 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
 										className: ModelSelect_module_css_default.cell,
 										onClick: () => { close(false); globalThis.__ARC_OPEN_SETTINGS_SECTION__?.("models", "google-ai-ultra"); },
 										children: [
-											(0, react_jsx_runtime.jsx)("span", { className: ModelSelect_module_css_default.cellLabel, children: "OAuth: Google AI Ultra (Pi)" }),
+											(0, react_jsx_runtime.jsxs)("span", { className: ModelSelect_module_css_default.cellLabel, style: { display: "inline-flex", alignItems: "center", gap: "6px" }, children: [
+												(0, react_jsx_runtime.jsx)("svg", { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, children: (0, react_jsx_runtime.jsx)("path", { d: "M8 1.8C8.45 5.35 10.65 7.55 14.2 8 10.65 8.45 8.45 10.65 8 14.2 7.55 10.65 5.35 8.45 1.8 8 5.35 7.55 7.55 5.35 8 1.8Z" }) }),
+												"OAuth: Google AI Ultra (Pi)"
+											] }),
 											(0, react_jsx_runtime.jsx)("span", { className: ModelSelect_module_css_default.cellValue, children: globalThis.__ARC_OAUTH_BRIDGE__?.configured?.["google-ai-ultra"] ? "Signed in" : "Sign in" }),
 											(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineRegular, { className: ModelSelect_module_css_default.cellChevron })
 										]
@@ -1439,7 +1558,10 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
 										className: ModelSelect_module_css_default.cell,
 										onClick: () => { close(false); globalThis.__ARC_OPEN_SETTINGS_SECTION__?.("models", "meta"); },
 										children: [
-											(0, react_jsx_runtime.jsx)("span", { className: ModelSelect_module_css_default.cellLabel, children: "OAuth: Muse Code" }),
+											(0, react_jsx_runtime.jsxs)("span", { className: ModelSelect_module_css_default.cellLabel, style: { display: "inline-flex", alignItems: "center", gap: "6px" }, children: [
+												(0, react_jsx_runtime.jsx)("svg", { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, children: (0, react_jsx_runtime.jsx)("path", { d: "M6.95 9.35C6.15 10.55 5.35 11.55 4.35 11.55 2.85 11.55 1.75 10.2 1.75 8.35 1.75 6.2 3.05 4.45 4.55 4.45 5.8 4.45 6.8 5.95 8 8 9.2 10.05 10.2 11.55 11.45 11.55 13.15 11.55 14.25 10.2 14.25 8.35 14.25 6.2 12.95 4.45 11.45 4.45 10.65 4.45 9.85 5.45 9.05 6.65" }) }),
+												"OAuth: Muse Code"
+											] }),
 											(0, react_jsx_runtime.jsx)("span", { className: ModelSelect_module_css_default.cellValue, children: globalThis.__ARC_OAUTH_BRIDGE__?.configured?.["meta"] ? "Signed in" : "Sign in" }),
 											(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconChevronRightOutlineRegular, { className: ModelSelect_module_css_default.cellChevron })
 										]
@@ -1458,7 +1580,7 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
   acct = replaceOnce(
     acct,
     `items: [\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "settings",\n\t\t\t\t\t\t\t\tlabel: t("settings"),\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 }),\n\t\t\t\t\t\t\t\t...settingsShortcut === void 0 ? {} : { shortcut: settingsShortcut }\n\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "contact",\n\t\t\t\t\t\t\t\tlabel: t("contactUs"),\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconPaperPlaneOutlineMedium, { size: 16 })\n\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t...signedIn ? [{\n\t\t\t\t\t\t\t\tid: "signout",\n\t\t\t\t\t\t\t\tlabel: t("signOut"),\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(LogoutIcon, {}),\n\t\t\t\t\t\t\t\tdisabled: busy\n\t\t\t\t\t\t\t}] : [{\n\t\t\t\t\t\t\t\tid: "signin",\n\t\t\t\t\t\t\t\tlabel: t("signIn"),\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconUserOutlineMedium, { size: 16 })\n\t\t\t\t\t\t\t}]\n\t\t\t\t\t\t],\n\t\t\t\t\t\tonClose: () => {\n\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t},\n\t\t\t\t\t\tonSelect: (id) => {\n\t\t\t\t\t\t\tif (id === "settings") {\n\t\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t\t\ttrigger.current?.focus();\n\t\t\t\t\t\t\t\topenSettings();\n\t\t\t\t\t\t\t} else if (id === "contact") {\n\t\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t\t\tcontactUs();\n\t\t\t\t\t\t\t} else if (id === "signin") beginSignIn();\n\t\t\t\t\t\t\telse requestSignOut();\n\t\t\t\t\t\t}`,
-    `items: [\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "settings",\n\t\t\t\t\t\t\t\tlabel: t("settings"),\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 }),\n\t\t\t\t\t\t\t\t...settingsShortcut === void 0 ? {} : { shortcut: settingsShortcut }\n\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "oauth-ultra",\n\t\t\t\t\t\t\t\tlabel: "OAuth: Google AI Ultra (Pi)",\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconUserOutlineMedium, { size: 16 })\n\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "oauth-muse",\n\t\t\t\t\t\t\t\tlabel: "OAuth: Muse Code",\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconUserOutlineMedium, { size: 16 })\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t],\n\t\t\t\t\t\tonClose: () => {\n\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t},\n\t\t\t\t\t\tonSelect: (id) => {\n\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t\ttrigger.current?.focus();\n\t\t\t\t\t\t\tif (id === "oauth-ultra") globalThis.__ARC_OPEN_SETTINGS_SECTION__?.("models", "google-ai-ultra");\n\t\t\t\t\t\t\telse if (id === "oauth-muse") globalThis.__ARC_OPEN_SETTINGS_SECTION__?.("models", "meta");\n\t\t\t\t\t\t\telse openSettings();\n\t\t\t\t\t\t}`,
+    `items: [\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "settings",\n\t\t\t\t\t\t\t\tlabel: t("settings"),\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconSettingsOutlineMedium, { size: 16 }),\n\t\t\t\t\t\t\t\t...settingsShortcut === void 0 ? {} : { shortcut: settingsShortcut }\n\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "oauth-ultra",\n\t\t\t\t\t\t\t\tlabel: "OAuth: Google AI Ultra (Pi)",\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, children: (0, react_jsx_runtime.jsx)("path", { d: "M8 1.8C8.45 5.35 10.65 7.55 14.2 8 10.65 8.45 8.45 10.65 8 14.2 7.55 10.65 5.35 8.45 1.8 8 5.35 7.55 7.55 5.35 8 1.8Z" }) })\n\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t{\n\t\t\t\t\t\t\t\tid: "oauth-muse",\n\t\t\t\t\t\t\t\tlabel: "OAuth: Muse Code",\n\t\t\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, children: (0, react_jsx_runtime.jsx)("path", { d: "M6.95 9.35C6.15 10.55 5.35 11.55 4.35 11.55 2.85 11.55 1.75 10.2 1.75 8.35 1.75 6.2 3.05 4.45 4.55 4.45 5.8 4.45 6.8 5.95 8 8 9.2 10.05 10.2 11.55 11.45 11.55 13.15 11.55 14.25 10.2 14.25 8.35 14.25 6.2 12.95 4.45 11.45 4.45 10.65 4.45 9.85 5.45 9.05 6.65" }) })\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t],\n\t\t\t\t\t\tonClose: () => {\n\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t},\n\t\t\t\t\t\tonSelect: (id) => {\n\t\t\t\t\t\t\tsetOpen(false);\n\t\t\t\t\t\t\ttrigger.current?.focus();\n\t\t\t\t\t\t\tif (id === "oauth-ultra") globalThis.__ARC_OPEN_SETTINGS_SECTION__?.("models", "google-ai-ultra");\n\t\t\t\t\t\t\telse if (id === "oauth-muse") globalThis.__ARC_OPEN_SETTINGS_SECTION__?.("models", "meta");\n\t\t\t\t\t\t\telse openSettings();\n\t\t\t\t\t\t}`,
     'settings-account AccountMenu provider OAuth links',
   );
   mustParse(acct, acctPath);
@@ -1467,24 +1589,25 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
   const slashIconHelper = `
 		const _ARC_SLASH_FALLBACK_PATHS = ["M5.5 13 10.5 3", "M3.2 5.5h2", "M10.8 10.5h2"];
 		const _ARC_SLASH_SVG_PATHS = {
-			"muse": ["M2.5 12.5V3.5L8 9l5.5-5.5v9", "M7 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0"],
-			"muse-jailbreak": ["M2.5 12.5V3.5L8 9l5.5-5.5v9", "M5.2 12.5h5.6"],
-			"gpt": ["M8 2 13.2 5v6L8 14 2.8 11V5Z", "M6 8a2 2 0 1 0 4 0 2 2 0 1 0-4 0"],
-			"goal": ["M2 8a6 6 0 1 0 12 0A6 6 0 1 0 2 8", "M5.2 8a2.8 2.8 0 1 0 5.6 0 2.8 2.8 0 1 0-5.6 0", "M7.2 8a.8 .8 0 1 0 1.6 0 .8 .8 0 1 0-1.6 0"],
-			"plan": ["M4.5 2.5h7A1.5 1.5 0 0 1 13 4v8a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 12V4a1.5 1.5 0 0 1 1.5-1.5Z", "M5.5 6h5", "M5.5 8.8h5", "M5.5 11.5h3"],
-			"grill-me": ["M8 2.2 13.5 5v3.6c0 2.7-2.2 4.7-5.5 5.6-3.3-.9-5.5-2.9-5.5-5.6V5Z", "M8 5.6v3.2", "M8 10.8v.3"],
-			"boost": ["M9.2 2 4 9h3.6l-.8 5L12 7H8.4Z"],
-			"learn": ["M2 5.5 8 2.8l6 2.7L8 8.2Z", "M4.2 6.8v3.6c0 1.2 1.7 2.2 3.8 2.2s3.8-1 3.8-2.2V6.8"],
+			"muse": ["M6.95 9.35C6.15 10.55 5.35 11.55 4.35 11.55 2.85 11.55 1.75 10.2 1.75 8.35 1.75 6.2 3.05 4.45 4.55 4.45 5.8 4.45 6.8 5.95 8 8 9.2 10.05 10.2 11.55 11.45 11.55 13.15 11.55 14.25 10.2 14.25 8.35 14.25 6.2 12.95 4.45 11.45 4.45 10.65 4.45 9.85 5.45 9.05 6.65"],
+			"muse-jailbreak": ["M6.95 9.35C6.15 10.55 5.35 11.55 4.35 11.55 2.85 11.55 1.75 10.2 1.75 8.35 1.75 6.2 3.05 4.45 4.55 4.45 5.8 4.45 6.8 5.95 8 8 9.2 10.05 10.2 11.55 11.45 11.55 13.15 11.55 14.25 10.2 14.25 8.35 14.25 6.2 12.95 4.45 11.45 4.45 10.65 4.45 9.85 5.45 9.05 6.65", "M5.2 13.4h5.6"],
+			"gpt": ["M6.79 5.9L11.1 5.9A2.42 2.42 0 0 1 11.1 10.74L8.84 10.74", "M9.21 5.9L11.37 9.63A2.42 2.42 0 0 1 7.18 12.05L6.05 10.1", "M10.42 8L8.27 11.73A2.42 2.42 0 0 1 4.08 9.31L5.21 7.36", "M9.21 10.1L4.9 10.1A2.42 2.42 0 0 1 4.9 5.26L7.16 5.26", "M6.79 10.1L4.63 6.37A2.42 2.42 0 0 1 8.82 3.95L9.95 5.9", "M5.58 8L7.73 4.27A2.42 2.42 0 0 1 11.92 6.69L10.79 8.64"],
+			"goal": ["M2.5 8a5.5 5.5 0 1 0 11 0 5.5 5.5 0 1 0-11 0", "M5.6 8a2.4 2.4 0 1 0 4.8 0 2.4 2.4 0 1 0-4.8 0", "M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8"],
+			"plan": ["M4.2 2.4h7.6A1.4 1.4 0 0 1 13.2 3.8v8.4a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4V3.8a1.4 1.4 0 0 1 1.4-1.4Z", "M5 5.5l.9.9 1.6-1.6M8.8 5.6h2.4", "M5 8.5l.9.9 1.6-1.6M8.8 8.6h2.4", "M5.2 11.4h6"],
+			"grill-me": ["M3.4 2.6h9.2a1.4 1.4 0 0 1 1.4 1.4v5a1.4 1.4 0 0 1-1.4 1.4H8.2l-3.1 2.4v-2.4H3.4A1.4 1.4 0 0 1 2 9V4a1.4 1.4 0 0 1 1.4-1.4Z", "M6.65 5.25a1.45 1.45 0 1 1 2.15 1.28c-.55.3-.8.6-.8 1.15", "M8 9.1v.25"],
+			"boost": ["M9.2 1.8 3.8 8.8h3.8l-.8 5.4L12.2 7.2H8.4Z"],
+			"learn": ["M1.8 6.2 8 3.3l6.2 2.9L8 9.1Z", "M4.3 7.8v2.9c0 1.2 1.6 2.1 3.7 2.1s3.7-.9 3.7-2.1V7.8", "M13.2 6.5v3.6"],
 			"arc": ["M8 1.8 13.5 5v6L8 14.2 2.5 11V5Z", "M2.5 5 8 8.2 13.5 5", "M8 8.2v6"],
 			"decide": ["M8 2.5v11", "M3.5 5.2h9", "M3.5 5.2 1.8 8.8h3.4Z", "M12.5 5.2l-1.7 3.6h3.4Z"],
 			"brief": ["M4 2.5h5.8l2.7 2.7v8.3H4Z", "M9.8 2.5v2.7h2.7", "M6 7.8h4", "M6 10.4h4"],
-			"trace": ["M2.5 11.5h2.7l1.8-6 2.2 8 1.8-4h2.5"],
+			"trace": ["M2.8 3.8a1.4 1.4 0 1 0 2.8 0 1.4 1.4 0 1 0-2.8 0", "M2.8 12.2a1.4 1.4 0 1 0 2.8 0 1.4 1.4 0 1 0-2.8 0", "M10.2 8a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0", "M4.2 5.2v5.6M5.6 3.8h3.4a2.8 2.8 0 0 1 2.8 2.6M11.8 9.6a2.8 2.8 0 0 1-2.8 2.6H5.6M7.2 8h2.2"],
 			"workflow": ["M2.5 3h4v2.8h-4Z", "M9.5 10.2h4V13h-4Z", "M4.5 5.8v3.8a2 2 0 0 0 2 2h3"],
 			"persistent": ["M9.5 2.2 13.8 6.5l-2 .6-2.2 2.2.3 2.6-1 1-6-6 1-1 2.6.3 2.2-2.2Z", "M5.6 10.4 2.5 13.5"],
-			"persistent-browser": ["M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v8A1.5 1.5 0 0 1 12 13.5H4A1.5 1.5 0 0 1 2.5 12Z", "M2.5 6h11", "M5 4.2h.01", "M7 4.2h.01"],
+			"persistent-browser": ["M13.35 5.8A5.8 5.8 0 1 1 10.2 2.65A2.5 2.5 0 0 0 13.35 5.8Z", "M5.85 8a2.15 2.15 0 1 0 4.3 0 2.15 2.15 0 1 0-4.3 0", "M4.3 6.8A3.9 3.9 0 0 0 9.2 11.7"],
 			"swarm": ["M3.5 8a1.5 1.5 0 1 0 0 .01", "M12.5 4a1.5 1.5 0 1 0 0 .01", "M12.5 12a1.5 1.5 0 1 0 0 .01", "M5 8h2.5l3.6-3.4", "M7.5 8l3.6 3.4"],
 			"preqa": ["M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6Z", "M5.8 8l1.6 1.6 2.9-3.2"],
 			"free": ["M5 3.2v9.6l8-4.8Z"],
+			"artex": ["M8 1.6 13.4 4.2v4.3c0 2.9-2.2 5.1-5.4 6.1-3.2-1-5.4-3.2-5.4-6.1V4.2Z", "M5.9 8.1a2.1 2.1 0 1 0 4.2 0 2.1 2.1 0 1 0-4.2 0", "M8 4.4v1.6M8 10.2v1.6"],
 			"defsec": ["M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6Z", "M8 5.2v5.2", "M5.4 7.8h5.2"],
 			"offsec": ["M8 2.2 13.8 8 8 13.8 2.2 8Z", "M8 5.5v3", "M8 10.5v.2"],
 			"cybersec-assistant": ["M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6Z", "M6 8h4", "M8 6v4"],
@@ -1496,7 +1619,7 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
 			"cammut": ["M8 2.2 13.5 5.2 8 8.2 2.5 5.2Z", "M2.5 8l5.5 3 5.5-3", "M2.5 10.8l5.5 3 5.5-3"],
 			"shared-agent-memory": ["M8 2.2 13.5 5.2 8 8.2 2.5 5.2Z", "M2.5 8l5.5 3 5.5-3"],
 			"engineering-cycles": ["M8 2.5a5.5 5.5 0 1 0 5.2 7.2", "M13.5 2.5v3.5H10", "M6.2 8l1.4 1.4 2.6-2.6"],
-			"figure-design": ["M2.5 3.5h11v9h-11Z", "M4.5 10.5 7 7.8l2 1.8 2.5-3.1"],
+			"figure-design": ["M8 6.3 10.68 7.85v3.1L8 12.5l-2.68-1.55v-3.1Z", "M8 7.45l1.68.97M9.68 10.38 8 11.35M6.32 10.38V8.42", "M8 6.3V4.45M10.68 10.95l1.45.84M5.32 10.95l-1.45.84", "M6.95 3.4a1.05 1.05 0 1 0 2.1 0 1.05 1.05 0 1 0-2.1 0", "M12 12.3a1.05 1.05 0 1 0 2.1 0 1.05 1.05 0 1 0-2.1 0", "M1.9 12.3a1.05 1.05 0 1 0 2.1 0 1.05 1.05 0 1 0-2.1 0"],
 			"narrator": ["M3 4h10", "M3 7.5h7", "M3 11h10"],
 			"source-appraisal": ["M7.2 2.8a4.4 4.4 0 1 0 0 8.8 4.4 4.4 0 1 0 0-8.8", "M10.5 10.5 13.5 13.5"],
 			"model": ["M4 4h8v8H4Z", "M6.5 2v2", "M9.5 2v2", "M6.5 12v2", "M9.5 12v2", "M2 6.5h2", "M2 9.5h2", "M12 6.5h2", "M12 9.5h2"],
@@ -1537,7 +1660,7 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
 				viewBox: "0 0 16 16",
 				fill: "none",
 				stroke: "currentColor",
-				strokeWidth: 1.25,
+				strokeWidth: 1.2,
 				strokeLinecap: "round",
 				strokeLinejoin: "round",
 				"aria-hidden": true,
@@ -1584,7 +1707,83 @@ async function clientHintOverride(baseURL, api, apiKey, signal) {
   );
   mustParse(chat, chatPath);
   put(chatPath, chat);
-  report.push(`Settings -> General stamped to ${ARC_VERSION} with truthful Runtime engine row; OAuth added to right model menu & More menu; monochrome inline SVG icons bound for 100% of / slash-command items`);
+
+  // 4. Inline slash-flag chaining & menu visibility (dsh-client-ui-commands)
+  const uiCmdPath = DS + 'dsh-client-ui-commands/lib/client.js';
+  let uiCmd = text(uiCmdPath);
+  const inlineFlagsDecl = `const _ARC_INLINE_SLASH_FLAGS = new Set(["artex","boost","defsec","free","goal","gpt","grill-me","learn","muse","offsec","persistent","plan","preqa","science","swarm","workflow"]);`;
+  uiCmd = replaceOnce(
+    uiCmd,
+    '\t\t\t\tconst visible = rows.filter((c) => req.position === "leading" || c.hint === void 0);',
+    `\t\t\t\t${inlineFlagsDecl}\n\t\t\t\tconst visible = rows.filter((c) => req.position === "leading" || c.hint === void 0 || _ARC_INLINE_SLASH_FLAGS.has(c.name));`,
+    'ui-commands keep Arc workflow slash flags visible inline',
+  );
+  uiCmd = replaceOnce(
+    uiCmd,
+    '\t\t\t\tif (desc.input !== void 0) return { claim: this.leadingClaim(desc, pick.session, claimToken(desc, this.t)) };',
+    '\t\t\t\tif (desc.input !== void 0) return pick.position === "leading" ? { claim: this.leadingClaim(desc, pick.session, claimToken(desc, this.t)) } : { text: `/${name} ` };',
+    'ui-commands insert inline slash flag text when picked after prompt text or another flag',
+  );
+  mustParse(uiCmd, uiCmdPath);
+  put(uiCmdPath, uiCmd);
+
+  // 5. Built-in Sidebar Browser -> Arc Donut Fork (persistent Donut partitions + profile switcher + Donut Console)
+  const mainJsPath = 'lib/main.js';
+  let mainJs = text(mainJsPath);
+  mainJs = replaceOnce(
+    mainJs,
+    `\t\tlet partition = this.partitions.get(workspace);\n\t\tif (partition === void 0) {\n\t\t\tpartition = \`dsh-sidebar-browser-\${randomUUID()}\`;\n\t\t\tthis.configureSession(session.fromPartition(partition));\n\t\t\tthis.partitions.set(workspace, partition);\n\t\t}`,
+    `\t\tlet partition = this.partitions.get(workspace);\n\t\tif (partition === void 0) {\n\t\t\tconst donutMatch = /^donut:([a-z0-9_-]{1,64})$/i.exec(workspace);\n\t\t\tif (donutMatch) {\n\t\t\t\tconst slug = donutMatch[1].toLowerCase();\n\t\t\t\tpartition = slug === "research-ephemeral" ? \`arc-donut-ephemeral-\${randomUUID()}\` : \`persist:arc-donut-\${slug}\`;\n\t\t\t} else {\n\t\t\t\tconst wsHash = createHash("sha256").update(workspace).digest("hex").slice(0, 16);\n\t\t\t\tpartition = \`persist:arc-donut-ws-\${wsHash}\`;\n\t\t\t}\n\t\t\tthis.configureSession(session.fromPartition(partition));\n\t\t\tthis.partitions.set(workspace, partition);\n\t\t}`,
+    'main.js DesktopBrowser persistent Arc Donut partition',
+  );
+  mustParse(mainJs, mainJsPath);
+  put(mainJsPath, mainJs);
+
+  const donutSbPath = DS + 'dsh-client-ui-sidebar-browser/lib/client.js';
+  let donutSb = text(donutSbPath);
+  const donutIconComponent = `\t\tfunction _ArcDonutIcon({ size = 16, className } = {}) {\n\t\t\treturn (0, react_jsx_runtime.jsxs)("svg", {\n\t\t\t\twidth: size,\n\t\t\t\theight: size,\n\t\t\t\tviewBox: "0 0 16 16",\n\t\t\t\tfill: "none",\n\t\t\t\tstroke: "currentColor",\n\t\t\t\tstrokeWidth: 1.35,\n\t\t\t\tstrokeLinecap: "round",\n\t\t\t\tstrokeLinejoin: "round",\n\t\t\t\tclassName,\n\t\t\t\t"aria-hidden": true,\n\t\t\t\t"data-arc-donut-icon": "true",\n\t\t\t\tchildren: [\n\t\t\t\t\t(0, react_jsx_runtime.jsx)("path", { d: "M13.35 5.8A5.8 5.8 0 1 1 10.2 2.65A2.5 2.5 0 0 0 13.35 5.8Z" }),\n\t\t\t\t\t(0, react_jsx_runtime.jsx)("circle", { cx: 8, cy: 8, r: 2.15 }),\n\t\t\t\t\t(0, react_jsx_runtime.jsx)("path", { d: "M4.3 6.8A3.9 3.9 0 0 0 9.2 11.7" })\n\t\t\t\t]\n\t\t\t});\n\t\t}\n`;
+  donutSb = replaceOnce(
+    donutSb,
+    `\t\tfunction BrowserTitle({ useTabInfo, useStore }) {\n\t\t\tconst { tab } = useTabInfo();\n\t\t\tconst entry = useStore((state) => currentBrowserTarget(state.byTab[tab.id]));\n\t\t\treturn (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconGlobeOutlineRegular, { className: Browser_module_css_default.titleIcon }), entry?.title ?? tab.title] });\n\t\t}`,
+    `${donutIconComponent}\t\tfunction BrowserTitle({ useTabInfo, useStore }) {\n\t\t\tconst { tab } = useTabInfo();\n\t\t\tconst entry = useStore((state) => currentBrowserTarget(state.byTab[tab.id]));\n\t\t\treturn (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(0, react_jsx_runtime.jsx)(_ArcDonutIcon, { size: 16, className: Browser_module_css_default.titleIcon }), entry?.title ?? tab.title] });\n\t\t}`,
+    'sidebar-browser BrowserTitle ArcDonutIcon',
+  );
+  donutSb = replaceOnce(
+    donutSb,
+    '\t\t\t\t\ticon: _deepseek_ai_dsh_client_ui_primitives.GuideArtworkBrowser',
+    '\t\t\t\t\ticon: _ArcDonutIcon',
+    'sidebar-browser browserDefinition Guide icon ArcDonutIcon',
+  );
+  donutSb = replaceOnce(
+    donutSb,
+    `\t\t\tasync createGuest(attachmentSignal) {\n\t\t\t\tthis.workspaceKey ??= await this.workspace(attachmentSignal);\n\t\t\t\tif (attachmentSignal.aborted) return;\n\t\t\t\tconst reservation = await this.bridge.acquire(this.workspaceKey);`,
+    `\t\t\tasync createGuest(attachmentSignal) {\n\t\t\t\tconst storedDonut = typeof globalThis.localStorage !== "undefined" ? String(globalThis.localStorage.getItem("arc-donut-sidebar-profile") || "persistent").trim().toLowerCase() : "persistent";\n\t\t\t\tconst safeDonut = /^[a-z0-9_-]{1,64}$/.test(storedDonut) ? storedDonut : "persistent";\n\t\t\t\tthis.workspaceKey = \`donut:\${safeDonut}\`;\n\t\t\t\tif (attachmentSignal.aborted) return;\n\t\t\t\tconst reservation = await this.bridge.acquire(this.workspaceKey);`,
+    'sidebar-browser bind webview guest to persistent Arc Donut profile partition',
+  );
+  const donutEnFind = `\t\t\t"type.label": "Browser",\n\t\t\t"guide.title": "Browser",\n\t\t\t"guide.description": "Browse web pages",\n\t\t\t"shortcut.noSession": "Open a session first",\n\t\t\t"address.placeholder": "Enter an HTTP(S) address",`;
+  const donutEnRep = `\t\t\t"type.label": "Arc Donut",\n\t\t\t"guide.title": "Arc Donut",\n\t\t\t"guide.description": "Browse with persistent Arc Donut profiles",\n\t\t\t"shortcut.noSession": "Open a session first",\n\t\t\t"address.placeholder": "Arc Donut: enter an HTTP(S) address",`;
+  must(donutSb.includes(donutEnFind), 'sidebar-browser English Arc Donut fork labels');
+  donutSb = donutSb.split(donutEnFind).join(donutEnRep);
+  const donutStartFind = `\t\t\tstart: "Enter an HTTP(S) address to start browsing",`;
+  const donutStartRep = `\t\t\tstart: "Arc Donut persistent browser ready. Enter an HTTP(S) address or choose a profile below.",`;
+  must(donutSb.includes(donutStartFind), 'sidebar-browser Arc Donut start message');
+  donutSb = donutSb.split(donutStartFind).join(donutStartRep);
+  donutSb = replaceOnce(
+    donutSb,
+    `\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("button", {\n\t\t\t\t\t\t\t\ttype: "button",\n\t\t\t\t\t\t\t\tclassName: Browser_module_css_default.tool,\n\t\t\t\t\t\t\t\t"aria-label": t("external"),`,
+    `\t\t\t\t\t\t\t(0, react_jsx_runtime.jsxs)("select", {\n\t\t\t\t\t\t\t\t"aria-label": "Arc Donut profile",\n\t\t\t\t\t\t\t\t"data-arc-donut-profile-select": "true",\n\t\t\t\t\t\t\t\ttitle: "Persistent Arc Donut profile",\n\t\t\t\t\t\t\t\tdefaultValue: typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage.getItem("arc-donut-sidebar-profile") || "persistent" : "persistent",\n\t\t\t\t\t\t\t\tonChange: (event) => {\n\t\t\t\t\t\t\t\t\tconst next = String(event.currentTarget.value || "persistent");\n\t\t\t\t\t\t\t\t\ttry { globalThis.localStorage?.setItem("arc-donut-sidebar-profile", next); } catch {}\n\t\t\t\t\t\t\t\t\tconst defaults = { persistent: "http://127.0.0.1:10108/ui", personal: "http://127.0.0.1:10108/ui", a2api: "https://gemini.google.com/app", darkwebinformer: "https://darkwebinformer.com/ioc-feed/", research: "https://arxiv.org" };\n\t\t\t\t\t\t\t\t\tif (!externalUrl && defaults[next]) loadUrl(tab.id, defaults[next]);\n\t\t\t\t\t\t\t\t},\n\t\t\t\t\t\t\t\tstyle: { height: "26px", maxWidth: "108px", fontSize: "11px", borderRadius: "6px", border: ".5px solid var(--dsw-alias-border-l2)", background: "var(--dsw-alias-bg-layer-1)", color: "var(--dsw-alias-label-primary)", padding: "0 6px", flex: "none" },\n\t\t\t\t\t\t\t\tchildren: [\n\t\t\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("option", { value: "persistent", children: "Donut: Persistent" }),\n\t\t\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("option", { value: "personal", children: "Donut: Personal" }),\n\t\t\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("option", { value: "a2api", children: "Donut: A2API" }),\n\t\t\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("option", { value: "darkwebinformer", children: "Donut: DWI IOC" }),\n\t\t\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("option", { value: "research", children: "Donut: Research" })\n\t\t\t\t\t\t\t\t]\n\t\t\t\t\t\t\t}),\n\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("button", {\n\t\t\t\t\t\t\t\ttype: "button",\n\t\t\t\t\t\t\t\tclassName: Browser_module_css_default.tool,\n\t\t\t\t\t\t\t\t"aria-label": "Open Arc Donut Console",\n\t\t\t\t\t\t\t\t"data-arc-donut-console": "true",\n\t\t\t\t\t\t\t\ttitle: "Open Arc Donut Console (127.0.0.1:10108/ui)",\n\t\t\t\t\t\t\t\tonClick: () => { loadUrl(tab.id, "http://127.0.0.1:10108/ui"); },\n\t\t\t\t\t\t\t\tchildren: (0, react_jsx_runtime.jsx)(_ArcDonutIcon, { size: 14 })\n\t\t\t\t\t\t\t}),\n\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("button", {\n\t\t\t\t\t\t\t\ttype: "button",\n\t\t\t\t\t\t\t\tclassName: Browser_module_css_default.tool,\n\t\t\t\t\t\t\t\t"aria-label": t("external"),`,
+    'sidebar-browser Arc Donut profile selector and console button',
+  );
+  donutSb = replaceOnce(
+    donutSb,
+    `\t\t\t\t\t\t\t\tchildren: (0, react_jsx_runtime.jsx)("div", {\n\t\t\t\t\t\t\t\t\tclassName: Browser_module_css_default.start,\n\t\t\t\t\t\t\t\t\tchildren: t(target === void 0 ? "start" : "loading")\n\t\t\t\t\t\t\t\t})`,
+    `\t\t\t\t\t\t\t\tchildren: (0, react_jsx_runtime.jsxs)("div", {\n\t\t\t\t\t\t\t\t\tclassName: Browser_module_css_default.start,\n\t\t\t\t\t\t\t\t\tstyle: { flexDirection: "column", gap: "12px" },\n\t\t\t\t\t\t\t\t\tchildren: [\n\t\t\t\t\t\t\t\t\t\t(0, react_jsx_runtime.jsx)("span", { children: t(target === void 0 ? "start" : "loading") }),\n\t\t\t\t\t\t\t\t\t\ttarget === void 0 && (0, react_jsx_runtime.jsxs)("div", {\n\t\t\t\t\t\t\t\t\t\t\t"data-arc-donut-quick-links": "true",\n\t\t\t\t\t\t\t\t\t\t\tstyle: { display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "6px" },\n\t\t\t\t\t\t\t\t\t\t\tchildren: [\n\t\t\t\t\t\t\t\t\t\t\t\t["Donut Console", "http://127.0.0.1:10108/ui"],\n\t\t\t\t\t\t\t\t\t\t\t\t["Gemini App", "https://gemini.google.com/app"],\n\t\t\t\t\t\t\t\t\t\t\t\t["Dark Web Informer", "https://darkwebinformer.com/ioc-feed/"],\n\t\t\t\t\t\t\t\t\t\t\t\t["arXiv", "https://arxiv.org"]\n\t\t\t\t\t\t\t\t\t\t\t].map(([label, href]) => (0, react_jsx_runtime.jsx)("button", {\n\t\t\t\t\t\t\t\t\t\t\t\ttype: "button",\n\t\t\t\t\t\t\t\t\t\t\t\tonClick: () => loadUrl(tab.id, href),\n\t\t\t\t\t\t\t\t\t\t\t\tstyle: { padding: "5px 10px", fontSize: "12px", borderRadius: "6px", border: ".5px solid var(--dsw-alias-border-l2)", background: "var(--dsw-alias-bg-layer-1)", color: "var(--dsw-alias-label-primary)", cursor: "pointer" },\n\t\t\t\t\t\t\t\t\t\t\t\tchildren: label\n\t\t\t\t\t\t\t\t\t\t\t}, href))\n\t\t\t\t\t\t\t\t\t\t})\n\t\t\t\t\t\t\t\t\t]\n\t\t\t\t\t\t\t\t})`,
+    'sidebar-browser Arc Donut quick-launch start screen',
+  );
+  mustParse(donutSb, donutSbPath);
+  put(donutSbPath, donutSb);
+
+  report.push(`Settings -> General stamped to ${ARC_VERSION} with truthful Runtime engine row; OAuth added to right model menu & More menu; monochrome inline SVG icons bound for 100% of / slash-command items; inline slash flags enabled; built-in sidebar browser forked onto persistent Arc Donut`);
 }
 
 // ---- patch 16: the data folder is ~/.arc (was ~/.dsh), its variable ARC_HOME (was DSH_HOME)

@@ -1,6 +1,6 @@
 {
   "name": "arc-hoh",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "Harness^2 (Google) and Harness-of-Harness inside Arc Harness: operating contract, hash-chained ledger, deterministic accept gate, patch replay gate, hypothesis tree, claim graph, Dawid-Skene source reliability, branch budgets, Intuition Router, Cammut brief and Trace tab.",
   "icon": "icon.svg",
   "type": "module",
@@ -16,6 +16,7 @@
   },
   "files": [
     "lib",
+    "bin",
     "roles",
     "cordis.patch.yml",
     "README.md",
@@ -24,7 +25,7 @@
     "docs/policy.md"
   ],
   "scripts": {
-    "test": "node --test test/hoh.test.mjs test/replay.test.mjs test/tree.test.mjs test/claims.test.mjs test/reliability.test.mjs test/budget.test.mjs test/formal.test.mjs test/intuition.test.mjs test/crew-budget.test.mjs test/delta-ledger.test.mjs"
+    "test": "node --test test/hoh.test.mjs test/replay.test.mjs test/tree.test.mjs test/claims.test.mjs test/reliability.test.mjs test/budget.test.mjs test/formal.test.mjs test/intuition.test.mjs test/crew-budget.test.mjs test/delta-ledger.test.mjs test/register.test.mjs test/reviewer-gate.test.mjs test/brief.test.mjs"
   },
   "arc": {
     "bundle": {

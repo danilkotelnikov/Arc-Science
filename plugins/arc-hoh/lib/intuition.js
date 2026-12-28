@@ -115,6 +115,8 @@ export const STAGE0_ROLE_TABLE = Object.freeze({
     'lean-prover': Object.freeze({ role: 'lean-prover', tier: 'T3', route: 'claude-fable-5-2', family: 'anthropic' }),
     checker: Object.freeze({ role: 'checker', tier: 'T1', route: 'claude-sonnet-5-5', family: 'anthropic' }),
     'red-team': Object.freeze({ role: 'red-team', tier: 'T3', route: 'claude-opus-5-5', family: 'anthropic' }),
+    'security-auditor': Object.freeze({ role: 'security-auditor', tier: 'T3', route: 'hinoki/hinoki-offensive', family: 'hinoki' }),
+    'systems-reasoner': Object.freeze({ role: 'systems-reasoner', tier: 'T3', route: 'fortytwo/laser-blue', family: 'fortytwo' }),
     archivist: Object.freeze({ role: 'archivist', tier: 'T0', route: 'claude-haiku-5-5', family: 'anthropic' }),
   }),
 });
@@ -770,6 +772,10 @@ const ROUTE_SPECS = Object.freeze([
   Object.freeze({ route: 'claude-fable-5-2', family: 'anthropic', tier: 'T3', tierRank: 3, cost: 12, formal: true, legacy: false }),
   Object.freeze({ route: 'muse-wonder-full-1.0', family: 'meta', tier: 'T3', tierRank: 3, cost: 13, formal: true, legacy: false }),
   Object.freeze({ route: 'gpt-6.3-astra', family: 'openai', tier: 'T3', tierRank: 3, cost: 14, formal: true, legacy: false }),
+  Object.freeze({ route: 'boundless/moonshotai/kimi-k3.1-pro', family: 'moonshot', tier: 'T2', tierRank: 2, cost: 15, formal: true, legacy: false }),
+  Object.freeze({ route: 'boundless/amazon/ergo', family: 'amazon', tier: 'T2', tierRank: 2, cost: 15.5, formal: true, legacy: false }),
+  Object.freeze({ route: 'hinoki/hinoki-offensive', family: 'hinoki', tier: 'T3', tierRank: 3, cost: 16, formal: true, legacy: false }),
+  Object.freeze({ route: 'fortytwo/laser-blue', family: 'fortytwo', tier: 'T3', tierRank: 3, cost: 16.5, formal: true, legacy: false }),
   Object.freeze({ route: 'gemini-3.8-flash', family: 'google', tier: 'T0', tierRank: 0, cost: 0.8, formal: false, legacy: true, year: 2026, legacyReason: '2026 legacy fallback' }),
 ]);
 
@@ -1171,4 +1177,39 @@ export function validateDecisionPacket(packet) {
     }
   }
   return { ok: errors.length === 0, errors };
+}
+
+import { predictResMlpGate, predictIntentBilingual, predictMemoryEvo } from './decision-models.js';
+
+/**
+ * Evaluate System One intuition augmented with the trained ResMLP-Gate and optional
+ * ConvAttention-Intent / SplineGBDT-MemoryEvo models under strict R009 non-escalation.
+ */
+export function evaluateTrainedDecisionModels(input = {}, options = {}) {
+  const esc = enforceConsentNonEscalation(input);
+  if (!esc.ok) {
+    return {
+      ok: false,
+      state: esc.state,
+      rule: 'R009',
+      violations: esc.violations,
+      permissionGranted: false,
+      autoApplied: false,
+    };
+  }
+  const gate = predictResMlpGate(input, options);
+  const intent = typeof input.prompt === 'string' && input.prompt.trim()
+    ? predictIntentBilingual(input.prompt, options)
+    : null;
+  const memory = input.memory && typeof input.memory === 'object'
+    ? predictMemoryEvo(input.memory, options)
+    : null;
+  return {
+    ok: gate.ok,
+    gate,
+    intent,
+    memory,
+    permissionGranted: false,
+    autoApplied: false,
+  };
 }

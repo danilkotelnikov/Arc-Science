@@ -586,11 +586,30 @@ test('a server that the gateway has not tried yet says so, on the map and in the
   assert.deepEqual(rows.map((r) => all(r, (n) => has(n, 'ak-dot'))[0].props.className), ['ak-dot', 'ak-dot']);
 });
 
+test('Settings, Flags: the Flags page lists workflow flags and slash flags, and a toggle saves the change', async (t0) => {
+  const store = tmpStore(t0);
+  const r = section('flags', store, gateway());
+  r.p.render(); await r.settle();
+  assert.equal(r.label(), 'Flags');
+  const tree = r.p.render();
+  assert.equal(tree.props['data-arc-settings'], 'flags');
+  assert.deepEqual(rowsOf(tree, 'flag').map((n) => n.props['data-id'] || n.props.id), ['persistent', 'swarm', 'preqa', 'plan', 'free', 'artex', 'defsec', 'offsec', 'science']);
+  assert.deepEqual(all(tree, (n) => n.props?.['data-slash-flag']).map((n) => n.props['data-slash-flag']), ['/muse', '/gpt', '/goal', '/plan', '/grill-me', '/boost', '/learn']);
+  const swarm = rowsOf(tree, 'flag').find((n) => (n.props['data-id'] || n.props.id) === 'swarm');
+  click(button(swarm, 'Off'));
+  await r.settle();
+  r.p.render(); await r.settle();
+  assert.ok(r.posts.some(([url, body]) => url === 'api/arc-core/console/action' && body.kind === 'flags' && body.flag === 'swarm' && body.enabled === true));
+  assert.equal(store.snapshot().workflow.flags.swarm, true);
+  assert.equal(store.snapshot().workflow.flags.preqa, true);
+});
+
 test('Settings, Releases: standalone Releases page promotes 0.8.0 capabilities out of Add-ons and mounts 7 SVG slash flags', async (t0) => {
   const r = section('releases', tmpStore(t0), gateway());
   r.p.render(); await r.settle();
   assert.equal(r.label(), 'Releases');
-  assert.equal(mod.SETTINGS_ICON.releases, 'flag');
+  assert.equal(mod.SETTINGS_ICON.releases, 'sliders');
+  assert.equal(mod.SETTINGS_ICON.flags, 'flag');
   const tree = r.p.render();
   assert.equal(tree.props['data-arc-settings'], 'releases');
   assert.equal(tree.props['data-arc-kit'], 'true');
@@ -699,4 +718,51 @@ test('an address without a scheme loses its user name and password in the Cammut
   // the list of the Cammut console cleans once more, for a form that its own cleaner could miss
   const raw = { ...cam, components: [], servers: [{ ...cam.servers[0], url: ['https://owner:PW-MARK', 'schemed.example.org/mcp'].join('@') }] };
   assert.doesNotMatch(strip(expand({ type: mod.CammutView, props: { info: raw, tab: 'servers', t }, children: [] })), /PW-MARK|owner:/);
+});
+
+test('Desktop UI surfaces the ARTEX V0.6.5 OffSec platform and Mobile Telegram sync across Releases, Connections, and Status with unique SVG icons', (t0) => {
+  assert.ok(typeof mod.kit.ICONS.artex === 'string' && mod.kit.ICONS.artex.includes('<path'), 'ICONS.artex SVG path exists');
+  assert.ok(typeof mod.kit.ICONS.telegram === 'string' && mod.kit.ICONS.telegram.includes('<path'), 'ICONS.telegram SVG path exists');
+  assert.notEqual(mod.kit.ICONS.artex, mod.kit.ICONS.telegram);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-artex-tg-ui-'));
+  t0.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmp, 'artex'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmp, 'artex', 'pack.json'),
+    JSON.stringify({ name: 'artex-platform', version: 'V0.6.5', role: 'autonomous-red-team-execution', enabled: true }),
+    'utf8',
+  );
+  fs.mkdirSync(path.join(tmp, 'telegram'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmp, 'telegram', 'config.json'),
+    JSON.stringify({ botToken: ['123456789', 'AAF_uiUnitProbeToken0000000000001'].join(':'), allowedUserIds: [4242] }),
+    'utf8',
+  );
+
+  const store = createResearchSessionStore({ arcHome: tmp, molecullageRoot: path.join(tmp, 'no-library'), live: false });
+  const data = store.snapshot();
+
+  // Never leaks botToken into UI snapshot
+  assert.equal(JSON.stringify(data).includes('AAF_uiUnitProbeToken'), false);
+
+  // 1. Releases page renders 7 core capabilities + ARTEX platform & Mobile Telegram integration cards
+  const relTree = mount((m) => m.kit.ReleasesPage, { data }).render();
+  assert.equal(rowsOf(relTree, 'capability').length, 7);
+  const integrations = rowsOf(relTree, 'integration');
+  assert.deepEqual(integrations.map((r) => r.props['data-id']), ['artex', 'telegram']);
+  assert.equal(all(integrations[0], (n) => n.props?.['data-ic'] === 'artex').length, 1);
+  assert.equal(all(integrations[1], (n) => n.props?.['data-ic'] === 'telegram').length, 1);
+
+  // 2. Connections -> Tool servers lists the ARTEX V0.6.5 OffSec platform (8787) and Mobile Telegram sync bridge (7430)
+  const connTree = conn({ data, tab: 'servers' }).render();
+  const srvNames = rowsOf(connTree, 'server').map(nameOf);
+  assert.ok(srvNames.includes('ARTEX V0.6.5 OffSec platform'));
+  assert.ok(srvNames.includes('Mobile Telegram sync bridge'));
+
+  // 3. ConsolePanel -> Status renders ARTEX platform and Mobile Telegram status rows with dedicated icons
+  const statusTree = mount((m) => m.kit.ConsolePanel, { data, view: 'status' }).render();
+  const statusMap = Object.fromEntries(rowsOf(statusTree, 'statusline').map((r) => [nameOf(r), text(all(r, (n) => has(n, 'ak-status'))[0])]));
+  assert.equal(statusMap['ARTEX platform'], 'On (--artex)');
+  assert.equal(statusMap['Mobile Telegram'], 'Paired');
 });

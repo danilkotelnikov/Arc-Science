@@ -1,0 +1,4 @@
+# arc-offsec bundle patch: mounts the integrated OffSec router over RedRoom, ArXloit, Strix, ARTEX V0.6.5 and Decepticon.
+- insert:
+    - id: arc-offsec
+      name: arc-offsec

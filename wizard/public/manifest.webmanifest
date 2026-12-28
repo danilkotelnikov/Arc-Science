@@ -1,10 +1,16 @@
 {
-  "name": "Arc Harness Wizard",
-  "short_name": "Arc Wizard",
+  "name": "Arc Harness Wizard & Mobile Telegram",
+  "short_name": "Arc Mobile",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#faf9f6",
   "theme_color": "#faf9f6",
-  "description": "Local-first Arc Harness setup, pairing and session cache.",
-  "icons": []
+  "description": "Local-first Arc Harness native setup, ARTEX V0.6.5 OffSec platform, Mobile Telegram Mini App sync, and remote control.",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='%23171614' stroke-width='2.4' stroke-linejoin='round'%3E%3Crect width='48' height='48' rx='10' fill='%23faf9f6' stroke='none'/%3E%3Cpath d='M24 6 41 15v18L24 42 7 33V15Z'/%3E%3Cpath d='M24 6v18M24 24 41 15M24 24 7 15M24 24v18'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
 }

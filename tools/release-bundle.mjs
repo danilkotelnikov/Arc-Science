@@ -6,7 +6,7 @@
  *
  * Includes:
  * - VERSION, LICENSE, NOTICE.md, THIRD_PARTY_LICENSES/, CHANGELOG.md, README.md, install.cmd
- * - All 10 built-in Arc plugins (arc-a2api, arc-arxloit, arc-core, arc-hoh, arc-mermaid, arc-mode, arc-molecullage, arc-redroom, arc-theme, arc-web-crawler)
+ * - All 11 built-in Arc plugins (arc-a2api, arc-arxloit, arc-core, arc-hoh, arc-mermaid, arc-mode, arc-molecullage, arc-offsec, arc-redroom, arc-theme, arc-web-crawler)
  * - All pure-Rust workspace binaries (arc, arc-validators, arc-runtime, arc-ui, arc-gateway-rs + arc-gateway drop-in keeper alias, arc-kit-mcp, archer, donut-browser-daemon, donutbrowser)
  * - Build kit scripts (tools/, lib/, brand/, brandtext/, theme/, policies/, scripts/, installer/)
  * - Release manifest (RELEASE-MANIFEST.json) with Arc Harness version, git commit, binary digests and a `files` map

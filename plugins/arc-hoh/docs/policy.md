@@ -12,6 +12,7 @@ Harness of Harness makes the agent plan, test and prove its work in a fixed cycl
 - Use the cycle for any task with more than three steps. Smaller tasks skip it.
 - The agent records a proposal before it builds. The freeze tool refuses a goal that has no proposal.
 - The reviewer calls the accept gate. The agent that froze the candidate may not call it. The gate compares the agent ids that the runtime reports.
+- If a reviewer subagent cannot call tools, the reviewer runs `node plugins/arc-hoh/bin/hoh-gate.mjs` with `ARC_HOH_REVIEWER_ID` and `ARC_HOH_REVIEWER_MODEL` set in that reviewer process. The builder session still cannot call this path as itself.
 - The gate accepts only when a proposal and a freeze exist and the files still match the freeze.
 - The gate also needs each proposed check back, word for word, as the command of a reported check. A later proposal adds checks and never removes one.
 - The gate also needs every check to exit 0 with an output excerpt and no timeout, every probe to pass, and the preservation list to hold.

@@ -1692,6 +1692,63 @@ window.__ModuleLoader__.load({
     var introPlayed = false;
     exports.playArcIntro = playArcIntro;
     exports.choose = function () {};
+    function startCodeView() {
+      if (typeof document === "undefined" || !document.head || typeof document.getElementById !== "function") return;
+      if (!document.getElementById("arc-codeview-style")) {
+        var st = document.createElement("style");
+        st.id = "arc-codeview-style";
+        st.textContent = ".md-code-block,pre, [class*=\"programPanel\"], [class*=\"ioCard\"], [class*=\"terminal\"]{border:1px solid var(--dsw-alias-border-l2, #d2cdc2);border-radius:10px;background:var(--dsw-alias-markdown-code-block, #f4f2ed);overflow:hidden} .md-code-block pre, [class*=\"programSource\"] pre, [class*=\"ioCard\"]{font-family:\"Geist Mono\",ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.55} .arc-run-btn{margin:6px 8px;padding:3px 10px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2,#d2cdc2);background:var(--dsw-alias-bg-layer-1,#faf9f6);color:var(--dsw-alias-label-primary,#26231f);font:500 12px/18px Geist,system-ui,sans-serif;cursor:pointer} .arc-run-btn:hover{background:var(--dsw-alias-interactive-bg-hover,#ece9e2)} .arc-run-out{margin:0 8px 8px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-1,#faf9f6);color:var(--dsw-alias-label-secondary,#645e55);font:12px/18px \"Geist Mono\",ui-monospace,Consolas,monospace;white-space:pre-wrap;max-height:220px;overflow:auto}";
+        document.head.appendChild(st);
+      }
+      if (typeof window !== "undefined") {
+        window.__ARC_RUN_COMMAND__ = function (command, language) {
+          return fetch("/api/arc-core/command/run", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ command: String(command || ""), shell: String(language || "") })
+          }).then(function (r) { return r.json(); });
+        };
+      }
+      var attach = function (root) {
+        if (!root || !root.querySelectorAll) return;
+        var blocks = root.querySelectorAll("pre, [class*=\"commandInput\"], [class*=\"programSource\"], [class*=\"ioText\"]");
+        for (var i = 0; i < blocks.length; i++) {
+          var el = blocks[i];
+          if (el.getAttribute("data-arc-run-ready") === "true") continue;
+          var text = (el.innerText || el.textContent || "").trim();
+          if (!text || text.length > 16000) continue;
+          el.setAttribute("data-arc-run-ready", "true");
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "arc-run-btn";
+          btn.textContent = "Run";
+          btn.addEventListener("click", function (ev) {
+            var host = ev.currentTarget.parentElement;
+            var src = host && (host.querySelector("pre, [class*=\"commandInput\"], [class*=\"programSource\"], [class*=\"ioText\"]") || host);
+            var command = ((src && (src.innerText || src.textContent)) || "").trim();
+            var out = host.querySelector(".arc-run-out");
+            if (!out) {
+              out = document.createElement("pre");
+              out.className = "arc-run-out";
+              host.appendChild(out);
+            }
+            out.textContent = "Running…";
+            window.__ARC_RUN_COMMAND__(command, "").then(function (res) {
+              out.textContent = (res && (res.stdout || res.stderr || res.error)) || "No output";
+            }).catch(function (err) {
+              out.textContent = String(err && err.message || err);
+            });
+          });
+          if (el.parentElement) el.parentElement.appendChild(btn);
+        }
+      };
+      attach(document);
+      if (typeof MutationObserver === "function") {
+        var obs = new MutationObserver(function () { attach(document); });
+        obs.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    }
+    exports.startCodeView = startCodeView;
     exports.apply = function apply(ctx) {
       exports.choose = function (id) {
         if (!SKINS[id]) return;
@@ -1716,6 +1773,7 @@ window.__ModuleLoader__.load({
       }, "theme-pair: attribute cleanup");
       applySkin(ctx, readSkin());
       startWatcher();
+      startCodeView();
       if (typeof window !== "undefined") {
         window.arcPlayIntro = playArcIntro;
         if (!introPlayed) {

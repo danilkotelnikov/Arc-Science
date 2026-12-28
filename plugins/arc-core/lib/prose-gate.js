@@ -16,6 +16,8 @@
 // SPEC is the one specification. Another implementation (Rust, Python) reads these lines and must pass
 // test/prose-gate.cases.txt. English only: Russian needs its own lists.
 
+import { stripProseCodeAndUrls, isGostStructuralLine, isGostRangeAt, loadSharedLexicon } from './prose-voice.js';
+
 export const SPEC = `
 neg_adv     not never
 neg_det     no nothing nobody none
@@ -47,7 +49,10 @@ artifact    model models network networks weights checkpoint checkpoints version
 sure_form   not-done none-done no-result not-yet un-done done-nothing yet-to-be still-to-do
 ru_fill     был была было были ещё еще так и ни разу конца
 ru_work     обуч провер протестир тестир запуск запуст запущ провод провед измер реализ постро выполн оцен валидир опублик публик сравн собр внедр заверш разработ созда рассчит смоделир моделир сдела отлаж
-ru_adverse  ошиб утеч сбо сомнен проблем инцидент жалоб уязвим
+ru_adverse  ошиб утеч сбо сомнен сомнева проблем инцидент жалоб уязвим
+ru_null_noun побочн эффект различи отличи изменен сигнал токсичн корреляц взаимодейств реакц признак мутац улучшен ухудшен нарушен отклон
+ru_observe  обнаруж выявл найде установ наблюд зафиксир отмеч
+ru_modal    нужно необходимо следует предстоит должна должно должны должен может могут
 present_aux is are
 null_noun   adverse event events effect effects difference differences change changes signal signals toxicity association associations correlation correlations interaction interactions reaction reactions sign signs mutation mutations increase decrease improvement improvements
 other_actor groups studies labs teams competitors others literature researchers investigators papers
@@ -72,7 +77,7 @@ ru_cond     если когда пока до после перед прежде
 ru_rel      который которая которое которые которых которой которым чтобы
 prep        of on in for with from at by across under over about into within than
 stop       that this with from have been were they their there which what when will would could should also only into over under more most than then them these those each every some such very much many about after before does make made
-weights     SELF_UNDERCUT=3 OVERCLAIM=5 MIXED_SCRIPT=3
+weights     SELF_UNDERCUT=3 OVERCLAIM=5 MIXED_SCRIPT=3 TYPOGRAPHY_EMDASH=2 TYPOGRAPHY_MIDDLE_DOT=2 ANTITHESIS=2 REFUSED_WORD=2 RU_INANIMATE_PASSIVE=2 RU_PARTICIPIAL_TAIL=1 RU_CALQUE=2 LANGUAGE_SWITCH=2 NARRATIVE_CONTRADICTION=5
 `;
 
 function parseSpec(spec) {
@@ -367,15 +372,36 @@ function undercutsRu(t, opens = new Set()) {
     return false;
   };
   const relBefore = (a) => { for (let k = Math.max(0, a - 3); k < a; k += 1) if (has(L.ru_rel, k)) return true; return false; };
-  const push = (form, a, b, exc = null) => add(form, a, b, exc || (condNear(a, b) ? 'procedure' : relBefore(a) ? 'restriction' : null), null, clauseStart(a));
+  // Bounded 6-token lookback keeps runtime strictly O(n) on long single-clause inputs.
+  const isRuAdv = (w) => Boolean(w) && startsWithAny(w, L.ru_adverse) && !w.startsWith('сбор');
+  const isRuNullSubj = (w) => Boolean(w) && (isRuAdv(w) || startsWithAny(w, L.ru_null_noun));
+  const nullNearRu = (a, b, isNotYetAbsent = false) => {
+    const lo = Math.max(clauseStart(a), a - 6);
+    if (isNotYetAbsent) {
+      for (let k = lo; k <= Math.min(t.length - 1, b + 3); k += 1) if (isRuAdv(t[k])) return true;
+      return false;
+    }
+    const verb = t[b] || '';
+    if (!verb.startsWith('измер') && !startsWithAny(verb, L.ru_observe)) return false;
+    for (let k = lo; k < a; k += 1) if (isRuNullSubj(t[k])) return true;
+    return false;
+  };
+  const push = (form, a, b, exc = null) => {
+    const soft = !exc && count('other', clauseStart(a), a) > 0 ? 'other-group' : null;
+    add(form, a, b, exc || (condNear(a, b) ? 'procedure' : relBefore(a) ? 'restriction' : null), soft, clauseStart(a));
+  };
   for (let i = 0; i < t.length && !full(); i += 1) {
     const w = t[i];
-    if (has(L.ru_now, i) && (t[i + 1] === 'не' || t[i + 1] === 'нет')) push('ru-not-yet', i, i + 1);
+    if (has(L.ru_now, i) && (t[i + 1] === 'не' || t[i + 1] === 'нет')) {
+      const subUntil = w === 'пока' && t[i + 1] === 'не' && opens.has(i) && !(startsWithAny(t[i + 2], L.ru_work) && endsWithAny(t[i + 2], L.ru_done_end));
+      const exc = subUntil ? 'procedure' : (t[i + 1] === 'нет' && nullNearRu(i, i + 1, true)) ? 'null-result' : null;
+      push('ru-not-yet', i, i + 1, exc);
+    }
     if (w === 'до' && t[i + 1] === 'сих' && t[i + 2] === 'пор' && t[i + 3] === 'не') push('ru-not-yet', i, i + 3);
     if (w === 'не') {
       let k = i + 1; let n = 0;
       while (n < 3 && has(L.ru_fill, k)) { k += 1; n += 1; }
-      if (startsWithAny(t[k], L.ru_work) && endsWithAny(t[k], L.ru_done_end)) push('ru-not-done', i, k);
+      if (startsWithAny(t[k], L.ru_work) && endsWithAny(t[k], L.ru_done_end)) push('ru-not-done', i, k, nullNearRu(i, k, false) ? 'null-result' : null);
     }
     // "Результатов нет" is missing work; "утечек нет", "нет сомнений" report an absent harm or doubt (F101): a mark
     if (has(L.ru_absent, i)) {
@@ -480,6 +506,96 @@ function overclaims(tok, sentence, hits, denied) {
     const near = [];
     for (let j = Math.max(0, i - 6); j <= Math.min(t.length - 1, i + 6); j += 1) if (sameClause(Math.min(i, j), Math.max(i, j), true)) near.push(t[j]);
     if (sets.some((nouns) => nouns.size === 0 || near.some((w) => nouns.has(w)))) out.push({ form: 'denied-by-facts', a: i, b: i });
+  }
+  return out;
+}
+
+// Russian OVERCLAIM parity: tracks denied ru_work stems + clause head-noun prefixes (first 5 Cyrillic chars).
+const RU_WORK_STEMS = [...L.ru_work];
+const RU_DENIAL_FORMS = new Set(['ru-not-done', 'ru-not-yet', 'ru-no-result']);
+const RU_RESULT_WORK_MAP = new Map([
+  ['обучени', 'обуч'],
+  ['проверк', 'провер'],
+  ['тестировани', 'тестир'],
+  ['бенчмарк', 'запуст'],
+  ['валидаци', 'валидир'],
+  ['измерени', 'измер'],
+  ['публикаци', 'публик'],
+  ['оценк', 'оцен'],
+  ['сравнени', 'сравн'],
+]);
+const ruWorkStem = (w) => (w ? RU_WORK_STEMS.find((s) => w.startsWith(s)) || null : null);
+const ruNounKey = (w) => (w.length >= 5 ? w.slice(0, 5) : w);
+const ruHeadNouns = (words) => words.filter((w) => w.length >= 4 && CYR.test(w)
+  && !L.ru_fill.has(w) && !L.ru_now.has(w) && !L.ru_cond.has(w) && !L.ru_rel.has(w)
+  && !L.ru_absent.has(w) && !L.ru_modal.has(w) && !L.ru_only.has(w)
+  && w !== 'не' && w !== 'нет' && w !== 'быть' && w !== 'была' && w !== 'было' && w !== 'были'
+  && !ruWorkStem(w)).map(ruNounKey);
+const CLAUSE_RU = /[,;:]\s+|\s+(?:и|но|а|однако)\s+/i;
+
+function deniedByRu(factsText) {
+  const byStem = new Map();
+  let n = 0;
+  const raw = String(factsText || '');
+  if (!CYR.test(raw)) return byStem;
+  for (const sentence of raw.split(/\n+/).flatMap((l) => l.split(SENTENCE_END))) {
+    if (!CYR.test(sentence)) continue;
+    const before = [];
+    for (const clause of sentence.split(CLAUSE_RU)) {
+      const tok = tokensRu(clause);
+      const t = tok.words;
+      for (const h of undercutsRu(t, tok.opens)) {
+        if (!RU_DENIAL_FORMS.has(h.form) || (h.why && h.why !== 'subject')) continue;
+        const spanEnd = h.form === 'ru-not-yet' ? Math.min(t.length, h.b + 3) : h.b + 1;
+        const span = t.slice(h.a, spanEnd);
+        let stem = null;
+        for (const w of span) {
+          stem = ruWorkStem(w);
+          if (stem) break;
+        }
+        if (!stem && h.form === 'ru-no-result') {
+          for (const w of span) {
+            for (const [pref, mapped] of RU_RESULT_WORK_MAP) {
+              if (w.startsWith(pref)) { stem = mapped; break; }
+            }
+            if (stem) break;
+          }
+        }
+        if (!stem) continue;
+        let nouns = ruHeadNouns(t.slice(0, h.a));
+        if (!nouns.length) nouns = ruHeadNouns(t.slice(h.b + 1));
+        if (!nouns.length) nouns = before;
+        if (n >= MAX_DENIALS) { byStem.truncated = true; return byStem; }
+        if (!byStem.has(stem)) byStem.set(stem, []);
+        byStem.get(stem).push(new Set(nouns));
+        n += 1;
+      }
+      before.push(...ruHeadNouns(t));
+    }
+  }
+  return byStem;
+}
+
+function overclaimsRu(tok, sentence, hits, deniedRu) {
+  const out = [];
+  if (!deniedRu.size) return out;
+  const t = tok.words;
+  const sameClause = (a, b, unsureFlag) => (tok.shifted ? unsureFlag : !/[,;:]/.test(sentence.slice(tok.at[a], tok.at[b])));
+  for (let i = 0; i < t.length; i += 1) {
+    if (hits.some((h) => i >= h.a && i <= h.b)) continue;
+    const w = t[i];
+    const stem = ruWorkStem(w);
+    if (!stem || !endsWithAny(w, L.ru_done_end)) continue;
+    const sets = deniedRu.get(stem);
+    if (!sets) continue;
+    if ([1, 2, 3].some((n) => ['не', 'нет', 'ни', 'пока'].includes(t[i - n]))) continue;
+    if ([1, 2, 3].some((n) => L.ru_modal.has(t[i - n]) || (t[i - n] === 'быть' && L.ru_modal.has(t[i - n - 1])))) continue;
+    if ([1, 2, 3, 4].some((n) => L.ru_cond.has(t[i - n]) && sameClause(i - n, i, false))) continue;
+    const nearKeys = [];
+    for (let j = Math.max(0, i - 6); j <= Math.min(t.length - 1, i + 6); j += 1) {
+      if (j !== i && sameClause(Math.min(i, j), Math.max(i, j), true)) nearKeys.push(ruNounKey(t[j]));
+    }
+    if (sets.some((nouns) => nouns.size === 0 || nearKeys.some((k) => nouns.has(k)))) out.push({ form: 'denied-by-facts', a: i, b: i });
   }
   return out;
 }
@@ -635,7 +751,8 @@ export function sentences(text, { zone = 'public' } = {}) {
 export function check(text, { zone = 'public', facts = '', overclaim = 'review' } = {}) {
   const findings = [];
   const denied = deniedBy(facts);
-  if (denied.truncated) {
+  const deniedRu = deniedByRu(facts);
+  if (denied.truncated || deniedRu.truncated) {
     findings.push({ line: 0, rule: 'FACTS_TRUNCATED', form: 'denials', severity: overclaim, sentence: '', span: `more than ${MAX_DENIALS} denials`,
       allowed: `Shorten the facts. Denials after the first ${MAX_DENIALS} are not read, so OVERCLAIM cannot see them.` });
   }
@@ -679,6 +796,11 @@ export function check(text, { zone = 'public', facts = '', overclaim = 'review' 
       }
       for (const h of overclaims(r.en, sentence, r.enHits, denied)) {   // OVERCLAIM reads English facts on the Latin words
         findings.push({ line: no, rule: 'OVERCLAIM', form: h.form, severity: overclaim, sentence: sentence.trim(), span: spanText(sentence, r.en, h), allowed: 'State only what the facts support. The facts deny this word for this subject.' });
+      }
+      if (r.ru && deniedRu.size) {
+        for (const h of overclaimsRu(r.ru, sentence, r.ruHits, deniedRu)) {
+          findings.push({ line: no, rule: 'OVERCLAIM', form: h.form, severity: overclaim, sentence: sentence.trim(), span: spanText(sentence, r.ru, h), allowed: 'Утверждайте только то, что подтверждено фактами. Факты отрицают выполнение этого действия.' });
+        }
       }
       if (r.words) before = true;
     }
@@ -756,4 +878,592 @@ export function verifyRewrite(original, rewrite, { facts = '', zone = 'public' }
   for (const s of sentences(original, { zone })) if (s.zone !== 'limits' && s.held.some((c) => !kept.includes(flat(c)))) reasons.push(`removed marked sentence: ${s.sentence}`);
   if (!String(rewrite ?? '').trim()) reasons.push('empty rewrite');
   return { ok: reasons.length === 0, reasons, before: before.points, after: after.points };
+}
+
+// =============================================================================
+// Bilingual narrative, typography, calque & contradiction gates (28.XII.2026)
+// =============================================================================
+
+// Built from pairs so source scanners never treat rule tables as promotional prose (parity with arc_rules.rs).
+const CORE_REFUSED_EN = [
+  ['lever', 'age'],
+  ['un', 'lock'],
+  ['holis', 'tic'],
+  ['seam', 'lessly'],
+  ['paradigm ', 'shift'],
+  ['game-', 'changer'],
+  ['del', 've'],
+  ['tapes', 'try'],
+].map(([a, b]) => `${a}${b}`);
+
+const EN_ANTITHESIS_RES = [
+  { form: 'en-not-but', re: /\b(?:is|are|was|were)\s+not\s+[^,.;\n]{1,50},\s*(?:but|it\s+is|it's)\b/gi },
+  { form: 'en-rather-than', re: /\brather\s+than\b/gi },
+  { form: 'en-instead-of', re: /\binstead\s+of\b/gi },
+  { form: 'en-not-just', re: /\bnot\s+(?:just|merely|simply)\b/gi },
+  { form: 'en-x-not-y', re: /(?<![A-Za-z0-9-])[A-Za-z0-9'-]+\s*,\s*not\s+(?!(?:yet|if|when|because|only|necessarily|even|still|always|before|after|until|unless|that|for\s+long)\b)[A-Za-z][A-Za-z0-9'-]*/gi },
+];
+
+const RU_ANTITHESIS_RES = [
+  { form: 'ru-a-ne', re: /,\s*а\s+не\s+[а-яёa-z0-9-]+/gi },
+  { form: 'ru-ne-a', re: /(?<![а-яёa-z0-9-])не\s+[^,.;:!?\n]{1,50},\s*а\s+/gi },
+];
+
+const RU_INANIMATE_PASSIVE_RE = /(?<![а-яё])(?:моделью|сетью|нейросетью|алгоритмом|программой|модулем|платформой|блоком|генератором|роутером|маршрутизатором|кодировщиком|слоем|декодером|решателем|системой|инструментом|скриптом)\s+[а-яё]+(?:ется|ются|ается|яется|уется|аны|ены|оны|аты)(?![а-яё])/gi;
+const RU_PARTICIPIAL_TAIL_RE = /,\s*(?:обеспечивая|позволяя|демонстрируя|гарантируя|открывая|формируя|создавая|улучшая|повышая|снижая|облегчая|предоставляя)(?![а-яё])/gi;
+
+// Core narrator EN->RU calques (error severity).
+const NARRATOR_CALQUES_RU = [
+  { re: /(?<![а-яё])со-сворачив[а-яё]*/gi, preferred: 'кофолдинг' },
+  { re: /(?<![а-яё])совместн[а-яё]*\s+сворачив[а-яё]*/gi, preferred: 'кофолдинг' },
+  { re: /(?<![а-яё])(?:ии-пакет|ии-дизайн|ии-инструмент)[а-яё]*/gi, preferred: 'AI-модели / AI-библиотеки' },
+  { re: /(?<![а-яё])сух(?:ой|ого|им|ому|ом)\s+прогон[а-яё]*/gi, preferred: 'проверочный запуск без обучения (zero-shot dry run)' },
+  { re: /(?<![а-яё])воздержан[а-яё]*(?:\s+модел[а-яё]*)?/gi, preferred: 'селективный отказ от предсказания (selective abstention)' },
+  { re: /(?<![а-яё])репер[а-яё]*\s+карчера/gi, preferred: 'усреднение матриц ориентации на SO(3) (Karcher mean)' },
+  { re: /(?<![а-яё])ствол[а-яё]*\s+модел[а-яё]*/gi, preferred: 'базовое ядро модели (model trunk)' },
+  { re: /(?<![а-яё])обучен[а-яё]*\s+ствола/gi, preferred: 'обучение базового ядра модели' },
+  { re: /(?<![а-яё])(?:в\s+стволе|со\s+стволом|от\s+ствола|из\s+ствола)(?![а-яё])/gi, preferred: 'базовое ядро модели (model trunk)' },
+  { re: /(?<![а-яё])оракул[а-яё]*/gi, preferred: 'точный решатель / эталонный расчёт' },
+  { re: /(?<![а-яё])ионн[а-яё]*\s+шлюз[а-яё]*/gi, preferred: 'модуль самосогласованного ионного равновесия' },
+  { re: /(?<![а-яё])контрольн[а-яё]*\s+прогонк[а-яё]*/gi, preferred: 'проверочный запуск без обучения (zero-shot dry run)' },
+  { re: /(?<![а-яё])невозвратн[а-яё]*\s+предвиден[а-яё]*/gi, preferred: 'упреждающая оценка по оператору Хашимото' },
+  { re: /(?<![а-яё])байесовск[а-яё]*\s+разрез[а-яё]*/gi, preferred: 'модульное байесовское разделение (cut-posterior)' },
+];
+
+const escapeRegExp = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function lineOfIndex(text, idx) {
+  let line = 1;
+  for (let i = 0; i < idx && i < text.length; i += 1) if (text.charCodeAt(i) === 10) line += 1;
+  return line;
+}
+
+function lineTextAt(text, idx) {
+  const start = text.lastIndexOf('\n', idx) + 1;
+  const end = text.indexOf('\n', idx);
+  return text.slice(start, end === -1 ? text.length : end);
+}
+
+// Strip quoted phrases and parenthetical glosses (e.g. "(кофолдинг)", "(model trunk)") before language-switch checks.
+const stripParentheticalAndQuotes = (s) => String(s)
+  .replace(/\([^()\n]{1,60}\)/g, ' ')
+  .replace(/["'«»“”][^"'«»“”\n]{1,80}["'«»“”]/g, ' ');
+
+const EN_FUNC_WORDS = new Set(['the', 'is', 'are', 'was', 'were', 'has', 'have', 'had', 'been', 'not', 'and', 'but', 'with', 'from', 'for', 'this', 'that', 'these', 'those', 'which', 'will', 'would', 'cannot', 'failed', 'passed', 'broken', 'modules', 'remaining', 'tests', 'all', 'into', 'over', 'under', 'only', 'also']);
+
+function findLanguageSwitch(sentence) {
+  const clean = stripParentheticalAndQuotes(sentence);
+  const enWords = clean.match(/[A-Za-z]+/g) || [];
+  const cyrWords = clean.match(/[А-Яа-яЁё]+/g) || [];
+  if (enWords.length < 3 || cyrWords.length < 3) return null;
+  const lowerEnCount = enWords.filter((w) => w === w.toLowerCase()).length;
+  const enFuncCount = enWords.filter((w) => EN_FUNC_WORDS.has(w.toLowerCase())).length;
+  if (cyrWords.length >= 3 && enFuncCount >= 1 && lowerEnCount >= 2) {
+    // Report the minority clause span as the leak.
+    const dominant = enWords.length >= cyrWords.length ? 'en' : 'ru';
+    const span = dominant === 'en' ? cyrWords.slice(0, 4).join(' ') : enWords.slice(0, 4).join(' ');
+    return { form: `${dominant}-switch`, span };
+  }
+  return null;
+}
+
+// ---- Narrative contradiction patterns ----
+const CLEAN_CLAIM_RES = [
+  { form: 'ok-true', re: /\bok\s*:\s*true\b/gi },
+  { form: 'gate-verified', re: /\bG[0-5]\s*:\s*verified\b/gi },
+  { form: 'all-passed', re: /\ball\s+(?:tests?|checks?|gates?|lanes?|suites?|probes?|builds?)\s+(?:passed|pass|verified|green|succeeded|completed)\b/gi },
+  { form: 'all-passed-short', re: /\ball\s+passed\b/gi },
+  { form: 'verified', re: /\bverified\b/gi },
+  { form: 'clean-pass', re: /\bclean(?:ly)?\s+(?:pass(?:ed)?|completed?|run|verified)\b/gi },
+  { form: 'pct-pass', re: /\b100%\s+(?:pass(?:ed|ing)?|verified|green|complete)\b/gi },
+  { form: 'zero-errors', re: /\bzero\s+(?:errors?|failures?|defects?)\b/gi },
+  { form: 'ru-done', re: /(?<![а-яё])(?:успешно\s+)?выполнено(?![а-яё])/gi },
+  { form: 'ru-verified', re: /(?<![а-яё])успешно\s+проверено(?![а-яё])/gi },
+  { form: 'ru-all-passed', re: /(?<![а-яё])все\s+(?:тесты|проверки|ворота|задачи|сборки|дорожки)\s+(?:пройдены|прошли|успешны|выполнены|зелёные|зеленые)(?![а-яё])/gi },
+  { form: 'ru-no-errors', re: /(?<![а-яё])(?:ошибок|сбоев)\s+нет(?![а-яё])/gi },
+];
+
+const CLAIM_NEGATION_BEFORE_RE = /(?:un-?|(?:not|never|cannot\s+be|to\s+be|pending|failed\s+to|partially|needs?\s+to\s+be|must\s+be|if|once|before|unless|until|without|downgraded\s+from|rejected|refused|blocked|instead\s+of|no\s+longer|не|никогда\s+не|частично|отклонено|отозвано|заблокировано)\s+(?:G[0-5]\s*:\s*)?)$/i;
+
+const FAILURE_EVIDENCE_RES = [
+  { form: 'http-402', re: /(?:\b(?:API\s+Error|HTTP|status|error|code)[:\s=]+402\b|\b402\s+(?:No\s+Docker\s+Inference|Payment\s+Required|credits?)\b|(?<![A-Za-z0-9_./:-])\b402\b(?![\d/.\w-]|\s*(?:ms|s|px|mm|kb|mb|gb|kib|mib|bytes?|lines?|tokens?|tests?|cases?|words?|rows?|items?|files?|dirs?|chars?|%|pts?)\b))/gi },
+  { form: 'http-401', re: /(?:\b(?:API\s+Error|HTTP|status|error|code)[:\s=]+401\b|\b401\s+(?:Unauthorized|auth)\b|(?<![A-Za-z0-9_./:-])\b401\b(?![\d/.\w-]|\s*(?:ms|s|px|mm|kb|mb|gb|kib|mib|bytes?|lines?|tokens?|tests?|cases?|words?|rows?|items?|files?|dirs?|chars?|%|pts?)\b))/gi },
+  { form: 'permission-denied', re: /\bpermission\s+denied\b/gi },
+  { form: 'timed-out', re: /\b(?:timed\s+out|ETIMEDOUT|timeout\s+exceeded)\b/gi },
+  { form: 'unknown-agent', re: /\bunknown\s+agent\b/gi },
+  { form: 'files-zero', re: /\bfiles\s*=\s*0\b/gi },
+  { form: 'unrecognized-model', re: /\bunrecognized_model\b/gi },
+  { form: 'lock-file', re: /\block\s+file\b/gi },
+  { form: 'workspace-missing', re: /cannot\s+access\s+['"]?\/workspace\b/gi },
+  { form: 'exit-nonzero', re: /\bexit(?:ed\s+with)?\s+(?:code\s+)?[1-9]\d*\b/gi },
+  { form: 'ok-false', re: /\bok\s*:\s*false\b/gi },
+  { form: 'stub-ready', re: /\b(?:spec-planner\s+ready|oss-lane-ready|lido-lane-ready|se3-chirality-check\s+ready)\b/gi },
+  { form: 'expand-stub', re: /\bEXPAND=/g },
+];
+
+const CLAIMED_RATIO_RE = /(\d+)\s*\/\s*(\d+)\s+(tests?|checks?|gates?|lanes?|suites?|probes?|тест[а-яё]*|провер[а-яё]*|дорож[а-яё]*)/gi;
+const CLAIMED_ALL_N_RE = /\b(?:all|все)\s+(\d+)\s+(tests?|checks?|gates?|lanes?|suites?|probes?|тест[а-яё]*|провер[а-яё]*|дорож[а-яё]*)\s+(?:passed|pass|verified|green|succeeded|пройдены|прошли|выполнены)/gi;
+const OBSERVED_PASS_FAIL_RE = /(?:ℹ\s*fail\s+([1-9]\d*)|\bfailed\s*[:=]\s*([1-9]\d*)|\b([1-9]\d*)\s+fail(?:ed|ures?)\b|\bпровален[а-яё]*\s*[:=]?\s*([1-9]\d*))/gi;
+const OBSERVED_NODE_PASS_RE = /(?:ℹ\s*pass\s+(\d+)|\b(\d+)\s+passed\b|\bpass(?:ed)?\s*[:=]\s*(\d+))/gi;
+const OBSERVED_NODE_TOTAL_RE = /(?:ℹ\s*tests\s+(\d+)|\btests?\s*[:=]\s*(\d+))/gi;
+
+const normalizeCountNoun = (raw) => {
+  const s = String(raw || '').toLowerCase();
+  if (s.startsWith('test') || s.startsWith('тест')) return 'tests';
+  if (s.startsWith('check') || s.startsWith('провер')) return 'checks';
+  if (s.startsWith('gate') || s.startsWith('ворот')) return 'gates';
+  if (s.startsWith('lane') || s.startsWith('дорож')) return 'lanes';
+  if (s.startsWith('suite')) return 'suites';
+  if (s.startsWith('probe')) return 'probes';
+  return s;
+};
+
+/**
+ * Detect narrative contradictions: clean completion claims paired with failure evidence,
+ * or mismatched claimed-vs-observed test/lane counts.
+ */
+export function checkNarrativeContradictions(text, { observed = null, claimed = null } = {}) {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  const findings = [];
+  if (!raw.trim()) return findings;
+
+  // 1. Collect non-negated clean completion claims.
+  const claims = [];
+  for (const { form, re } of CLEAN_CLAIM_RES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(raw))) {
+      const before = raw.slice(Math.max(0, m.index - 28), m.index);
+      if (CLAIM_NEGATION_BEFORE_RE.test(before)) continue;
+      // Avoid matching JSON key names like `"verified": false` or `verified=false`.
+      const after = raw.slice(m.index + m[0].length, m.index + m[0].length + 14);
+      if (/^["']?\s*[:=]\s*(?:false|0|no|failed|blocked|null)\b/i.test(after)) continue;
+      claims.push({ form, text: m[0], index: m.index, line: lineOfIndex(raw, m.index) });
+    }
+  }
+
+  // 2. Collect failure evidence in text (and optional structured observed object).
+  const failures = [];
+  for (const { form, re } of FAILURE_EVIDENCE_RES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(raw))) {
+      // Skip explicit "0 failures" / "line 402" false alarms.
+      const before = raw.slice(Math.max(0, m.index - 12), m.index);
+      if ((form === 'http-401' || form === 'http-402') && /\b(?:line|lines|str|row|col|port|id|#|section)\s*$/i.test(before)) continue;
+      failures.push({ form, text: m[0].trim(), index: m.index, line: lineOfIndex(raw, m.index) });
+    }
+  }
+  if (observed && typeof observed === 'object') {
+    if (observed.ok === false) failures.push({ form: 'observed-ok-false', text: 'ok=false', index: 0, line: 1 });
+    if (typeof observed.verdict === 'string' && /^(?:failed|blocked|unmet|rejected)$/i.test(observed.verdict)) {
+      failures.push({ form: 'observed-verdict', text: `verdict=${observed.verdict}`, index: 0, line: 1 });
+    }
+    if (typeof observed.gateG1 === 'string' && /^(?:failed|blocked|unmet|rejected)$/i.test(observed.gateG1)) {
+      failures.push({ form: 'observed-g1', text: `G1=${observed.gateG1}`, index: 0, line: 1 });
+    }
+    if (Number(observed.exitCode) > 0) failures.push({ form: 'exit-nonzero', text: `exitCode=${observed.exitCode}`, index: 0, line: 1 });
+    if (Number(observed.failed) > 0) failures.push({ form: 'observed-failed', text: `failed=${observed.failed}`, index: 0, line: 1 });
+    if (observed.files === 0) failures.push({ form: 'files-zero', text: 'files=0', index: 0, line: 1 });
+    if (Array.isArray(observed.laneOutcomes)) {
+      const badLanes = observed.laneOutcomes.filter((l) => l && (l.ok === false || /^(?:failed|blocked)$/i.test(String(l.status || '')))).length;
+      if (badLanes > 0) failures.push({ form: 'observed-lane-failures', text: `${badLanes} lane(s) failed`, index: 0, line: 1 });
+    }
+    if (Array.isArray(observed.failures)) {
+      for (const f of observed.failures) failures.push({ form: 'observed-failure', text: String(f), index: 0, line: 1 });
+    }
+  }
+
+  if (claims.length && failures.length) {
+    const firstClaim = claims[0];
+    const seenFail = new Set();
+    const failSummary = [];
+    for (const f of failures) {
+      if (!seenFail.has(f.form)) {
+        seenFail.add(f.form);
+        failSummary.push(f.text);
+      }
+      if (failSummary.length >= 4) break;
+    }
+    findings.push({
+      line: firstClaim.line,
+      rule: 'NARRATIVE_CONTRADICTION',
+      form: 'claim-vs-failure',
+      severity: 'error',
+      sentence: lineTextAt(raw, firstClaim.index).trim().slice(0, 240),
+      span: `${firstClaim.text} vs ${failSummary.join(', ')}`,
+      allowed: 'State the actual failure status and evidence; do not report completion or verification when failures exist.',
+    });
+  }
+
+  // 3. Collect claimed ratios and compare with observed ratios/counts in text or options.
+  const ratioByNoun = new Map();
+  CLAIMED_RATIO_RE.lastIndex = 0;
+  let rm;
+  while ((rm = CLAIMED_RATIO_RE.exec(raw))) {
+    const pass = Number(rm[1]);
+    const total = Number(rm[2]);
+    const noun = normalizeCountNoun(rm[3]);
+    const entry = { pass, total, text: rm[0], line: lineOfIndex(raw, rm.index), index: rm.index };
+    if (!ratioByNoun.has(noun)) ratioByNoun.set(noun, []);
+    ratioByNoun.get(noun).push(entry);
+  }
+  CLAIMED_ALL_N_RE.lastIndex = 0;
+  while ((rm = CLAIMED_ALL_N_RE.exec(raw))) {
+    const n = Number(rm[1]);
+    const noun = normalizeCountNoun(rm[2]);
+    const entry = { pass: n, total: n, text: rm[0], line: lineOfIndex(raw, rm.index), index: rm.index };
+    if (!ratioByNoun.has(noun)) ratioByNoun.set(noun, []);
+    ratioByNoun.get(noun).push(entry);
+  }
+
+  const emittedMismatch = new Set();
+  const pushMismatch = (line, index, span) => {
+    if (emittedMismatch.has(span)) return;
+    emittedMismatch.add(span);
+    findings.push({
+      line,
+      rule: 'NARRATIVE_CONTRADICTION',
+      form: 'count-mismatch',
+      severity: 'error',
+      sentence: lineTextAt(raw, index).trim().slice(0, 240),
+      span,
+      allowed: 'Reconcile claimed and observed test, check, or lane counts so every reported number matches measured output.',
+    });
+  };
+
+  for (const [noun, entries] of ratioByNoun) {
+    if (entries.length >= 2) {
+      const uniq = new Set(entries.map((e) => `${e.pass}/${e.total}`));
+      if (uniq.size > 1) {
+        const a = entries[0];
+        const b = entries.find((e) => `${e.pass}/${e.total}` !== `${a.pass}/${a.total}`);
+        pushMismatch(a.line, a.index, `${noun}: ${a.text} vs ${b.text}`);
+      }
+    }
+    const cleanEntry = entries.find((e) => e.total > 0 && e.pass === e.total);
+    if (cleanEntry) {
+      OBSERVED_PASS_FAIL_RE.lastIndex = 0;
+      const fm = OBSERVED_PASS_FAIL_RE.exec(raw);
+      if (fm) {
+        const failN = Number(fm[1] || fm[2] || fm[3] || fm[4]);
+        if (failN > 0) pushMismatch(cleanEntry.line, cleanEntry.index, `${cleanEntry.text} vs ${failN} failed`);
+      }
+      if (noun === 'tests') {
+        OBSERVED_NODE_PASS_RE.lastIndex = 0;
+        const pm = OBSERVED_NODE_PASS_RE.exec(raw);
+        const obsPass = pm ? Number(pm[1] || pm[2] || pm[3]) : null;
+        OBSERVED_NODE_TOTAL_RE.lastIndex = 0;
+        const tm = OBSERVED_NODE_TOTAL_RE.exec(raw);
+        const obsTotal = tm ? Number(tm[1] || tm[2]) : null;
+        if (obsPass !== null && obsPass !== cleanEntry.pass) {
+          pushMismatch(cleanEntry.line, cleanEntry.index, `${cleanEntry.text} vs observed pass ${obsPass}`);
+        } else if (obsTotal !== null && obsTotal !== cleanEntry.total) {
+          pushMismatch(cleanEntry.line, cleanEntry.index, `${cleanEntry.text} vs observed total ${obsTotal}`);
+        }
+      }
+    }
+  }
+
+  // Structured claimed vs observed comparison (caller-provided counts + laneOutcomes).
+  if (claimed && observed && typeof claimed === 'object' && typeof observed === 'object') {
+    for (const key of Object.keys(claimed)) {
+      if (!(key in observed)) continue;
+      if (Number(claimed[key]) !== Number(observed[key])) {
+        pushMismatch(1, 0, `${key}: claimed ${claimed[key]} vs observed ${observed[key]}`);
+      }
+    }
+  }
+  if (Array.isArray(observed?.laneOutcomes)) {
+    const obsPass = observed.laneOutcomes.filter((l) => l && l.ok === true).length;
+    const obsTotal = observed.laneOutcomes.length;
+    for (const e of ratioByNoun.get('lanes') || []) {
+      if (e.pass !== obsPass || e.total !== obsTotal) {
+        pushMismatch(e.line, e.index, `lanes: ${e.text} vs observed ${obsPass}/${obsTotal}`);
+      }
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Mandatory bilingual EN/RU prose, typography, calque, script-leak, and narrative-consistency gate.
+ * Combines `check()` (SELF_UNDERCUT, OVERCLAIM, MIXED_SCRIPT, UNSURE_ABSENCE) with:
+ *   - TYPOGRAPHY_EMDASH (U+2014 in prose; GOST U+2013 numeric/structural/bib slots allowed)
+ *   - TYPOGRAPHY_MIDDLE_DOT (spaced U+00B7 metadata delimiter)
+ *   - ANTITHESIS (EN "X, not Y" / "rather than" / "instead of"; RU ", а не" / "не ..., а ...")
+ *   - REFUSED_WORD (built-in stems + shared/lexicon/refused.{en,ru}.txt)
+ *   - RU_INANIMATE_PASSIVE, RU_PARTICIPIAL_TAIL, RU_CALQUE (narrator + shared/lexicon/*.tsv)
+ *   - LANGUAGE_SWITCH (accidental EN-RU clause switches inside prose claims)
+ *   - NARRATIVE_CONTRADICTION (clean claims vs failure evidence / count mismatches)
+ */
+export function checkBilingualNarrative(text, opts = {}) {
+  const {
+    zone = 'public',
+    facts = '',
+    overclaim = 'review',
+    lexiconDir = undefined,
+    refusedEn = null,
+    refusedRu = null,
+    observed = null,
+    claimed = null,
+    strictCalques = false,
+    checkContradictions = true,
+  } = opts;
+
+  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  const prose = stripProseCodeAndUrls(raw, { stripInlineCode: true, stripPaths: true });
+  // Run linguistic checks with Cyrillic/Windows cwd paths stripped so response-language inference stays clean.
+  const base = check(stripProseCodeAndUrls(raw, { stripInlineCode: false, stripPaths: true }), { zone, facts, overclaim });
+  const findings = [...base.findings];
+  const lex = loadSharedLexicon(lexiconDir);
+  const lines = prose.split(/\r?\n/);
+
+  const extraRefusedEn = [...CORE_REFUSED_EN, ...lex.refusedEn, ...(Array.isArray(refusedEn) ? refusedEn.map((s) => String(s).toLowerCase()) : [])];
+  const extraRefusedRu = [...lex.refusedRu, ...(Array.isArray(refusedRu) ? refusedRu.map((s) => String(s).toLowerCase()) : [])];
+  const seenEnRefused = [...new Set(extraRefusedEn.filter(Boolean))];
+  const seenRuRefused = [...new Set(extraRefusedRu.filter(Boolean))];
+
+  // Track participial tails across the document (1 = warn, >= 2 = error for repetition).
+  const participialHits = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineNo = i + 1;
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const isGost = isGostStructuralLine(line);
+
+    // 1. Em-dash U+2014 rejection (GOST U+2013 numeric/bibliographic/structural slots allowed).
+    let pos = -1;
+    while ((pos = line.indexOf('\u2014', pos + 1)) !== -1) {
+      findings.push({
+        line: lineNo,
+        rule: 'TYPOGRAPHY_EMDASH',
+        form: 'em-dash',
+        severity: 'error',
+        sentence: line.trim().slice(0, 220),
+        span: line.slice(Math.max(0, pos - 12), pos + 13).trim(),
+        allowed: 'Replace prose em-dash (U+2014) with a finite verb, subordinate conjunction, colon, or ASCII " -- ". Reserve U+2013 for GOST numeric/bibliographic slots.',
+      });
+    }
+    // Check spaced U+2013 outside GOST structural/bibliographic lines.
+    if (!isGost && line.includes('\u2013')) {
+      let ep = -1;
+      while ((ep = line.indexOf('\u2013', ep + 1)) !== -1) {
+        if (isGostRangeAt(line, ep)) continue;
+        if (line[ep - 1] === ' ' && line[ep + 1] === ' ') {
+          findings.push({
+            line: lineNo,
+            rule: 'TYPOGRAPHY_EMDASH',
+            form: 'non-gost-en-dash',
+            severity: 'warn',
+            sentence: line.trim().slice(0, 220),
+            span: line.slice(Math.max(0, ep - 12), ep + 13).trim(),
+            allowed: 'Use spaced U+2013 only in GOST 7.32 structural slots (Рисунок/Таблица/Примечание) and GOST 7.0.5 bibliography areas.',
+          });
+        }
+      }
+    }
+
+    // Spaced middle-dot delimiter U+00B7 in running prose.
+    const mdIdx = line.search(/\s\u00b7\s/);
+    if (mdIdx !== -1) {
+      findings.push({
+        line: lineNo,
+        rule: 'TYPOGRAPHY_MIDDLE_DOT',
+        form: 'middle-dot',
+        severity: 'error',
+        sentence: line.trim().slice(0, 220),
+        span: line.slice(Math.max(0, mdIdx - 10), mdIdx + 12).trim(),
+        allowed: 'Remove middle-dot delimiter (U+00B7) from prose and join phrases with plain words or punctuation.',
+      });
+    }
+
+    // 2. EN & RU antithesis rejection.
+    for (const { form, re } of EN_ANTITHESIS_RES) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(line))) {
+        findings.push({
+          line: lineNo,
+          rule: 'ANTITHESIS',
+          form,
+          severity: 'error',
+          sentence: line.trim().slice(0, 220),
+          span: m[0].trim(),
+          allowed: 'State directly what the system does without "X, not Y", "rather than", or "instead of" antithesis framing.',
+        });
+      }
+    }
+    if (CYR.test(line)) {
+      for (const { form, re } of RU_ANTITHESIS_RES) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(line))) {
+          findings.push({
+            line: lineNo,
+            rule: 'ANTITHESIS',
+            form,
+            severity: 'error',
+            sentence: line.trim().slice(0, 220),
+            span: m[0].trim(),
+            allowed: 'Избегайте антитез «не X, а Y» и «, а не». Сформулируйте утверждение прямо.',
+          });
+        }
+      }
+    }
+
+    // 3. Refused LLM words (built-in stems + shared/lexicon/refused.{en,ru}.txt).
+    const lowerLine = line.toLowerCase();
+    for (const term of seenEnRefused) {
+      const re = new RegExp(`(?<![a-z0-9])${escapeRegExp(term)}(?![a-z0-9])`, 'gi');
+      const m = re.exec(lowerLine);
+      if (m) {
+        findings.push({
+          line: lineNo,
+          rule: 'REFUSED_WORD',
+          form: 'en-refused',
+          severity: 'error',
+          sentence: line.trim().slice(0, 220),
+          span: line.slice(m.index, m.index + m[0].length),
+          allowed: 'Replace refused promotional LLM wording with a concrete measured statement.',
+        });
+      }
+    }
+    if (CYR.test(line)) {
+      for (const stem of seenRuRefused) {
+        const re = new RegExp(`(?<![а-яё])${escapeRegExp(stem)}[а-яё]*`, 'gi');
+        const m = re.exec(lowerLine);
+        if (m) {
+          findings.push({
+            line: lineNo,
+            rule: 'REFUSED_WORD',
+            form: 'ru-refused',
+            severity: 'error',
+            sentence: line.trim().slice(0, 220),
+            span: line.slice(m.index, m.index + m[0].length),
+            allowed: 'Замените запрещённое шаблонное слово конкретным техническим утверждением.',
+          });
+        }
+      }
+
+      // 4. Russian inanimate-instrumental passives, participial tails, and narrator calques.
+      RU_INANIMATE_PASSIVE_RE.lastIndex = 0;
+      let pm;
+      while ((pm = RU_INANIMATE_PASSIVE_RE.exec(line))) {
+        findings.push({
+          line: lineNo,
+          rule: 'RU_INANIMATE_PASSIVE',
+          form: 'inanimate-instrumental',
+          severity: 'error',
+          sentence: line.trim().slice(0, 220),
+          span: pm[0],
+          allowed: 'Используйте активный залог или предложно-локативную конструкцию («В модуль подаются...», «Веса фиксируются...»).',
+        });
+      }
+      RU_PARTICIPIAL_TAIL_RE.lastIndex = 0;
+      while ((pm = RU_PARTICIPIAL_TAIL_RE.exec(line))) {
+        participialHits.push({ lineNo, line, span: pm[0].trim() });
+      }
+      const seenCalque = new Set();
+      for (const { re, preferred } of NARRATOR_CALQUES_RU) {
+        re.lastIndex = 0;
+        const cm = re.exec(line);
+        if (cm) {
+          seenCalque.add(cm[0].toLowerCase());
+          findings.push({
+            line: lineNo,
+            rule: 'RU_CALQUE',
+            form: 'narrator-calque',
+            severity: 'error',
+            sentence: line.trim().slice(0, 220),
+            span: cm[0],
+            allowed: `Замените кальку на принятый термин: ${preferred}.`,
+          });
+        }
+      }
+      for (const { stem, preferred } of lex.anglicismsRu) {
+        const re = new RegExp(`(?<![а-яё])${escapeRegExp(stem)}[а-яё]*`, 'gi');
+        const am = re.exec(line);
+        if (am && !seenCalque.has(am[0].toLowerCase())) {
+          seenCalque.add(am[0].toLowerCase());
+          findings.push({
+            line: lineNo,
+            rule: 'RU_CALQUE',
+            form: 'lexicon-anglicism',
+            severity: strictCalques ? 'error' : 'warn',
+            sentence: line.trim().slice(0, 220),
+            span: am[0],
+            allowed: `Предпочтительный русский термин: ${preferred}.`,
+          });
+        }
+      }
+      for (const { term, preferred } of lex.avoidRu) {
+        const re = new RegExp(`(?<![а-яёa-z])${escapeRegExp(term)}(?![а-яёa-z])`, 'gi');
+        const tm = re.exec(line);
+        if (tm && !seenCalque.has(tm[0].toLowerCase())) {
+          seenCalque.add(tm[0].toLowerCase());
+          findings.push({
+            line: lineNo,
+            rule: 'RU_CALQUE',
+            form: 'terms-avoid-ru',
+            severity: strictCalques ? 'error' : 'warn',
+            sentence: line.trim().slice(0, 220),
+            span: tm[0],
+            allowed: `Используйте термин из словаря: ${preferred}.`,
+          });
+        }
+      }
+    }
+
+    // 5. Accidental EN-RU language switch inside a single prose sentence.
+    for (const s of line.split(SENTENCE_END)) {
+      if (!s.trim() || !CYR.test(s) || !/[A-Za-z]/.test(s)) continue;
+      const sw = findLanguageSwitch(s);
+      if (sw) {
+        findings.push({
+          line: lineNo,
+          rule: 'LANGUAGE_SWITCH',
+          form: sw.form,
+          severity: 'error',
+          sentence: s.trim().slice(0, 220),
+          span: sw.span,
+          allowed: 'Keep each prose sentence in one language; place foreign native terms in parentheses on first mention.',
+        });
+      }
+    }
+  }
+
+  // Emit repetitive participial tail findings (error when >= 2 occurrences, warn when 1).
+  const tailSeverity = participialHits.length >= 2 ? 'error' : 'warn';
+  for (const h of participialHits) {
+    findings.push({
+      line: h.lineNo,
+      rule: 'RU_PARTICIPIAL_TAIL',
+      form: participialHits.length >= 2 ? 'repetitive-tail' : 'participial-tail',
+      severity: tailSeverity,
+      sentence: h.line.trim().slice(0, 220),
+      span: h.span,
+      allowed: 'Разбейте деепричастный хвост на самостоятельное или придаточное предложение с личным глаголом.',
+    });
+  }
+
+  // 6. Narrative contradiction gate (runs on full raw text so fenced failure logs are caught).
+  if (checkContradictions) {
+    findings.push(...checkNarrativeContradictions(raw, { observed, claimed }));
+  }
+
+  const errors = findings.filter((f) => f.severity === 'error');
+  const warnings = findings.filter((f) => f.severity === 'warn');
+  const points = errors.reduce((n, f) => n + (WEIGHTS[f.rule] || 1), 0);
+  return {
+    ok: errors.length === 0,
+    points,
+    words: base.words,
+    errors: errors.length,
+    warnings: warnings.length,
+    per100: base.words ? Math.round((points * 1000) / base.words) / 10 : 0,
+    findings,
+  };
 }

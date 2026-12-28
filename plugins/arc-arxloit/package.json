@@ -1,6 +1,6 @@
 {
   "name": "arc-arxloit",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "Defensive ArXloit Core for Arc Harness: fail-closed R007 credential scrubbing, strict 6+4 Luhn/PAN masking, BIN prefix resolution, ITU-T E.164 dial-plan validation, and defanged IOC extraction.",
   "icon": "icon.svg",
   "type": "module",

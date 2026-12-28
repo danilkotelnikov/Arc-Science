@@ -4,6 +4,33 @@ All notable changes to Arc Harness are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
+Released on `28.XII.2026` as the standalone zero-DSH, zero-Node pure-Rust build supporting six first-class model families (`Astra`, `Muse`, `Laser Blue`, `Hinoki`, `Kimi`, `Ergo`).
+
+### Added
+
+- **Six first-class models and council runner (`plugins/arc-hoh`, `plugins/arc-core`, `lib/model-catalog.mjs`, `native/arc-hoh-core`, `native/arc-runtime`, `tools/council-six.mjs`)**: adds canonical families `fortytwo` (`Laser Blue`) and `hinoki` (`Hinoki`) alongside `Astra` (`openai`), `Muse` (`meta`), `Kimi` (`moonshot`), and `Ergo` (`amazon`); adds single-pass gateway prefix stripping (`fortytwo/`, `hinoki/`, `aq/`, `astorias/`, `lyber/`, `tee/`) with explicit duplicate-prefix rejection (`boundless/boundless/...`, `a2api/a2api/...`); adds `Provider::{Fortytwo, Hinoki, Boundless, Obscurify}` in `adapters.rs`; and adds the R007-safe six-model council runner (`tools/council-six.mjs --dry-run` / `--run`).
+- **Calibrated 3-family ML decision/memory models and `COS`/`MASH` distillation (`plugins/arc-hoh/lib/decision-models.js`, `trained-gate-weights.json`, `rsi.js`, `native/arc-hoh-core/src/decision.rs`)**: integrates `ResMLP-Gate`, `ConvAttention-Intent`, and `SplineGBDT-MemoryEvo` (`140,073` B, `R009` non-escalation flags enforced in JS and Rust), `fixateOnFly`, `evolveMemoryCycle` quarantine, `compactDegradedContext`, `fenceReminderByEpoch`, and typed `COS`/`MASH` to `cammut.sim/1` episode distillation (`distillCosMashSimCard` and `distill_cos_mash_sim_card`).
+- **Runtime deepening (`0.8.2` to `0.8.5`), collaborative workspace (`0.9.0`), and standalone CLI (`1.0.0`)**: wires live `roam_relay` HTTP handlers inside `arc-gateway-rs`, binds `SessionWorkerSupervisor` and `TerminalKeeper` to live child streams (`CREATE_NO_WINDOW`) with Node duals in `plugins/arc-core/lib/roam-stack.js`, enforces `CodeModeBroker` budgets in `mcp_dispatch.rs`, adds `run_pace_benchmark` (`native/arc-runtime/src/bench.rs`, `arXiv:2611.17610`), wires `StartupCover`, `ReviewBatcher`, and deterministic pure-Rust `render_roam_pairing_card` SVG/URI pairing cards into `native/arc-ui`, adds `pace-bench`, `relay-selftest`, and `offsec-preflight` to `arc-cli`, and adds `test/zero-node-standalone.test.mjs`.
+- **Bilingual EN/RU prose, typography, calque, and contradiction gates (`plugins/arc-core/lib/{prose-gate,prose-voice}.js`, `native/arc-validators/src/prose_gate.rs`, `arc-harness/tools/quality_gate.mjs`)**: adds Cyrillic `OVERCLAIM` parity, null-result and subordinate procedural guards, `checkBilingualNarrative` (prose `U+2014` rejection with GOST `U+2013` range/structural allowances, EN/RU antithesis, refused words from `shared/lexicon`, Russian inanimate-instrumental passives, repetitive participial tails, `narrator` calques, mixed-script and language-switch detection ignoring Cyrillic cwd paths), and `checkNarrativeContradictions` (raw failure evidence, count mismatches, and structured adjudication envelopes).
+- **ARTEX V0.6.5 OffSec platform rework (`plugins/arc-offsec/lib/artex-stack.js`, `plugins/arc-core/lib/artex-policy.js`)**: replaces the guard-era ARTEX identity with an autonomous red-team execution plane. It stream-inspects the V0.6.5 bundle without extracting binaries, verifies the Linux binary SHA-256, catalogs 29 tools, 48 operational skills, 8 domain skill families, 428 skill docs, 14365 nuclei files and 3 SQLite corpora, builds scope-gated campaign plans with the gate on and Docker workers, builds reviewed Linux/Docker deployment plans, and points the OpenAI-compatible ARTEX LLM profile at the loopback RedRoom door. The old archive quarantine and scope guard logic now lives in neutral `plugins/arc-redroom/lib/offsec-guard.mjs` with `archive_quarantine_audit` and `offsec_guard` triage kinds.
+- **Integrated OffSec stack (`plugins/arc-offsec`)**: routes RedRoom, ArXloit Core, Strix, ARTEX V0.6.5 and Decepticon behind `offsec_status`, `offsec_route`, `offsec_preflight`, `offsec_library`, and `offsec_strix_plan`, with `artex_status`, `artex_inventory`, `artex_plan`, and `artex_deploy_plan` for the ARTEX plane, fail-closed arc-mode and scope preflight, a headless Strix launcher through the RedRoom door (`bin/strix-redroom.mjs`), and a read-only `intel/library` manifest that excludes vault and inbox zones.
+- **OffSec policy wiring (`plugins/arc-core`)**: `policy-routing.js`, `workflow.js`, `artex-policy.js`, and `main-system-prompt.md` name the `offsec_*` and `artex_*` tools and the OffSec planes inside the OffSec domain scope.
+- **Enterprise doctor checks `D-CAMPAIGN-07` and `D-RELEASE-08` (`tools/doctor.mjs`, `native/arc-cli`)**: expands `tools/doctor.mjs` from `22` to `24` checks covering OffSec scope/classifier, 3-family ML weights, bilingual prose/contradiction gates, archive truncation guard, six-model routing, `0.8.1` inventory reconciliation, dual Roam parity, `PACE`, `cammut.sim/1`, pairing, and `1.0.0` version sync.
+
+### Fixed
+
+- **OffSec Windows/Cyrillic path scope and Docker Sandbox classifier (`plugins/arc-offsec/lib/offsec-scope.js`, `arc-harness/surfaces/sandboxes/sbx-swarm.mjs`)**: distinguishes typed `LocalPath` from `NetworkResource` so Cyrillic Windows paths pass preflight while drive letters never parse as hostnames; downgrades exit-0 credit-exhausted, auth-failure, unrecognized-model, unknown-agent, `apt`-lock, missing-mount, expand-marker, and placeholder-stub outputs from false-green G1 verification; omits `docker/inference` kit by default; and catches empty target directories (zero files, zero dirs).
+- **Session archive silent truncation (`wizard/telegram.mjs`)**: raises `DEFAULT_MAX_ARCHIVE_OUTPUT_BYTES` to `256 MiB` (`268,435,456` bytes) and throws explicit `ARCHIVE_LIMIT_EXCEEDED` (`status: 413`) on overflow so multi-frame Zstd transcripts retain all turns.
+- **Inventory and target matrix reconciliation (`0.8.1`, `wizard/server.mjs`)**: keeps `riscv64gc-unknown-linux-gnu` and `x86_64-apple-darwin` tagged `tier: 'source-only'`, exports `RELEASE_TARGETS` for the 5 official release CI triples, exposes `releaseTargets` in `/api/status`, and reconciles `11` built-in plugins and `10` updater binary entries.
+- **HoH contract budget (`plugins/arc-hoh/lib/contract.js`)**: trims `CONTRACT` below `560` words while retaining all required tokens and resolving the pre-existing `hoh.test.mjs:840` assertion.
+
+## Limits
+
+- External Windows Authenticode and Apple notarization signing certificates await operator CI secrets (`unsigned_awaiting_ci_certs`).
+- Out-of-process scientific engines (Python, Chromium, Blender, ChimeraX) remain external MCP toolpacks gated by R009 consent.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added
@@ -40,7 +67,7 @@ All notable changes to Arc Harness are listed here. The format follows [Keep a C
 - **RedRoom local guardrail door (`plugins/arc-redroom`)**: loopback OpenAI and Anthropic wire door on `127.0.0.1:7425` with domain and risk classification, `R007` hash and secret shielding, 1M-context quota family selection, and refusal ladder continuation storing runtime state under `~/.arc/redroom`.
 - **ArXloit Core defensive lookup and redaction (`plugins/arc-arxloit`)**: embedded ITU-T E.164 dial-plan and BIN datasets with fail-closed `R007` credential scrubbing, strict `6+4` Luhn PAN masking, `arxloit_lookup`, and `arxloit_ioc_extract` host tools.
 - **Arc Crawler BioArt, confined downloads, and standalone MCP (`plugins/arc-web-crawler`)**: adds `py/download_engine.py`, `web_download`, `bioart_entry`, and `mcp/server.mjs` with manual hop-by-hop SSRF validation and signed Python runtime discovery on Windows.
-- **Settings rewrite and Cammut memory bridge (`plugins/arc-core`, `plugins/arc-hoh`)**: rewritten Memory, Connections, and Add-ons Settings pages (`S065`–`S066`), direct Cammut Hindsight `memory_retain` and `memory_recall` host-tool bridging, and `mcp__cammut__cammut_call` HoH contract wiring.
+- **Settings rewrite and Cammut memory bridge (`plugins/arc-core`, `plugins/arc-hoh`)**: rewritten Memory, Connections, and Add-ons Settings pages (`S065` to `S066`), direct Cammut Hindsight `memory_retain` and `memory_recall` host-tool bridging, and `mcp__cammut__cammut_call` HoH contract wiring.
 - **Google API key header on Vertex gateway routes (`native/arc-gateway`)**: a `vertex` route with `keyRef` sends `X-Goog-Api-Key`, strips placeholder `Authorization` headers, and fails closed (`502`) when the named key is absent.
 
 ### Fixed
@@ -91,7 +118,7 @@ The fixes below answer an independent review of the update feature (#41, #42). E
 
 ### Changed
 
-- **Native Go gateway (`native/arc-gateway`)**: added Vertex AI streaming `thought_signature` and `reasoning_content` translation, gzip request compression, SSE keepalive heartbeats, per-route default reasoning effort, 5-attempt jittered 429/409/503 retry with deferred pre-header heartbeat, and `rate_limit_exceeded` normalization so transient Vertex 429 bursts retry cleanly instead of triggering terminal quota aborts.
+- **Native Go gateway (`native/arc-gateway`)**: added Vertex AI streaming `thought_signature` and `reasoning_content` translation, gzip request compression, SSE keepalive heartbeats, per-route default reasoning effort, 5-attempt jittered 429/409/503 retry with deferred pre-header heartbeat, and `rate_limit_exceeded` normalization so transient Vertex 429 bursts retry cleanly, avoiding terminal quota aborts.
 - **Build and CI hygiene**: added `brandtext/` and `theme/` to `tools/check-spawns.mjs`, added `arc-web-crawler` to `brandtext/lean-profile.json` and `brandtext/upstream-manifest.json`, and removed remaining legacy vendor wording from `install.cmd`.
 
 ## [0.5.0] - 2026-11-10

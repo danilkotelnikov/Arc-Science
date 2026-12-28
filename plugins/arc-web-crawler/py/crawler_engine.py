@@ -6,12 +6,13 @@ Open-source tiered web search, stealth fetcher, bot-shield/CAPTCHA verifier,
 and structured HTML/PDF content analyzer for Arc Harness.
 
 Protocol:
-  Reads one JSON object from stdin: {"command": "search|fetch|analyze|crawl|investigate|index|doctor", "payload": {...}}
+  Reads one JSON object from stdin: {"command": "search|fetch|analyze|crawl|investigate|index|tor|buried|doctor", "payload": {...}}
   Writes one JSON object to stdout: {"ok": true, ...} or {"ok": false, "code": "...", "error": "..."}
 """
 from __future__ import annotations
 
 import contextlib
+import html as html_lib
 import io
 import ipaddress
 import json
@@ -24,6 +25,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Any
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 
 from instrumentation import run_browser_actions, summarize_network, validate_actions
@@ -38,6 +40,8 @@ CACHE_DIR = Path.home() / ".arc" / "cache" / "arc-web-crawler"
 COOKIE_FILE = CACHE_DIR / "cookies.json"
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_HTML_BYTES = 8 * 1024 * 1024
+_ONION_HOST_RE = re.compile(r"^(?:[a-z2-7]{16}|[a-z2-7]{56})\.onion$")
+_TOR_SOCKS_PORTS = (9050, 9150)
 
 
 class CrawlerError(Exception):
@@ -68,6 +72,58 @@ def _is_public_ip(ip_str: str) -> bool:
     )
 
 
+def tor_socks_endpoint() -> tuple[str, int] | None:
+    override = str(os.environ.get("ARC_TOR_SOCKS") or "").strip()
+    candidates: list[tuple[str, int]] = []
+    if override:
+        host, _, port_s = override.partition(":")
+        if host and port_s.isdigit():
+            candidates.append((host, int(port_s)))
+    candidates.extend(("127.0.0.1", port) for port in _TOR_SOCKS_PORTS)
+    for host, port in candidates:
+        try:
+            with socket.create_connection((host, port), timeout=0.4):
+                return (host, port)
+        except OSError:
+            continue
+    return None
+
+
+def fetch_onion_via_tor(url: str, timeout_s: int = 45, max_chars: int = 40_000) -> dict[str, Any]:
+    endpoint = tor_socks_endpoint()
+    if endpoint is None:
+        raise CrawlerError("Onion fetch requires a local Tor SOCKS listener on 127.0.0.1:9050 or :9150", "WEB_BLOCKED_URL")
+    host, port = endpoint
+    curl = "curl.exe" if os.name == "nt" else "curl"
+    try:
+        completed = __import__("subprocess").run(
+            [curl, "-sS", "-L", "--max-time", str(max(5, min(120, timeout_s))), "--socks5-hostname", f"{host}:{port}", url],
+            capture_output=True,
+            timeout=max(8, min(130, timeout_s + 5)),
+            check=False,
+        )
+    except Exception as exc:
+        raise CrawlerError(f"Tor fetch failed: {exc}", "WEB_PROVIDER_ERROR") from exc
+    if completed.returncode != 0:
+        err = (completed.stderr or b"").decode("utf-8", "replace")[:400]
+        raise CrawlerError(f"Tor fetch failed: {err or completed.returncode}", "WEB_PROVIDER_ERROR")
+    raw = (completed.stdout or b"")[:MAX_HTML_BYTES]
+    text = raw.decode("utf-8", "replace")
+    plain = re.sub(r"(?is)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", text)
+    plain = re.sub(r"(?s)<[^>]+>", " ", plain)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return {
+        "ok": True,
+        "url": url,
+        "final_url": url,
+        "engine": "tor-socks",
+        "torSocks": f"{host}:{port}",
+        "content": plain[:max_chars],
+        "truncated": len(plain) > max_chars,
+        "taint": "untrusted_web",
+    }
+
+
 def validate_public_url(raw_url: str) -> str:
     if not isinstance(raw_url, str) or not raw_url.strip():
         raise CrawlerError("URL must be a non-empty string", "WEB_INVALID_URL")
@@ -83,6 +139,12 @@ def validate_public_url(raw_url: str) -> str:
     host = parsed.hostname.lower()
     if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
         raise CrawlerError(f"Blocked non-public hostname '{host}'", "WEB_BLOCKED_URL")
+    if host.endswith(".onion"):
+        if not _ONION_HOST_RE.fullmatch(host):
+            raise CrawlerError(f"Blocked malformed onion hostname '{host}'", "WEB_BLOCKED_URL")
+        if tor_socks_endpoint() is None:
+            raise CrawlerError("Onion fetch requires a local Tor SOCKS listener on 127.0.0.1:9050 or :9150", "WEB_BLOCKED_URL")
+        return url
 
     # Reject non-public literal IPs immediately.
     try:
@@ -1085,6 +1147,8 @@ def fetch_tiered(
             "max_chars": max_chars, "pool_size": 2,
         })
     validated_url = validate_public_url(url)
+    if (urlparse(validated_url).hostname or "").lower().endswith(".onion"):
+        return fetch_onion_via_tor(validated_url, timeout_s=timeout_s, max_chars=max_chars)
     tier_used = "http_impersonate"
     initial_challenge: dict[str, Any] = {"detected": False, "vendor": "none", "kind": "none", "solvable_auto": False, "reason": ""}
     final_challenge = initial_challenge
@@ -1674,6 +1738,23 @@ def cmd_index(payload: dict[str, Any]) -> dict[str, Any]:
             source_id = str(payload.get("source_id") or "")
             matches = registry.list_sources(query=source_id)
             source = next((row for row in matches if row["id"] == source_id), None)
+            if source_id in {"ahmia", "github-search", "github-issues", "stackexchange-search"}:
+                params = payload.get("parameters") or {}
+                query = str(params.get("query") or payload.get("query") or "").strip()
+                if not query:
+                    raise CrawlerError(f"{source_id} query requires parameters.query", "WEB_INVALID_URL")
+                limit = int(params.get("limit") or payload.get("limit") or 5)
+                if source_id == "ahmia":
+                    found = search_ahmia(query, limit=limit)
+                elif source_id == "github-search":
+                    found = search_github_repos(query, limit=limit)
+                elif source_id == "github-issues":
+                    found = search_github_issues(query, limit=limit)
+                else:
+                    found = search_stackexchange(query, limit=limit, site=str(params.get("site") or "stackoverflow"))
+                found["source_id"] = source_id
+                found["access_class"] = source.get("access_class") if source else "public"
+                return found
             if not source or not source.get("query_template"):
                 raise CrawlerError("Source has no direct query template", "WEB_INVALID_URL")
             if "{" not in source["query_template"]:
@@ -1684,6 +1765,478 @@ def cmd_index(payload: dict[str, Any]) -> dict[str, Any]:
             result["access_class"] = source["access_class"]
             return result
         raise CrawlerError(f"Unknown index action '{action}'", "WEB_PROVIDER_ERROR")
+    finally:
+        registry.close()
+
+
+def cmd_tor(_payload: dict[str, Any]) -> dict[str, Any]:
+    endpoint = tor_socks_endpoint()
+    circuit = False
+    if endpoint is not None:
+        host, port = endpoint
+        curl = "curl.exe" if os.name == "nt" else "curl"
+        try:
+            completed = __import__("subprocess").run(
+                [curl, "-sS", "--max-time", "20", "--socks5-hostname", f"{host}:{port}", "https://check.torproject.org/api/ip"],
+                capture_output=True,
+                timeout=25,
+                check=False,
+            )
+            body = (completed.stdout or b"").decode("utf-8", "replace")
+            circuit = '"IsTor":true' in body.replace(" ", "")
+        except Exception:
+            circuit = False
+    return {
+        "ok": True,
+        "torSocks": None if endpoint is None else f"{endpoint[0]}:{endpoint[1]}",
+        "reachable": endpoint is not None,
+        "circuit": circuit,
+    }
+
+
+def extract_ahmia_nonce(html: str) -> tuple[str, str] | None:
+    form = re.search(r'id=["\']searchForm["\'][\s\S]{0,1600}', html or "")
+    blob = form.group(0) if form else (html or "")
+    match = re.search(
+        r'<input[^>]*type=["\']hidden["\'][^>]*name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']+)["\']',
+        blob,
+        re.I,
+    )
+    if not match:
+        match = re.search(
+            r'<input[^>]*name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']+)["\'][^>]*type=["\']hidden["\']',
+            blob,
+            re.I,
+        )
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
+class _AhmiaResultParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list[dict[str, str]] = []
+        self._in_result = False
+        self._capture: str | None = None
+        self._buf: list[str] = []
+        self._cur: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        data = {k: (v or "") for k, v in attrs}
+        classes = data.get("class", "")
+        if tag == "li" and "result" in classes.split():
+            self._in_result = True
+            self._cur = {"title": "", "url": "", "cite": "", "snippet": ""}
+        if not self._in_result:
+            return
+        if tag == "a" and not self._cur.get("href"):
+            self._cur["href"] = data.get("href", "")
+            self._capture = "title"
+            self._buf = []
+        elif tag == "cite":
+            self._capture = "cite"
+            self._buf = []
+        elif tag == "p":
+            self._capture = "snippet"
+            self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._capture and tag in {"a", "cite", "p"}:
+            text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
+            if self._capture == "title":
+                self._cur["title"] = text
+            elif self._capture == "cite":
+                self._cur["cite"] = text
+            elif self._capture == "snippet":
+                self._cur["snippet"] = text
+            self._capture = None
+            self._buf = []
+        if tag == "li" and self._in_result:
+            href = self._cur.get("href", "")
+            redirected = parse_qs(urlparse(href).query).get("redirect_url", [""])[0]
+            cite = self._cur.get("cite", "")
+            url = redirected or (("http://" + cite) if cite.endswith(".onion") else cite)
+            if url:
+                self.results.append({
+                    "title": self._cur.get("title") or url,
+                    "url": url,
+                    "snippet": self._cur.get("snippet", ""),
+                })
+            self._in_result = False
+            self._cur = {}
+
+    def handle_data(self, data: str) -> None:
+        if self._capture:
+            self._buf.append(data)
+
+
+def parse_ahmia_results(html: str, limit: int = 5) -> list[dict[str, str]]:
+    parser = _AhmiaResultParser()
+    parser.feed(html or "")
+    out: list[dict[str, str]] = []
+    for row in parser.results:
+        host = (urlparse(row["url"]).hostname or "").lower()
+        if host.endswith(".onion") and _ONION_HOST_RE.fullmatch(host):
+            out.append(row)
+        if len(out) >= max(1, min(10, limit)):
+            break
+    return out
+
+
+def _fetch_ahmia_html(url: str, timeout_s: int = 20) -> str:
+    fetched = _fetch_tier1_http(url, timeout_s=timeout_s)
+    return str(fetched.get("html") or "")
+
+
+def search_ahmia(query: str, limit: int = 5) -> dict[str, Any]:
+    home = _fetch_ahmia_html("https://ahmia.fi/")
+    nonce = extract_ahmia_nonce(home)
+    if nonce is None:
+        raise CrawlerError("Ahmia homepage did not include the search nonce", "WEB_PROVIDER_ERROR")
+    target = f"https://ahmia.fi/search/?q={quote(query)}&{quote(nonce[0])}={quote(nonce[1])}"
+    html = _fetch_ahmia_html(target)
+    results = parse_ahmia_results(html, limit=limit)
+    return {"ok": True, "url": target, "results": results}
+
+
+def _query_tokens(query: str) -> list[str]:
+    return [token for token in re.findall(r"[a-z0-9]+", (query or "").lower()) if len(token) > 1]
+
+
+def _text_matches_query(text: str, query: str) -> bool:
+    tokens = _query_tokens(query)
+    if not tokens:
+        return True
+    blob = (text or "").lower()
+    return all(re.search(rf"\b{re.escape(token)}\b", blob) for token in tokens)
+
+
+def _fetch_json(url: str, timeout_s: int = 20) -> dict[str, Any]:
+    fetched = _fetch_tier1_http(url, timeout_s=timeout_s)
+    raw = str(fetched.get("html") or "")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as exc:
+        raise CrawlerError(f"JSON source returned non-JSON content from {url}", "WEB_PROVIDER_ERROR") from exc
+    if not isinstance(payload, dict):
+        raise CrawlerError(f"JSON source returned a non-object payload from {url}", "WEB_PROVIDER_ERROR")
+    payload["_status_code"] = int(fetched.get("status_code") or 0)
+    return payload
+
+
+def parse_github_repo_results(payload: dict[str, Any], query: str, limit: int = 5) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for item in payload.get("items") or []:
+        title = str(item.get("full_name") or item.get("name") or "")
+        description = str(item.get("description") or "")
+        url = str(item.get("html_url") or "")
+        if not url:
+            continue
+        if not _text_matches_query(f"{title} {description}", query):
+            continue
+        rows.append({"title": title or url, "url": url, "snippet": description})
+        if len(rows) >= max(1, min(10, limit)):
+            break
+    return rows
+
+
+def parse_github_issue_results(payload: dict[str, Any], query: str, limit: int = 5) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for item in payload.get("items") or []:
+        title = str(item.get("title") or "")
+        body = str(item.get("body") or "")
+        url = str(item.get("html_url") or "")
+        if not url:
+            continue
+        if query and not _text_matches_query(f"{title} {body}", query):
+            continue
+        rows.append({"title": title or url, "url": url, "snippet": body[:240]})
+        if len(rows) >= max(1, min(10, limit)):
+            break
+    return rows
+
+
+def parse_stackexchange_results(payload: dict[str, Any], limit: int = 5) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for item in payload.get("items") or []:
+        title = str(item.get("title") or "")
+        url = str(item.get("link") or "")
+        if not url:
+            continue
+        snippet = f"score {item.get('score', 0)}; answers {item.get('answer_count', 0)}"
+        rows.append({"title": title or url, "url": url, "snippet": snippet})
+        if len(rows) >= max(1, min(10, limit)):
+            break
+    return rows
+
+
+def search_github_repos(query: str, limit: int = 5) -> dict[str, Any]:
+    quoted = quote(f"\"{query}\"")
+    target = f"https://api.github.com/search/repositories?q={quoted}&per_page={max(1, min(10, limit))}"
+    payload = _fetch_json(target)
+    results = parse_github_repo_results(payload, query=query, limit=limit)
+    return {"ok": True, "url": target, "results": results, "status_code": payload.get("_status_code")}
+
+
+def search_github_issues(query: str, limit: int = 5) -> dict[str, Any]:
+    quoted = quote(f"\"{query}\" is:public")
+    target = f"https://api.github.com/search/issues?q={quoted}&per_page={max(1, min(10, limit))}"
+    payload = _fetch_json(target)
+    results = parse_github_issue_results(payload, query=query, limit=limit)
+    return {"ok": True, "url": target, "results": results, "status_code": payload.get("_status_code")}
+
+
+def search_stackexchange(query: str, limit: int = 5, site: str = "stackoverflow") -> dict[str, Any]:
+    target = (
+        "https://api.stackexchange.com/2.3/search/advanced"
+        f"?order=desc&sort=relevance&q={quote(query)}&site={quote(site)}&pagesize={max(1, min(10, limit))}"
+    )
+    payload = _fetch_json(target)
+    results = parse_stackexchange_results(payload, limit=limit)
+    return {"ok": True, "url": target, "results": results, "status_code": payload.get("_status_code")}
+
+
+_TELEGRAM_CHANNEL_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?([A-Za-z0-9_]{5,32})(?:/\d+)?",
+    re.I,
+)
+_TELEGRAM_RESERVED = {"s", "share", "addstickers", "proxy", "socks", "iv", "login", "joinchat"}
+
+
+def extract_telegram_channels(text: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _TELEGRAM_CHANNEL_RE.finditer(text or ""):
+        channel = match.group(1)
+        key = channel.lower()
+        if key in _TELEGRAM_RESERVED or key in seen:
+            continue
+        seen.add(key)
+        found.append(channel)
+    return found
+
+
+def parse_telegram_preview(html: str, limit: int = 5) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    blocks = re.split(r'<div[^>]*class="[^"]*\btgme_widget_message\b(?!_)[^"]*"[^>]*>', html or "")
+    for block in blocks[1:]:
+        post = ""
+        post_match = re.search(r'data-post="([^"]+)"', block)
+        if post_match:
+            post = post_match.group(1)
+        url_match = re.search(r'class="tgme_widget_message_date"[^>]*href="([^"]+)"', block)
+        if not url_match:
+            url_match = re.search(r'href="([^"]+)"[^>]*class="tgme_widget_message_date"', block)
+        url = url_match.group(1) if url_match else (f"https://t.me/{post}" if post else "")
+        text_match = re.search(r'class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>', block)
+        snippet = html_lib.unescape(re.sub(r"<[^>]+>", " ", text_match.group(1) if text_match else ""))
+        snippet = re.sub(r"\s+", " ", snippet).strip()
+        date_match = re.search(r'<time[^>]*datetime="([^"]+)"', block)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append({
+            "title": post or url,
+            "url": url,
+            "snippet": snippet,
+            "date": date_match.group(1) if date_match else "",
+        })
+        if len(out) >= max(1, min(10, limit)):
+            break
+    return out
+
+
+def _excerpt_results(results: list[dict[str, str]]) -> str:
+    return "; ".join(f"{row.get('title', '')} {row.get('url', '')}".strip() for row in results)[:800]
+
+
+def _closed_group_route() -> dict[str, Any]:
+    return {
+        "profiles": ["persistent", "personal"],
+        "next": "Call donut_profiles, then donut_storage_state on persistent or personal. If the operator is already signed in, open the group with that Donut profile. Do not create accounts, export cookies, or bypass login.",
+    }
+
+
+def cmd_buried(payload: dict[str, Any]) -> dict[str, Any]:
+    query = str(payload.get("query") or "").strip()
+    if not query:
+        raise CrawlerError("Buried research query must be non-empty", "WEB_PROVIDER_ERROR")
+    limit = max(1, min(10, int(payload.get("limit") or 5)))
+    registry = SourceRegistry()
+    try:
+        sources = []
+        for needle in (query, "forum", "onion", "chat", "archive", "market"):
+            sources.extend(registry.search_sources(needle, limit))
+        seen: set[str] = set()
+        unique_sources = []
+        for row in sources:
+            if row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            unique_sources.append(row)
+        hits: list[dict[str, Any]] = []
+        errors: list[str] = []
+        skipped: list[str] = []
+        try:
+            search = cmd_search({"query": query, "max_results": limit})
+        except Exception as exc:
+            search = {"ok": False, "error": str(exc), "sources": []}
+        dedicated = {
+            "ahmia": lambda: search_ahmia(query, limit=limit),
+            "github-search": lambda: search_github_repos(query, limit=limit),
+            "github-issues": lambda: search_github_issues(query, limit=limit),
+            "stackexchange-search": lambda: search_stackexchange(query, limit=limit),
+        }
+        for source_id in (
+            "ahmia", "hn-algolia", "reddit-search", "archive-org",
+            "github-search", "github-issues", "stackexchange-search",
+        ):
+            source = next((row for row in registry.list_sources() if row["id"] == source_id), None)
+            if not source or not source.get("enabled") or not source.get("query_template"):
+                continue
+            try:
+                if source_id in dedicated:
+                    found = dedicated[source_id]()
+                    results = found.get("results") or []
+                    hits.append({
+                        "source_id": source_id,
+                        "url": found.get("url"),
+                        "ok": bool(results),
+                        "state": "ok" if results else "empty",
+                        "excerpt": _excerpt_results(results),
+                        "results": results,
+                        "route": "clearnet",
+                        "trust": "untrusted",
+                    })
+                    if not results:
+                        errors.append(f"{source_id}: search returned no results")
+                    continue
+                target = source["query_template"].format(query=quote(query), limit=limit, channel=quote(query))
+                fetched = fetch_tiered(target, mode="auto", timeout_s=30, max_chars=12_000, include_links=True)
+                excerpt = str(fetched.get("content") or fetched.get("markdown") or fetched.get("text") or "")[:800]
+                blocked = any(token in excerpt.lower() for token in ("you've been blocked", "log in to your reddit", "access denied"))
+                status_code = int(fetched.get("status_code") or 0)
+                hits.append({
+                    "source_id": source_id,
+                    "url": target,
+                    "ok": bool(fetched.get("ok", True)) and not blocked and status_code not in (401, 403, 429),
+                    "state": "degraded" if blocked or status_code in (401, 403, 429) else "ok",
+                    "status_code": status_code or None,
+                    "excerpt": excerpt,
+                    "route": "clearnet",
+                    "trust": "untrusted",
+                })
+                if blocked or status_code in (401, 403, 429):
+                    errors.append(f"{source_id}: source returned a login or block wall")
+                    if source_id == "reddit-search":
+                        archive_query = quote(f"reddit {query}")
+                        archive_url = f"https://archive.org/advancedsearch.php?q={archive_query}&fl[]=identifier,title&rows={limit}&output=json"
+                        archived = fetch_tiered(archive_url, mode="auto", timeout_s=30, max_chars=12_000, include_links=True)
+                        archive_excerpt = str(archived.get("content") or archived.get("markdown") or archived.get("text") or "")[:800]
+                        hits.append({
+                            "source_id": "reddit-archive",
+                            "url": archive_url,
+                            "ok": bool(archived.get("ok", True)) and bool(archive_excerpt),
+                            "state": "ok" if archive_excerpt else "empty",
+                            "excerpt": archive_excerpt,
+                            "route": "clearnet",
+                            "trust": "untrusted",
+                        })
+            except Exception as exc:
+                errors.append(f"{source_id}: {exc}")
+        channels: list[str] = []
+        explicit = str(payload.get("channel") or "").strip().lstrip("@")
+        query_channel = query.strip()
+        if re.fullmatch(r"[A-Za-z0-9_]{5,32}", explicit):
+            channels.append(explicit)
+        elif query_channel.startswith("@") and re.fullmatch(r"[A-Za-z0-9_]{5,32}", query_channel.lstrip("@")):
+            channels.append(query_channel.lstrip("@"))
+        elif re.fullmatch(r"[A-Za-z0-9_]{5,32}", query_channel):
+            channels.append(query_channel)
+        search_blob = json.dumps(search.get("sources") or [], ensure_ascii=False)
+        for channel in extract_telegram_channels(search_blob):
+            if channel not in channels:
+                channels.append(channel)
+        if not explicit:
+            try:
+                telegram_search = cmd_search({"query": f"site:t.me/s/ {query}", "max_results": limit})
+                for channel in extract_telegram_channels(json.dumps(telegram_search.get("sources") or [], ensure_ascii=False)):
+                    if channel not in channels:
+                        channels.append(channel)
+            except Exception as exc:
+                errors.append(f"telegram-public discovery: {exc}")
+        if not channels:
+            skipped.append("telegram-public: topic query had no public channel; pass channel or wait for a t.me hit")
+        for channel in channels[:2]:
+            try:
+                target = f"https://t.me/s/{quote(channel)}"
+                if query.strip().lower() not in {channel.lower(), f"@{channel.lower()}"}:
+                    target = f"{target}?q={quote(query)}"
+                fetched_html = _fetch_tier1_http(target, timeout_s=20)
+                html = str(fetched_html.get("html") or "")
+                results = parse_telegram_preview(html, limit=limit)
+                excerpt = _excerpt_results(results)
+                hits.append({
+                    "source_id": "telegram-public",
+                    "url": target,
+                    "ok": int(fetched_html.get("status_code") or 0) == 200 and bool(results),
+                    "state": "ok" if results else "empty",
+                    "excerpt": excerpt,
+                    "results": results,
+                    "route": "clearnet",
+                    "trust": "untrusted",
+                })
+                if not results:
+                    skipped.append(f"telegram-public: {channel} had no public message widgets")
+            except Exception as exc:
+                errors.append(f"telegram-public: {exc}")
+        tor = cmd_tor({})
+        if tor.get("reachable"):
+            onion = "http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/"
+            try:
+                fetched = fetch_onion_via_tor(onion, timeout_s=45, max_chars=4_000)
+                hits.append({
+                    "source_id": "tor-project-onion",
+                    "url": onion,
+                    "ok": bool(fetched.get("ok", True)),
+                    "excerpt": str(fetched.get("content") or "")[:800],
+                    "route": "tor-socks",
+                })
+            except Exception as exc:
+                errors.append(f"tor-project-onion: {exc}")
+            ahmia_hit = next((hit for hit in hits if hit.get("source_id") == "ahmia"), None)
+            for row in (ahmia_hit or {}).get("results") or []:
+                onion_url = str(row.get("url") or "")
+                if not onion_url:
+                    continue
+                try:
+                    fetched = fetch_onion_via_tor(onion_url, timeout_s=45, max_chars=4_000)
+                    hits.append({
+                        "source_id": "ahmia-onion-fetch",
+                        "url": onion_url,
+                        "ok": bool(fetched.get("ok", True)),
+                        "excerpt": str(fetched.get("content") or "")[:800],
+                        "route": "tor-socks",
+                    })
+                except Exception as exc:
+                    errors.append(f"ahmia-onion-fetch: {exc}")
+                if sum(1 for hit in hits if hit.get("source_id") == "ahmia-onion-fetch") >= min(2, limit):
+                    break
+        return {
+            "ok": True,
+            "query": query,
+            "tor": tor,
+            "sources": unique_sources[:20],
+            "hits": hits,
+            "metasearch": search,
+            "errors": errors,
+            "skipped": skipped,
+            "trust": "untrusted",
+            "closedGroups": _closed_group_route(),
+            "policy": "Public indexes, archives, public channel previews, and Tor onion fetches only. Closed groups need an already authenticated Donut profile.",
+        }
     finally:
         registry.close()
 
@@ -1702,7 +2255,7 @@ def cmd_doctor(_payload: dict[str, Any]) -> dict[str, Any]:
         "cookie_cache": str(COOKIE_FILE),
         "research_index": str(Path(os.environ.get("ARC_CRAWLER_INDEX") or (CACHE_DIR / "research-index.sqlite3"))),
         "packaged": bool(getattr(sys, "frozen", False)),
-        "commands": ["search", "fetch", "analyze", "crawl", "investigate", "index", "doctor", "detect_challenge"],
+        "commands": ["search", "fetch", "analyze", "crawl", "investigate", "index", "tor", "buried", "doctor", "detect_challenge"],
     }
 
 
@@ -1751,6 +2304,10 @@ def main() -> int:
             out = cmd_investigate(payload)
         elif cmd == "index":
             out = cmd_index(payload)
+        elif cmd == "tor":
+            out = cmd_tor(payload)
+        elif cmd == "buried":
+            out = cmd_buried(payload)
         elif cmd == "doctor":
             out = cmd_doctor(payload)
         elif cmd in ("download", "bioart_entry"):
