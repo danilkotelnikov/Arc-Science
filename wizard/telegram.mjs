@@ -653,11 +653,63 @@ function cleanArchiveProjectName(name) {
   return String(name || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80) || 'local';
 }
 
+function isZstdStandardMagic(buf, offset = 0) {
+  return (
+    Buffer.isBuffer(buf) &&
+    offset + 4 <= buf.length &&
+    buf[offset] === 0x28 &&
+    buf[offset + 1] === 0xb5 &&
+    buf[offset + 2] === 0x2f &&
+    buf[offset + 3] === 0xfd
+  );
+}
+
+function isZstdSkippableMagic(buf, offset = 0) {
+  return (
+    Buffer.isBuffer(buf) &&
+    offset + 4 <= buf.length &&
+    (buf[offset] & 0xf0) === 0x50 &&
+    buf[offset + 1] === 0x2a &&
+    buf[offset + 2] === 0x4d &&
+    buf[offset + 3] === 0x18
+  );
+}
+
 function isZstdBuffer(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
-  const standardFrame = buf[0] === 0x28 && buf[1] === 0xb5 && buf[2] === 0x2f && buf[3] === 0xfd;
-  const skippableFrame = (buf[0] & 0xf0) === 0x50 && buf[1] === 0x2a && buf[2] === 0x4d && buf[3] === 0x18;
-  return standardFrame || skippableFrame;
+  return isZstdStandardMagic(buf, 0) || isZstdSkippableMagic(buf, 0);
+}
+
+// RFC 8878 Section 3.1.1 header + block walker: measures exact byte length of one
+// standard Zstandard frame at `offset`, returning -1 if truncated or malformed.
+function measureZstdStandardFrameLength(buf, offset = 0) {
+  if (!isZstdStandardMagic(buf, offset) || offset + 5 > buf.length) return -1;
+  const fhd = buf[offset + 4];
+  const fcsFlag = (fhd >>> 6) & 3;
+  const singleSegment = (fhd >>> 5) & 1;
+  const checksumFlag = (fhd >>> 2) & 1;
+  const dictIdFlag = fhd & 3;
+  const windowBytes = singleSegment === 0 ? 1 : 0;
+  const dictIdBytes = [0, 1, 2, 4][dictIdFlag];
+  const fcsBytes = fcsFlag === 0 ? (singleSegment ? 1 : 0) : (1 << fcsFlag);
+  let pos = offset + 5 + windowBytes + dictIdBytes + fcsBytes;
+  if (pos > buf.length) return -1;
+  while (true) {
+    if (pos + 3 > buf.length) return -1;
+    const bh = buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16);
+    const lastBlock = bh & 1;
+    const blockType = (bh >>> 1) & 3;
+    if (blockType === 3) return -1;
+    const blockSize = bh >>> 3;
+    const wireBytes = blockType === 1 ? 1 : blockSize;
+    pos += 3 + wireBytes;
+    if (pos > buf.length) return -1;
+    if (lastBlock === 1) break;
+  }
+  if (checksumFlag === 1) {
+    if (pos + 4 > buf.length) return -1;
+    pos += 4;
+  }
+  return pos - offset;
 }
 
 export const ARCHIVE_LIMIT_EXCEEDED = 'ARCHIVE_LIMIT_EXCEEDED';
@@ -692,15 +744,24 @@ export function decompressSessionArchiveBuffer(
   let offset = 0;
   let totalOut = 0;
   while (offset < buf.length) {
+    if (isZstdSkippableMagic(buf, offset)) {
+      if (offset + 8 > buf.length) break;
+      const skipBytes = buf.readUInt32LE(offset + 4);
+      if (offset + 8 + skipBytes > buf.length) break;
+      offset += 8 + skipBytes;
+      continue;
+    }
+    if (!isZstdStandardMagic(buf, offset)) break;
+    const frameLen = measureZstdStandardFrameLength(buf, offset);
+    if (frameLen <= 0) break;
     const remainingBudget = maxOutputBytes - totalOut;
     if (remainingBudget <= 0) {
       if (firstFrameOnly) break;
       throw makeArchiveLimitError(maxOutputBytes, offset, buf.length, totalOut);
     }
-    let res;
+    let outBuf;
     try {
-      res = zlib.zstdDecompressSync(buf.subarray(offset), {
-        info: true,
+      outBuf = zlib.zstdDecompressSync(buf.subarray(offset, offset + frameLen), {
         maxOutputLength: Math.max(1, remainingBudget),
       });
     } catch (err) {
@@ -712,13 +773,11 @@ export function decompressSessionArchiveBuffer(
       }
       break;
     }
-    const consumed = Number(res?.engine?.bytesWritten || 0);
-    if (consumed <= 0) break;
-    if (Buffer.isBuffer(res.buffer) && res.buffer.length > 0) {
-      chunks.push(res.buffer);
-      totalOut += res.buffer.length;
+    if (Buffer.isBuffer(outBuf) && outBuf.length > 0) {
+      chunks.push(outBuf);
+      totalOut += outBuf.length;
     }
-    offset += consumed;
+    offset += frameLen;
     if (!firstFrameOnly && totalOut > maxOutputBytes) {
       throw makeArchiveLimitError(maxOutputBytes, offset, buf.length, totalOut);
     }

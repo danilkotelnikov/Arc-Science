@@ -103,12 +103,201 @@ export const COUNCIL_SIX = Object.freeze([
   }),
 ]);
 
+function stripYamlComment(raw) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '\\' && inDouble) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      if (inSingle && raw[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return raw.slice(0, i).trim();
+    }
+  }
+  return raw.trim();
+}
+
+function unquoteYamlKey(rawKey) {
+  const s = rawKey.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+function splitYamlKeyVal(str) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (ch === '\\' && inDouble) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      if (inSingle && str[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === ':' && !inSingle && !inDouble && (i + 1 === str.length || /\s/.test(str[i + 1]))) {
+      const key = unquoteYamlKey(str.slice(0, i));
+      if (!key) return null;
+      return { key, val: stripYamlComment(str.slice(i + 1)) };
+    }
+  }
+  return null;
+}
+
+function parseYamlScalar(raw) {
+  const s = stripYamlComment(raw);
+  if (!s || s === 'null' || s === '~') return null;
+  if (s === '{}') return {};
+  if (s === '[]') return [];
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+export function parseMinimalYaml(text) {
+  const normalized = String(text ?? '').replace(/\r\n/g, '\n');
+  const trimmedDoc = stripYamlComment(normalized.trim());
+  if (!trimmedDoc) return {};
+  if (trimmedDoc === '{}') return {};
+  if (trimmedDoc === '[]') return [];
+
+  const lines = [];
+  for (const rawLine of normalized.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = rawLine.match(/^ */)[0].length;
+    lines.push({ indent, content: rawLine.slice(indent).trimEnd() });
+  }
+  if (lines.length === 0) return {};
+
+  const isSeq = (c) => c === '-' || c.startsWith('- ');
+
+  function parseBlock(startIdx, minIndent) {
+    if (startIdx >= lines.length || lines[startIdx].indent < minIndent) {
+      return [null, startIdx];
+    }
+    const baseIndent = lines[startIdx].indent;
+    if (isSeq(lines[startIdx].content)) {
+      const arr = [];
+      let idx = startIdx;
+      while (idx < lines.length && lines[idx].indent === baseIndent && isSeq(lines[idx].content)) {
+        const rest = lines[idx].content.slice(1).trim();
+        if (!rest || rest.startsWith('#')) {
+          const [child, nextIdx] = parseBlock(idx + 1, baseIndent + 1);
+          arr.push(child);
+          idx = nextIdx;
+          continue;
+        }
+        const kv = splitYamlKeyVal(rest);
+        if (kv) {
+          const item = {};
+          if (kv.val !== '') {
+            item[kv.key] = parseYamlScalar(kv.val);
+            idx += 1;
+          } else {
+            const [child, nextIdx] = parseBlock(idx + 1, baseIndent + 1);
+            item[kv.key] = child;
+            idx = nextIdx;
+          }
+          if (idx < lines.length && lines[idx].indent > baseIndent) {
+            const [more, nextIdx2] = parseBlock(idx, lines[idx].indent);
+            if (more && typeof more === 'object' && !Array.isArray(more)) {
+              Object.assign(item, more);
+            }
+            idx = nextIdx2;
+          }
+          arr.push(item);
+        } else {
+          arr.push(parseYamlScalar(rest));
+          idx += 1;
+        }
+      }
+      return [arr, idx];
+    }
+
+    const obj = {};
+    let idx = startIdx;
+    while (idx < lines.length && lines[idx].indent === baseIndent && !isSeq(lines[idx].content)) {
+      const kv = splitYamlKeyVal(lines[idx].content);
+      if (!kv) {
+        idx += 1;
+        continue;
+      }
+      if (kv.val !== '') {
+        obj[kv.key] = parseYamlScalar(kv.val);
+        idx += 1;
+      } else if (
+        idx + 1 < lines.length
+        && (lines[idx + 1].indent > baseIndent || (lines[idx + 1].indent === baseIndent && isSeq(lines[idx + 1].content)))
+      ) {
+        const [child, nextIdx] = parseBlock(idx + 1, lines[idx + 1].indent);
+        obj[kv.key] = child;
+        idx = nextIdx;
+      } else {
+        obj[kv.key] = null;
+        idx += 1;
+      }
+    }
+    return [obj, idx];
+  }
+
+  const [doc] = parseBlock(0, 0);
+  return doc ?? {};
+}
+
 function loadYamlModule() {
   try {
     return require('yaml');
   } catch {
-    const installed = path.join(os.homedir(), '.arc', 'profiles', 'desktop', 'node_modules', 'yaml');
-    return require(installed);
+    try {
+      const installed = path.join(os.homedir(), '.arc', 'profiles', 'desktop', 'node_modules', 'yaml');
+      return require(installed);
+    } catch {
+      return { parse: parseMinimalYaml };
+    }
   }
 }
 

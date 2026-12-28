@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +25,7 @@ test('safety_refusal_mode is absent and tampered safety bundles are rejected in 
   assert.ok(parsed.models.resmlp_gate.classes.includes('route_sandbox_lane'));
   assert.equal(parsed.models.resmlp_gate.classes.includes('block_safety'), false);
 
-  const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, 'build', 'tmp-no-safety-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-tmp-no-safety-'));
   try {
     const f1 = path.join(tmpDir, 'bad-mode.json');
     fs.writeFileSync(f1, raw.replace('"safety_refusal_mode":false', '"safety_refusal_mode":true'), 'utf8');
@@ -43,7 +44,14 @@ test('safety_refusal_mode is absent and tampered safety bundles are rejected in 
 });
 
 test('multi-arm A/B efficiency benchmark proves false-green suppression, zero safety refusals, and PACE gain', () => {
-  const report = runDecisionEfficiencyBenchmark({ writeReport: true });
+  const tmpOut = path.join(os.tmpdir(), `arc-decision-bench-${process.pid}.json`);
+  let report;
+  try {
+    report = runDecisionEfficiencyBenchmark({ writeReport: true, outPath: tmpOut });
+    assert.equal(fs.existsSync(tmpOut), true);
+  } finally {
+    fs.rmSync(tmpOut, { force: true });
+  }
   assert.equal(report.safety_refusal_mode, false);
   assert.equal(report.false_safety_refusal_count, 0);
   assert.ok(report.sandbox_lane_routed_actual >= 3);

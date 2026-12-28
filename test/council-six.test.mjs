@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   COUNCIL_SIX,
   buildDryRunReport,
+  parseMinimalYaml,
   parseSseOrJsonResponse,
   resolveCredential,
   runCouncil,
@@ -73,6 +74,14 @@ test('resolveCredential prefers env over refs and records without throwing on mi
     assert.equal(resolveCredential('BOUNDLESS_API_KEY', fx.credsPath, {}), 'test_boundless_secret_rec_123456');
     assert.equal(resolveCredential('MISSING_KEY', fx.credsPath, {}), undefined);
     assert.equal(resolveCredential('HINOKI_API_KEY', path.join(fx.dir, 'absent.yaml'), {}), undefined);
+
+    const parsedCordis = parseMinimalYaml(fs.readFileSync(fx.cordisPath, 'utf8'));
+    assert.equal(parsedCordis.providers.boundless.baseURL, 'https://api.inference.boundless.network/v1');
+    assert.equal(parsedCordis.providers.hinoki.apiKeyEnv, 'HINOKI_API_KEY');
+    const parsedCreds = parseMinimalYaml(fs.readFileSync(fx.credsPath, 'utf8'));
+    assert.equal(parsedCreds.version, 1);
+    assert.equal(parsedCreds.refs.HINOKI_API_KEY, 'test_hinoki_secret_ref_987654');
+    assert.equal(parsedCreds.records.BOUNDLESS_API_KEY.payload.value, 'test_boundless_secret_rec_123456');
   } finally {
     fs.rmSync(fx.dir, { recursive: true, force: true });
   }
