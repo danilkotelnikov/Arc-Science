@@ -954,3 +954,59 @@ test('Browser OAuth renders non-empty key SVG icon, unclipped PKCE+DPoP select o
   assert.equal(text(termsLink), 'Unpaid Services terms');
   assert.ok(text(tree).includes('without manual token paste.'), 'full notice text must render without ellipsis truncation');
 });
+
+test('Memory, Bilingual Prose, Decision Gate, and Compute Sandbox telemetry render truthfully when present and stay hidden when absent', () => {
+  const base = snap();
+  // Real store automatically picks up trained-gate-weights.json when present
+  assert.ok(base.decisionMetrics && base.decisionMetrics.modelCount === 3, 'live store loads 3-family calibrated gate metrics');
+  // Absent: no extra rows render when telemetry fields are stripped
+  const stripped = { ...base, sandboxLanes: undefined, decisionMetrics: undefined, memoryMetrics: undefined };
+  const bareStatus = mount({ view: 'status', data: stripped }).render();
+  assert.equal(all(bareStatus, (n) => n.props?.['data-sandbox-lanes']).length, 0);
+  assert.equal(all(bareStatus, (n) => n.props?.['data-decision-metrics']).length, 0);
+  const bareMem = mount({ view: 'memory', data: stripped }).render();
+  assert.equal(all(bareMem, (n) => n.props?.['data-memory-telemetry']).length, 0);
+
+  // Present: renders exact calm read-only indicators
+  const enriched = {
+    ...base,
+    sandboxLanes: [
+      { id: 'ergo-1', agent: 'claude', exitCode: 0, status: 'API Error: 402 No Docker Inference credits' },
+      { id: 'ergo-2', agent: 'codex', exitCode: 0, files: 0, status: 'ok' },
+    ],
+    memoryMetrics: {
+      fixateOnFly: { retained: 4, buffered: 2, discarded: 1 },
+      contextHealth: { dedupedRounds: 9, savedTokens: 120400 },
+      evolution: { state: 'completed', decayed: 3, promoted: 1, forgotten: 2, superseded: 1 },
+    },
+    decisionMetrics: {
+      calibrated: true,
+      modelCount: 3,
+      models: [
+        { name: 'ResMLP-Gate', accuracy: 0.94, brier: 0.052, ece: 0.021 },
+        { name: 'ConvAttention-Intent', accuracy: 0.99, brier: 0.011, ece: 0.008 },
+        { name: 'SplineGBDT-MemoryEvo', accuracy: 0.91, brier: 0.068, ece: 0.032 },
+      ],
+    },
+    prose: {
+      ok: true,
+      text: 'The runtime checked four lanes.',
+      report: { ok: true, findings: [], lang: 'en', bilingualOk: true, contradictionCount: 0 },
+    },
+  };
+  const statusTree = mount({ view: 'status', data: enriched }).render();
+  assert.equal(all(statusTree, (n) => n.props?.['data-sandbox-lanes']).length, 1);
+  assert.deepEqual(all(statusTree, (n) => n.props?.['data-sandbox-badge']).map((n) => n.props['data-sandbox-badge']), ['credits-402', 'empty-target']);
+  assert.ok(all(statusTree, (n) => n.props?.['data-sandbox-badge']).every((n) => n.props['data-sandbox-verified'] === 'false'));
+  assert.equal(all(statusTree, (n) => n.props?.['data-decision-metrics']).length, 1);
+  assert.ok(text(statusTree).includes('ResMLP-Gate') && text(statusTree).includes('Brier 0.052'));
+
+  const memTree = mount({ view: 'memory', data: enriched }).render();
+  assert.equal(all(memTree, (n) => n.props?.['data-memory-telemetry']).length, 1);
+  assert.ok(text(memTree).includes('retain 4, buffer 2, drop 1'));
+  assert.ok(text(memTree).includes('9 rounds, 120400 tok saved'));
+
+  const proseTree = mount({ view: 'prose', data: enriched }).render();
+  assert.equal(all(proseTree, (n) => n.props?.['data-prose-bilingual']).length, 1);
+  assert.ok(text(proseTree).includes('Language: EN. Contradictions: 0.'));
+});

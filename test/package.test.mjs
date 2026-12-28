@@ -74,3 +74,33 @@ test('every first-party Cordis plugin declares engines.arc, arc.bundle.patch, an
     assert.ok(firstEntry && firstEntry.startsWith('- '), `${dir}/${patchRel} must be a top-level YAML array, saw: ${firstEntry}`);
   }
 });
+
+test('every *.test.mjs file under plugins/*/test, wizard/tests, and test/ is wired into package.json test scripts', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const combinedScripts = `${pkg.scripts?.test || ''} ${pkg.scripts?.['test:archive'] || ''}`;
+  const missing = [];
+  for (const plug of fs.readdirSync(path.join(repoRoot, 'plugins'))) {
+    const td = path.join(repoRoot, 'plugins', plug, 'test');
+    if (!fs.existsSync(td)) continue;
+    for (const f of fs.readdirSync(td)) {
+      if (f.endsWith('.test.mjs') && !combinedScripts.includes(`plugins/${plug}/test/${f}`)) {
+        missing.push(`plugins/${plug}/test/${f}`);
+      }
+    }
+  }
+  const wizDir = path.join(repoRoot, 'wizard', 'tests');
+  if (fs.existsSync(wizDir)) {
+    for (const f of fs.readdirSync(wizDir)) {
+      if (f.endsWith('.test.mjs') && !combinedScripts.includes(`wizard/tests/${f}`)) {
+        missing.push(`wizard/tests/${f}`);
+      }
+    }
+  }
+  for (const f of fs.readdirSync(path.join(repoRoot, 'test'))) {
+    if (f.endsWith('.test.mjs') && !combinedScripts.includes(`test/${f}`)) {
+      missing.push(`test/${f}`);
+    }
+  }
+  assert.deepEqual(missing, [], `Unlisted *.test.mjs files omitted from package.json scripts: ${missing.join(', ')}`);
+});

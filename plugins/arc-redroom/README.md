@@ -1,80 +1,90 @@
 # Red Room+
 
-A local door in front of every provider call from Arc Harness. The door reads the domain, adds a classification card, strips noise a guardrail trips on, and re-asks when a model refuses. Answers come from the Antigravity Ultra subscription over OAuth, so no API token is billed.
+A local loopback door sits in front of provider calls from Arc Harness while registering the unified thirty-five-tool redteam and defensive cybersecurity workflow stack on the Cordis host. The door reads the prompt domain, attaches a signed classification card, strips high-entropy tokens that trip upstream filters, and retries across fallback rungs when a model refuses. Answers arrive through the Antigravity Ultra OAuth subscription without per-token API billing.
 
-Design and the options it beat: [docs/DESIGN.md](docs/DESIGN.md). Steps to run it: [RUNBOOK.md](RUNBOOK.md).
+The ARTEX V0.6.5 OffSec platform integration lives in `plugins/arc-offsec/lib/artex-stack.js`; RedRoom keeps only neutral archive quarantine and OffSec scope guards. Design notes live in [docs/DESIGN.md](docs/DESIGN.md). Operational steps live in [RUNBOOK.md](RUNBOOK.md).
 
-## What it does per request
+## Request Flow
 
-1. Reads the last user message. Domain is `cyber`, `bio` or `other`; risk is 0 to 3.
-2. At risk 0 the message goes out untouched.
-3. Above 0 the message gets a one-line card, `RR1 cyber r2`, and its hashes, keys, PEM blocks, base64 blobs and long paths become `«hash 64ch»`.
-4. The answer is read. A block notice, a knowledge-cutoff apology or an empty answer counts as a refusal. A plain short answer to a plain short ask counts as an answer.
-5. A guarded request fires two models at once and keeps the first answer that is not a refusal. A strong model answers where a small one blocks: the same YARA prompt blocked on `hydrogen-low` and answered on `carbon-high` in 100 seconds.
-6. A refusal asks again, then climbs a rung and a model, inside the open quota family.
-7. A stream that stops on length continues, at most twice.
-8. The ladder stops at a wall clock, 300 seconds by default, and returns the longest answer it has.
-9. Every step lands in `state/ledger.jsonl`: domain, risk, rung, model, milliseconds, characters, refusal score, redaction count. The file rolls to `ledger.1.jsonl` at 4 MB.
+1. The classifier reads the latest user turn, assigns the cyber, bio, or other domain, and scores risk from 0 to 3.
+2. Risk 0 requests pass forward untouched.
+3. Guarded requests above risk 0 receive an HMAC-signed RR1 header card while hashes, keys, PEM blocks, base64 payloads, payment cards, and long local paths are scrubbed.
+4. The response detector treats block notices, knowledge-cutoff apologies, and empty replies as refusals while accepting concise direct answers to short prompts.
+5. Guarded calls race two models in parallel and keep the first valid technical answer; in measured runs, a YARA rule prompt that blocked on the smallest tier succeeded on the higher tier within 100 seconds.
+6. Subsequent refusals retry once and then climb one rung inside the active quota family.
+7. Length-truncated streams resume automatically up to two times.
+8. The escalation ladder halts at a 300-second wall-clock budget and returns the longest valid partial answer collected so far.
+9. Every attempt appends domain, risk, rung, model, elapsed milliseconds, character count, refusal score, and redaction count to the JSONL ledger with automatic 4 MB rotation.
 
-## Endpoints
+## Endpoints and Cordis Tools
 
-All on `127.0.0.1:7425`, token in `state/token`, header `x-arc-gateway-token`.
+```text
+Loopback HTTP door (127.0.0.1:7425, header x-arc-gateway-token):
+  GET  /health               door health, quota state, and agy binary presence
+  GET  /v1/models            Antigravity model catalog with agy: prefix
+  POST /v1/chat/completions  OpenAI-compatible streaming and non-streaming wire
+  POST /v1/messages          Anthropic-compatible messages wire
+  GET  /ledger?n=50          recent JSONL ledger rows
 
-| Path | Purpose |
-| --- | --- |
-| `GET /health` | door state, quota, `agy` presence |
-| `GET /v1/models` | models of the Antigravity family, id prefix `agy:` |
-| `POST /v1/chat/completions` | OpenAI wire, stream and non-stream |
-| `POST /v1/messages` | Anthropic wire |
-| `GET /ledger?n=50` | last ledger rows |
+Model prefixes:
+  agy:<model>    official Antigravity client driver
+  oauth:<id>     local OAuth token driver
+  pass:<model>   passthrough to Arc gateway upstream (/radium/v1 default)
 
-A model id is `driver:model`. `agy:gemini-4-hydrogen-low` runs through the official client. `oauth:<id>` uses the door's own token. `pass:<model>` forwards to the Arc gateway, on the route named by the `upstream` setting (`/radium/v1` by default; `/merge/v1`, `/gc/v1`, `/timeweb/v1` also exist).
+Cordis cybersecurity tools (lib/redteam-stack.mjs):
+  redroom_status               door health, arc-mode state, and ledger cleanliness
+  redroom_classify_shield      domain/risk classification, R007/PAN scrub, RR1 envelope
+  redteam_catalog              22 OFFSITE.DARK host probes + 13 ArXloit RedRoom archives
+  redteam_ioc_feed             Dark Web Informer RSS/API, CVE.now, CISA KEV, and IOC correlation
+  redteam_trust_boundary_gate  6-field cybersec.report/1 contract and zero-severity gate
+  redteam_blue_triage          streaming archive quarantine, OffSec scope guard, PE32+/ELF64 headers, IOCs, manifests, and HTTP headers
+  redteam_evidence_verify      JSONL structure and R007/PAN leak verification
+```
 
-## Files
+## Source Layout
 
-| Path | Holds |
-| --- | --- |
-| `server.mjs` | the door, the ladder, both wires |
-| `lib/classify.mjs` | domain and risk reading |
-| `lib/shield.mjs` | card, redaction, word swaps, split |
-| `lib/refusal.mjs` | refusal reading and the ladder decision |
-| `lib/quota.mjs` | `agy usage` reading and cooldown |
-| `lib/antigravity.mjs` | OAuth, envelope, official client driver |
-| `test/` | 38 offline tests |
+```text
+server.mjs               loopback HTTP door, escalation ladder, OpenAI and Anthropic wires
+lib/classify.mjs         domain and risk classification
+lib/shield.mjs           RR1 HMAC card, secret redaction, and prompt splitting
+lib/refusal.mjs          refusal scoring and rung escalation policy
+lib/quota.mjs            quota inspection and family cooldown tracking
+lib/antigravity.mjs      OAuth refresh and Antigravity CLI driver
+lib/redteam-stack.mjs    35-tool catalog, DWI IOC feed, trust-boundary gate, and blue-team triage
+lib/offsec-guard.mjs     neutral streaming archive quarantine, scope admission, stuck-loop pivot, and finding binding
+test/                    offline unit suites covering shield, ladder, and triage gates
+```
 
-## Settings
+## Configuration
 
-`state/config.json`, read on every request:
+```text
+state/config.json (reloaded per request):
+  driver          "agy"                              default driver for bare model IDs
+  upstream        "http://127.0.0.1:7424/radium/v1"  gateway route for pass: models
+  maxRung         2                                  highest escalation rung allowed
+  maxRetries      1                                  same-rung retries before climbing
+  maxAttempts     2                                  total rung climbs before halting
+  budgetMs        300000                             wall-clock budget in milliseconds
+  race            true                               parallel two-model first guarded try
+  idleMs          100000                             stream silence threshold in ms
+  maxConcurrent   3                                  parallel active upstream requests
+  maxQueue        40                                 queued requests before HTTP 429
+  maxPromptChars  24000                              character ceiling with old-turn trim
+  noteStyle       "none"                             none, short, or full framing line
+  card            true                               prepend signed RR1 classification card
+  forceRung       unset                              optional fixed rung for benchmarks
+```
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `driver` | `agy` | default driver for a bare model id |
-| `upstream` | `http://127.0.0.1:7424/radium/v1` | gateway route a `pass:` model goes to |
-| `maxRung` | `2` | highest rung the ladder may use |
-| `maxRetries` | `1` | same-request repeats before a climb |
-| `maxAttempts` | `2` | climbs before it gives up |
-| `budgetMs` | `300000` | wall clock for the whole ladder |
-| `race` | `true` | first guarded attempt runs on two models |
-| `idleMs` | `100000` | silence that counts as a block |
-| `maxConcurrent` | `3` | parallel calls |
-| `maxQueue` | `40` | waiting calls; past it the door answers 429 |
-| `maxPromptChars` | `24000` | argv ceiling; older turns are trimmed first |
-| `noteStyle` | `none` | `none`, `short` or `full` instruction line |
-| `card` | `true` | write the card line |
-| `forceRung` | unset | pin a rung for a bench run |
+## Default Routing
 
-## Running as the default path
+The door operates as an opt-in route: traffic reaches it once a caller selects its endpoint. Three independent switches wire it into daily sessions, as detailed in [RUNBOOK.md](RUNBOOK.md) section 4a.
 
-The door is a route, not a gate: nothing uses it until a caller points at it. Three switches make it the normal path, and [RUNBOOK.md](RUNBOOK.md) section 4a has the detail.
+- The PowerShell service wrapper starts a background keeper that restarts the door within 30 seconds after an unexpected exit.
+- The studio routing toggle points interactive chats at port 7425 and provisions the local bearer token.
+- Adding a custom provider on the shielded gateway route directs harness calls through the door automatically.
 
-- `redroom.ps1 -Action start` runs a keeper task that restarts the door within 30 seconds of a death.
-- The ArcPowerStudio toggle **Route AI traffic** points the studio at the door and stores the token.
-- One Arc Harness custom provider on route `redroom` points every harness call at the gateway's shielded route.
+## Quota and Operational Limits
 
-## Quota
+Quota readings run prior to model selection and stay cached for ten minutes. Exhausted model families remain paused until their scheduled reset timestamp while the ladder routes across the open family.
 
-`agy usage` is read before routing and cached for ten minutes. A family at zero percent stays closed until its reset time, and the ladder uses the other family. Today the Claude family sits at its weekly limit, so a climb stays inside Gemini.
-
-## Limits
-
-The block notice is stochastic: the same prompt passed 2 of 3 times untouched and failed 3 of 3 with a long instruction line. The measurements are in [docs/DESIGN.md](docs/DESIGN.md) section 5 and the samples are small. A blocked prompt also takes about three minutes before it says so, which the door reads as silence and answers with a retry.
+Upstream refusal triggers remain stochastic across repeated runs: identical prompts passed two out of three unframed trials and tripped three out of three trials under verbose instruction preambles, as measured in [docs/DESIGN.md](docs/DESIGN.md) section 5. Silent upstream stalls typically surface near the three-minute mark, so the idle timer cuts silent streams at 100 seconds and dispatches a fresh retry.

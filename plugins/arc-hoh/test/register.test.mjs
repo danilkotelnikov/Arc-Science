@@ -31,6 +31,8 @@ test('inferKnownFamily and callerFamilyOf recognize meta/muse, deepseek, openai/
   assert.equal(inferKnownFamily('claude-opus-5-5'), 'anthropic');
   assert.equal(inferKnownFamily('gemini-4-carbon'), 'google');
   assert.equal(inferKnownFamily('glm-5'), 'zhipu');
+  assert.equal(inferKnownFamily('fortytwo/laser-blue'), 'fortytwo');
+  assert.equal(inferKnownFamily('laser-blue'), 'fortytwo');
   // Ambiguous multi-family string fails closed to null
   assert.equal(inferKnownFamily('claude-vs-gemini-router'), null);
   assert.equal(inferKnownFamily(''), null);
@@ -38,8 +40,10 @@ test('inferKnownFamily and callerFamilyOf recognize meta/muse, deepseek, openai/
   assert.equal(callerFamilyOf({ agent: { id: 'a1', model: 'muse-wonder-full-1.0' } }), 'meta');
   assert.equal(callerFamilyOf({ agent: { id: 'a2', session: { model: 'gpt-6.3-astra' } } }), 'openai');
   assert.equal(callerFamilyOf({ agent: { id: 'a3', family: 'deepseek' } }), 'deepseek');
+  assert.equal(callerFamilyOf({ agent: { id: 'a4', session: { model: 'fortytwo/laser-blue' } } }), 'fortytwo');
   // ID or provider alone cannot attest model family
   assert.equal(callerFamilyOf({ agent: { id: 'muse-wonder-1', provider: 'anthropic' } }), null);
+  assert.equal(callerFamilyOf({ agent: { id: 'laser-1', provider: 'fortytwo' } }), null);
   assert.equal(callerOf({ agent: { id: 'agent-xyz' } }), 'agent-xyz');
 });
 

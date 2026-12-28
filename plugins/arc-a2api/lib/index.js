@@ -7,7 +7,7 @@ import { importCookiesIntoStore, parseCurlInput, readElectronCookieHeader } from
 import { startGateway } from './server.mjs';
 
 export const name = 'arc-a2api';
-export const version = '0.8.0';
+export const version = '1.0.0';
 export const inject = [];
 
 function isAllowedSessionOrigin(req) {

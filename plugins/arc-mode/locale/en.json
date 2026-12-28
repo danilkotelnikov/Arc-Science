@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Arc mode",
-    "description": "Adds the Advanced page to Settings, with the Arc Harness mode switch, the list of what the mode contains, and the measured results."
+    "description": "Adds the Advanced page to Settings with the Arc Harness mode switch, default-on ARTEX V0.6.5 OffSec platform status, five-layer session policy, and direct tool routing."
   }
 }

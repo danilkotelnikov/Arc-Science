@@ -126,23 +126,82 @@ const SEVERITIES = new Set(['blocking', 'major', 'minor']);
 const STATUSES = new Set(['open', 'fixed', 'rejected']);
 const REQUIREMENT_STATES = new Set(['verified', 'failed', 'unverified', 'blocked']);
 export const MAX_CYCLES = 3;
+export const GATEWAY_WRAPPER_PREFIXES = Object.freeze([
+  'agy:',
+  'boundless/',
+  'obscurify/',
+  'numes/',
+  'coarena/',
+  'crow-llm/',
+  'refuseless-ai/',
+  'cammut-router/',
+  'openrouter/',
+  'litellm/',
+  'antigravity/',
+  'a2api/',
+  'subq/',
+  'fortytwo/',
+  'hinoki/',
+  'aq/',
+  'astorias/',
+  'lyber/',
+  'tee/',
+]);
+
+export function hasRepeatedGatewayPrefix(id) {
+  const s = String(id || '').trim().toLowerCase();
+  if (!s) return false;
+  for (const prefix of GATEWAY_WRAPPER_PREFIXES) {
+    if (s.startsWith(prefix + prefix)) return true;
+  }
+  return false;
+}
+
+export function stripGatewayPrefixes(id) {
+  let s = String(id || '').trim().toLowerCase();
+  if (!s) return '';
+  if (hasRepeatedGatewayPrefix(s)) return s;
+  let changed = true;
+  let seen = new Set();
+  while (changed) {
+    changed = false;
+    for (const prefix of GATEWAY_WRAPPER_PREFIXES) {
+      if (s.startsWith(prefix) && !seen.has(prefix)) {
+        seen.add(prefix);
+        s = s.slice(prefix.length);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return s;
+}
+
 export const FAMILY_ALPHA_TOKENS = Object.freeze({
+  amazon: new Set(['amazon', 'ergo', 'nova']),
   anthropic: new Set(['claude', 'fable', 'opus', 'sonnet', 'haiku', 'anthropic']),
   deepseek: new Set(['deepseek']),
   google: new Set(['gemini', 'argon', 'carbon', 'hydrogen', 'neon', 'helium', 'google', 'vertex']),
+  hinoki: new Set(['hinoki', 'ho1']),
   meta: new Set(['meta', 'muse', 'wonder', 'llama']),
+  minimax: new Set(['minimax']),
   mistral: new Set(['mistral', 'codestral', 'pixtral']),
   moonshot: new Set(['moonshot', 'kimi']),
+  nvidia: new Set(['nvidia', 'nemotron']),
   openai: new Set(['gpt', 'openai', 'codex', 'sol', 'astra']),
+  orca: new Set(['orca', 'orcacyber']),
   qwen: new Set(['qwen', 'qwq']),
   xai: new Set(['xai', 'grok']),
   zhipu: new Set(['glm', 'zhipu', 'zcode']),
+  fortytwo: new Set(['fortytwo', 'laser', 'laserblue']),
 });
 const OPENAI_ALNUM_TOKENS = new Set(['o1', 'o3', 'o4']);
+const POST_TRAIN_OVERLAY_FAMILIES = new Set(['orca']);
 
 export function inferKnownFamily(id) {
-  const raw = String(id || '').toLowerCase();
-  if (!raw.trim()) return null;
+  if (hasRepeatedGatewayPrefix(id)) return null;
+  const raw = stripGatewayPrefixes(id);
+  if (!raw) return null;
   const alphaTokens = raw.split(/[^a-z]+/).filter(Boolean);
   const alnumTokens = raw.split(/[^a-z0-9]+/).filter(Boolean);
   const families = new Set();
@@ -153,6 +212,15 @@ export function inferKnownFamily(id) {
   }
   for (const tok of alnumTokens) {
     if (OPENAI_ALNUM_TOKENS.has(tok)) families.add('openai');
+  }
+  // Security post-train overlays (e.g. orca/orcacyber-ergo-1.0) resolve to the single base family.
+  if (families.size === 2) {
+    for (const overlay of POST_TRAIN_OVERLAY_FAMILIES) {
+      if (families.has(overlay)) {
+        const rest = [...families].filter((f) => f !== overlay);
+        if (rest.length === 1) return rest[0];
+      }
+    }
   }
   return families.size === 1 ? [...families][0] : null;
 }

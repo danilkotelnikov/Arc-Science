@@ -126,6 +126,8 @@ test('pi-ai OAuth flows: compliant Google AI Ultra / Vertex / OpenAI / OpenRoute
       refresh_token: '1//test-refresh',
       quota_project_id: 'account-derived-proj',
     }));
+    const prevAdcForManual = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = 'none';
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       assert.equal(String(url), 'https://oauth2.googleapis.com/token');
@@ -163,6 +165,8 @@ test('pi-ai OAuth flows: compliant Google AI Ultra / Vertex / OpenAI / OpenRoute
       assert.equal(vAuth.env.GOOGLE_CLOUD_LOCATION, 'global');
     } finally {
       globalThis.fetch = origFetch;
+      if (prevAdcForManual === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      else process.env.GOOGLE_APPLICATION_CREDENTIALS = prevAdcForManual;
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -261,6 +265,8 @@ test('google-ai-ultra native OAuth enforces PKCE, DPoP (RFC 9449), ID token, sco
     const notices = [];
     let authUrlObj = null;
     const tokenCalls = [];
+    const prevAdcForManual = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = 'none';
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       assert.equal(String(url), 'https://oauth2.googleapis.com/token');
@@ -350,6 +356,8 @@ test('google-ai-ultra native OAuth enforces PKCE, DPoP (RFC 9449), ID token, sco
       assert.equal(tokenCalls.length, 4);
     } finally {
       globalThis.fetch = origFetch;
+      if (prevAdcForManual === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      else process.env.GOOGLE_APPLICATION_CREDENTIALS = prevAdcForManual;
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -586,6 +594,7 @@ test('applyA2APIPatches prioritizes custom account.name over account.email and h
       { id: 'bare-u5', isDefault: true },
       { id: '   ', name: '   ', email: '   ', isDefault: false, models: null },
     ]);
+    assert.equal(tree.tag, 'details', 'A2API section renders inside a clean collapsible details disclosure');
     const titles = collectClassTexts(tree, 'oauthCardName');
     assert.deepEqual(titles, [
       'Default: Gemini App Quota Pool',
@@ -597,9 +606,167 @@ test('applyA2APIPatches prioritizes custom account.name over account.email and h
       'Account',
     ]);
     const subs = collectClassTexts(tree, 'oauthCardSub');
-    assert.equal(subs[5], 'u/0, disabled, no models');
-    assert.equal(subs[6], 'u/0, disabled, no models');
-    assert.ok(!JSON.stringify(tree).includes('shared-pool@example.com'), 'custom name suppresses raw email in rendered UI');
+    assert.equal(subs[0], 'Active, Carbon');
+    assert.equal(subs[5], 'Paused, no models');
+    assert.equal(subs[6], 'Paused, no models');
+    const serialized = JSON.stringify(tree);
+    assert.ok(!serialized.includes('shared-pool@example.com'), 'custom name suppresses raw email in rendered UI');
+    assert.ok(!serialized.includes('127.0.0.1:3065'), 'hides raw loopback port plumbing when healthy');
+    assert.ok(!serialized.includes('u/0'), 'hides raw u/0 internal index');
+    assert.ok(!serialized.includes('Local A2API admin bearer token'), 'hides admin bearer token box when embedded auth succeeds');
+    assert.ok(!serialized.includes('Cookie: __Secure-1PSID='), 'collapses cookie paste textarea when accounts are already connected');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('one-click OAuth: auto-detects official Antigravity CLI (agy), auto-imports local gcloud ADC with zero prompts, and unlocks dynamic subagent routes', NEED_PRISTINE, async () => {
+  const { tmp, files } = applyToTempDir();
+  try {
+    const piPrefix = 'dsh/node_modules/@earendil-works/pi-ai/';
+    for (const f of pristine.files) {
+      if (f.entry.unpacked || !f.path.startsWith(piPrefix)) continue;
+      if (!/\.(m?js|json)$/.test(f.path)) continue;
+      const dst = path.join(tmp, f.path.slice(piPrefix.length));
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, files.has(f.path) ? files.get(f.path) : pristine.read(f));
+    }
+    for (const [p, content] of files) {
+      if (!p.startsWith(piPrefix)) continue;
+      const dst = path.join(tmp, p.slice(piPrefix.length));
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, content);
+    }
+
+    const loadMod = await import(new URL(`file:///${path.join(tmp, 'dist/auth/oauth/load.js').replace(/\\/g, '/')}`).href);
+    const ultraMod = await import(new URL(`file:///${path.join(tmp, 'dist/auth/oauth/google-ai-ultra.js').replace(/\\/g, '/')}`).href);
+    const apiMod = await import(new URL(`file:///${path.join(tmp, 'dist/api/google-interactions.js').replace(/\\/g, '/')}`).href);
+    const modelsMod = await import(new URL(`file:///${path.join(tmp, 'dist/providers/google-ai-ultra.models.js').replace(/\\/g, '/')}`).href);
+
+    // 1. One-click Google ADC auto-import (zero prompts when GOOGLE_APPLICATION_CREDENTIALS exists)
+    const adcFile = path.join(tmp, 'auto-adc.json');
+    fs.writeFileSync(adcFile, JSON.stringify({
+      type: 'authorized_user',
+      client_id: 'auto-adc-client.apps.googleusercontent.com',
+      client_secret: 'auto-adc-secret',
+      refresh_token: '1//auto-adc-refresh',
+      quota_project_id: 'auto-vertex-proj',
+    }));
+    const prevAdcEnv = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    const prevGcpProj = process.env.GOOGLE_CLOUD_PROJECT;
+    const prevGcloudProj = process.env.GCLOUD_PROJECT;
+    const origFetch = globalThis.fetch;
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = adcFile;
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    delete process.env.GCLOUD_PROJECT;
+    globalThis.fetch = async () => new Response(JSON.stringify({ access_token: 'ya29.auto-adc', expires_in: 3600 }), { status: 200 });
+    try {
+      const gOAuth = await loadMod.loadGoogleOAuth('google');
+      const vOAuth = await loadMod.loadGoogleOAuth('google-vertex');
+      const gCred = await gOAuth.login({
+        signal: new AbortController().signal,
+        notify: () => {},
+        prompt: async (p) => { throw new Error(`Expected zero prompts for auto-ADC google login, got: ${p.message}`); },
+      });
+      assert.equal(gCred.access, 'ya29.auto-adc');
+      assert.equal(gCred.projectId, undefined, 'Gemini API auto-ADC never adopts quota_project_id silently');
+
+      const vCred = await vOAuth.login({
+        signal: new AbortController().signal,
+        notify: () => {},
+        prompt: async (p) => { throw new Error(`Expected zero prompts for auto-ADC vertex login, got: ${p.message}`); },
+      });
+      assert.equal(vCred.access, 'ya29.auto-adc');
+      assert.equal(vCred.projectId, 'auto-vertex-proj');
+      assert.equal(vCred.location, 'global');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevAdcEnv === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      else process.env.GOOGLE_APPLICATION_CREDENTIALS = prevAdcEnv;
+      if (prevGcpProj === undefined) delete process.env.GOOGLE_CLOUD_PROJECT;
+      else process.env.GOOGLE_CLOUD_PROJECT = prevGcpProj;
+      if (prevGcloudProj === undefined) delete process.env.GCLOUD_PROJECT;
+      else process.env.GCLOUD_PROJECT = prevGcloudProj;
+    }
+
+    // 2. One-click Official Antigravity CLI (agy) bridge login, refresh sign-in proof, staged 0600 prompt file, and untrusted header rejection
+    const fakeAgy = path.join(tmp, 'fake-agy.mjs');
+    const signedOutMarker = path.join(tmp, 'agy-signed-out.flag');
+    fs.writeFileSync(fakeAgy, [
+      'import fs from "node:fs";',
+      'const args = process.argv.slice(2);',
+      `const signedOutFile = ${JSON.stringify(signedOutMarker)};`,
+      'if (args[0] === "login" && args.includes("--status")) {',
+      '  if (fs.existsSync(signedOutFile)) { console.log("Not signed in."); process.exit(1); }',
+      '  console.log("Signed in as quota-owner@example.com (Google OAuth).");',
+      '  process.exit(0);',
+      '}',
+      'if (args.includes("--output-format") && args.includes("stream-json")) {',
+      '  const printArg = args.find((a) => a.startsWith("--print=")) || "";',
+      '  if (printArg.includes("Verify Antigravity quota")) { console.error("LEAKED PROMPT IN ARGV"); process.exit(9); }',
+      '  const m = printArg.match(/^--print=Read (.+) in full and follow it\\.$/);',
+      '  const stagedPrompt = m ? fs.readFileSync(m[1], "utf8") : "";',
+      '  const modelIdx = args.indexOf("--model");',
+      '  const modelVal = modelIdx >= 0 ? args[modelIdx + 1] : "unknown";',
+      '  console.log(JSON.stringify({ event: "step_update", step_update: { text_delta: "AGY(" + modelVal + "):" + stagedPrompt } }));',
+      '  console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 } } }));',
+      '  process.exit(0);',
+      '}',
+      'process.exit(2);',
+    ].join('\n'));
+
+    const prevAgyPath = process.env.ARC_AGY_CLI_PATH;
+    process.env.ARC_AGY_CLI_PATH = fakeAgy;
+    try {
+      const agyOAuth = ultraMod.createGoogleAiUltraOAuth();
+      const agyCred = await agyOAuth.login({
+        signal: new AbortController().signal,
+        notify: () => {},
+        prompt: async (p) => { throw new Error(`Expected zero prompts when signed-in agy CLI is detected, got: ${p.message}`); },
+      });
+      assert.equal(agyCred.mode, 'agy-cli');
+      assert.equal(agyCred.agyBinary, fakeAgy);
+      const refreshedOk = await agyOAuth.refresh(agyCred, new AbortController().signal);
+      assert.equal(refreshedOk.mode, 'agy-cli');
+
+      // Signed-out status must fail refresh closed
+      fs.writeFileSync(signedOutMarker, '1');
+      await assert.rejects(() => agyOAuth.refresh(agyCred, new AbortController().signal), /signed out/i);
+      fs.rmSync(signedOutMarker, { force: true });
+
+      const agyAuth = await agyOAuth.toAuth(agyCred);
+      assert.equal(agyAuth.headers['x-arc-agy-cli-binary'], fakeAgy);
+
+      const neonModel = modelsMod.GOOGLE_AI_ULTRA_MODELS['gemini-4-neon'];
+      const stream = apiMod.streamSimple(
+        neonModel,
+        { messages: [{ role: 'user', content: 'Verify Antigravity quota', timestamp: 1 }] },
+        { headers: agyAuth.headers, reasoning: 'high' },
+      );
+      const res = await stream.result();
+      assert.equal(res.stopReason, 'stop');
+      assert.ok(res.content[0].text.includes('AGY(gemini-4-neon-high):'), `unexpected agy output: ${res.content[0].text}`);
+      assert.ok(res.content[0].text.includes('Verify Antigravity quota'));
+
+      // Untrusted executable header path must be rejected
+      const evilStream = apiMod.streamSimple(
+        neonModel,
+        { messages: [{ role: 'user', content: 'hello', timestamp: 1 }] },
+        { headers: { Authorization: 'Bearer agy-cli-managed', 'x-arc-agy-cli-binary': path.join(tmp, 'evil.exe') } },
+      );
+      const evilRes = await evilStream.result();
+      assert.equal(evilRes.stopReason, 'error');
+      assert.match(evilRes.errorMessage || '', /untrusted/i);
+    } finally {
+      if (prevAgyPath === undefined) delete process.env.ARC_AGY_CLI_PATH;
+      else process.env.ARC_AGY_CLI_PATH = prevAgyPath;
+    }
+
+    // 3. Dynamic subagent model selection unlocked across active providers + OAuth URL allowlist
+    const subagentTool = files.get('dsh/node_modules/@deepseek-ai/dsh-tool-subagent/lib/index.js');
+    assert.ok(subagentTool && subagentTool.includes('_arcIsDynamicRouteAllowed') && subagentTool.includes('llm.listModels(provider)'), 'dsh-tool-subagent verifies active registered LLM providers and model membership');
+    const settingsModelsUi = files.get('dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js');
+    assert.ok(settingsModelsUi && settingsModelsUi.includes('isSafeOAuthNoticeUrl'), 'OAuthPanel validates HTTPS provider notice URLs');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

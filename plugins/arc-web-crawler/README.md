@@ -7,7 +7,9 @@ Managed web research for Arc Harness. The plugin mounts native search and fetch 
 - `web_search` and `web_fetch` use the `arc-crawler` provider. HTTP retrieval escalates to a stealth browser when a page requires JavaScript or presents a supported challenge.
 - `web_analyze` and `web_crawl` extract Markdown, metadata, headings, links, structured data, CSS selections and PDF text.
 - `web_investigate` runs a bounded browser session with click, fill, wait, scroll, JavaScript evaluation, extraction, CAPTCHA-field injection and network metadata.
-- `research_index` lists 17 seeded financial, research, patent, procurement, sanctions, enforcement and registry sources. It searches indexed documents, refreshes due connector records and expands targeted API templates.
+- `research_index` lists 42 seeded financial, research, patent, procurement, sanctions, enforcement, registry, forum, archive, public chat-preview, and onion sources. It searches indexed documents, refreshes due connector records and expands targeted API templates.
+- `research_buried` fans out across Ahmia, Hacker News, Reddit, Archive.org, GitHub repositories, GitHub issues, Stack Exchange, public Telegram previews, and crawler metasearch for material that a single fetch misses. Ahmia search reads the homepage nonce, then returns parsed onion result URLs. Reddit HTTP 403 is recorded as degraded and falls back to Archive.org. Topic queries search discovered public `t.me/s/<channel>?q=` previews.
+- `tor_status` reports whether local Tor SOCKS on `127.0.0.1:9050` or `:9150` is reachable. `.onion` fetches go through that listener. Donut profile `tor` opens `.onion` pages in Chromium after HTTPS-First is disabled for that profile. Closed groups need an already authenticated Donut `persistent` or `personal` profile.
 - `captcha_solve` calls a configured 2Captcha, Anti-Captcha or CapMonster account. Unsupported families return explicit errors. A solution token can be supplied to an `inject_captcha` investigation action.
 
 ## Source index

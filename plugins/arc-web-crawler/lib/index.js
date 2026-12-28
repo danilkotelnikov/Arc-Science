@@ -3,13 +3,26 @@
  *
  * Registers native `ctx.web` search and fetch providers under id `arc-crawler`
  * using a tiered open-source stack (Scrapling + curl_cffi + Patchright + Trafilatura + DDGS + PyMuPDF),
- * plus `web_analyze`, `web_crawl`, `web_investigate`, `research_index`, and `captcha_solve` tools.
+ * plus `web_analyze`, `web_crawl`, `web_investigate`, `research_index`, `research_buried`, `tor_status`, and `captcha_solve` tools.
  */
 import { createWebError, isEngineAvailable, runCrawlerCommand } from './runner.js';
 import { registerResearchTools, startScheduledIndexing } from './research-tools.js';
+import {
+  DEFAULT_RUSTXNG_LOOPBACK_URL,
+  assertPublicScrapeUrl,
+  queryRustXngLoopback,
+  renderMetasearchMarkdown,
+} from './rustxng-connector.js';
+
+export {
+  DEFAULT_RUSTXNG_LOOPBACK_URL,
+  assertPublicScrapeUrl,
+  queryRustXngLoopback,
+  renderMetasearchMarkdown,
+};
 
 export const name = 'arc-web-crawler';
-export const version = '0.8.0';
+export const version = '1.0.0';
 export const inject = ['web'];
 
 export const PROVIDER_ID = 'arc-crawler';

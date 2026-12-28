@@ -33,7 +33,7 @@ const removedCount = changed.filter((c) => c.removed).length;
 const pristinePaths = new Set(pristine.files.map((f) => arcPath(f.path)));
 const addedPaths = built.files.filter((f) => !pristinePaths.has(f.path)).map((f) => f.path);
 check(built.files.length === pristine.files.length - removedCount + addedPaths.length, `file count = pristine ${pristine.files.length} minus ${removedCount} removed documents plus ${addedPaths.length} added`);
-check(addedPaths.every((p) => /\/locale\/en\.json$/.test(p) || /\/node_modules\/@arc-harness\/arc-web-crawler\//.test(p) || /\/node_modules\/@arc-harness\/arc-a2api\//.test(p) || /\/node_modules\/@earendil-works\/pi-ai\/dist\/(?:auth\/oauth\/google-ai-ultra|api\/google-interactions(?:-errors|\.lazy)?|providers\/google-ai-ultra(?:\.models)?)\.js$/.test(p)), 'added files are plugin-name locales, Arc Crawler, Arc A2API, or Google AI Ultra pi-ai modules');
+check(addedPaths.every((p) => /\/locale\/en\.json$/.test(p) || /\/node_modules\/@arc-harness\/arc-web-crawler\//.test(p) || /\/node_modules\/@arc-harness\/arc-a2api\//.test(p) || /\/node_modules\/@earendil-works\/pi-ai\/dist\/(?:auth\/oauth\/google-ai-ultra|api\/google-interactions(?:-errors|\.lazy)?|providers\/(?:google-ai-ultra(?:\.models)?|google-express))\.js$/.test(p)), 'added files are plugin-name locales, Arc Crawler, Arc A2API, or Google AI Ultra pi-ai modules');
 check(changed.filter((c) => c.removed).every((c) => /\.zh[^/]*\.md$|README\.i18n\.yaml$/.test(c.path)), 'only Chinese documents were removed');
 check(changed.length > 0 && changed.length < 3000, `${changed.length} files changed or removed, ${identical} identical`);
 

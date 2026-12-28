@@ -1,5 +1,6 @@
 {
   "meta": {
-    "title": "A2API"
+    "title": "A2API",
+    "description": "Local Gemini web gateway for Carbon, Neon, and Hydrogen models using isolated persistent Donut Browser profiles on 127.0.0.1:7427."
   }
 }

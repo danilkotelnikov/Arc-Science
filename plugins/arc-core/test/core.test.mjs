@@ -274,6 +274,10 @@ test('19. apply registers all seven MCP tools on a host context', () => {
     'memory.retain',
     'memory.recall',
     'prose.check',
+    'science_deliver',
+    'science_appraise_source',
+    'science_analyze_gates',
+    'arc_session_policy',
   ]);
   assert.equal(srv.callTool('shelf.search', { domain: '2d' })[0].id, 'molecullage-core');
 });
@@ -445,6 +449,10 @@ test('25. apply registers ToolRuntime-compatible provider-safe schemas and undec
     'memory_retain',
     'memory_recall',
     'prose_check',
+    'science_deliver',
+    'science_appraise_source',
+    'science_analyze_gates',
+    'arc_session_policy',
   ]);
   const checkConcreteTypes = (node) => {
     if (!node || typeof node !== 'object') return;

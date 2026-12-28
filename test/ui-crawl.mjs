@@ -309,9 +309,9 @@ async function crawl(scheme, tag) {
     await evalIn(HOME);
     for (const l of ABSENT_NAV) if (await evalIn(`!!__arc.find(${JSON.stringify(l)})`)) fail(`${tag}: the lean core still shows "${l}"`);
     for (const n of ABSENT_SETTINGS) { if (await evalIn(`__arc.openSettings(${JSON.stringify(n)})`)) fail(`${tag}: the lean core still has the settings page "${n}"`); await closeAll(); }
-    // patch 15: no "Show coding view" row in General
+    // patch 15: coding view stays available so trajectory, diffs, and command launch can be opened
     if (!(await evalIn("__arc.openSettings('General')"))) fail(`${tag}: General settings could not be opened`);
-    else if ((await evalIn('__arc.texts()')).some((l) => l.includes('Show coding view'))) fail(`${tag}: General settings still show "Show coding view"`);
+    else if (!(await evalIn('__arc.texts()')).some((l) => l.includes('Show coding view'))) fail(`${tag}: General settings lost "Show coding view"`);
     await closeAll();
     // the Trace tab of arc-hoh: the HoH ledger and the Cammut brief in the right sidebar
     await evalIn(HOME);

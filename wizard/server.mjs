@@ -12,6 +12,22 @@ import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import {
+  createTelegramPoller,
+  executeRemoteArcCommand,
+  handleTelegramBotUpdate,
+  loadTelegramConfig,
+  publicTelegramStatus,
+  readRemoteSessionTranscript,
+  readRemoteWorkspaceState,
+  saveTelegramConfig,
+  scanArchiveSessions,
+  scrubRemoteObject,
+  validateTelegramWebAppInitData,
+  verifyWebhookSecretHeader,
+  withHomeLock,
+} from './telegram.mjs';
+import { createRoamRelayController } from './roam-relay.mjs';
 
 const require = createRequire(import.meta.url);
 const QRCode = require('./vendor/qrcode/lib/core/qrcode.js');
@@ -19,7 +35,7 @@ const SvgRenderer = require('./vendor/qrcode/lib/renderer/svg-tag.js');
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const VERSION = '0.8.0';
+const VERSION = '1.0.0';
 const DEFAULT_PORT = 7430;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_LOG_CHARS = 200_000;
@@ -29,14 +45,16 @@ const MAX_NOTES = 200;
 const MAX_NOTE_TEXT = 500;
 
 export const TARGETS = [
-  { id: 'x86_64-pc-windows-msvc', label: 'Windows x64', os: 'win32', arch: 'x64' },
-  { id: 'aarch64-pc-windows-msvc', label: 'Windows ARM64', os: 'win32', arch: 'arm64' },
-  { id: 'x86_64-unknown-linux-musl', label: 'Linux x64 (musl)', os: 'linux', arch: 'x64' },
-  { id: 'aarch64-unknown-linux-musl', label: 'Linux ARM64 (musl)', os: 'linux', arch: 'arm64' },
-  { id: 'riscv64gc-unknown-linux-gnu', label: 'Linux RISC-V 64', os: 'linux', arch: 'riscv64' },
-  { id: 'aarch64-apple-darwin', label: 'macOS Apple Silicon', os: 'darwin', arch: 'arm64' },
-  { id: 'x86_64-apple-darwin', label: 'macOS Intel', os: 'darwin', arch: 'x64' },
+  { id: 'x86_64-pc-windows-msvc', label: 'Windows x64', os: 'win32', arch: 'x64', tier: 'release' },
+  { id: 'aarch64-pc-windows-msvc', label: 'Windows ARM64', os: 'win32', arch: 'arm64', tier: 'release' },
+  { id: 'x86_64-unknown-linux-musl', label: 'Linux x64 (musl)', os: 'linux', arch: 'x64', tier: 'release' },
+  { id: 'aarch64-unknown-linux-musl', label: 'Linux ARM64 (musl)', os: 'linux', arch: 'arm64', tier: 'release' },
+  { id: 'riscv64gc-unknown-linux-gnu', label: 'Linux RISC-V 64', os: 'linux', arch: 'riscv64', tier: 'source-only' },
+  { id: 'aarch64-apple-darwin', label: 'macOS Apple Silicon', os: 'darwin', arch: 'arm64', tier: 'release' },
+  { id: 'x86_64-apple-darwin', label: 'macOS Intel', os: 'darwin', arch: 'x64', tier: 'source-only' },
 ];
+
+export const RELEASE_TARGETS = TARGETS.filter((t) => t.tier === 'release');
 
 const TARGET_IDS = new Set(TARGETS.map((t) => t.id));
 const STATIC_FILES = {
@@ -99,9 +117,68 @@ function defaultRepoUrl() {
   return parseRepoUrl(env) || 'https://github.com/danilkotelnikov/Arc-Science.git';
 }
 
+const PROXY_FORWARD_HEADERS = [
+  'x-forwarded-for',
+  'x-forwarded-proto',
+  'x-forwarded-host',
+  'forwarded',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'x-real-ip',
+  'tailscale-user-login',
+  'x-original-forwarded-for',
+];
+
+function isLoopbackHostname(rawHost) {
+  const h = String(rawHost || '').trim().toLowerCase();
+  if (!h) return true;
+  if (h.startsWith('[')) {
+    const close = h.indexOf(']');
+    if (close < 0) return false;
+    return h.slice(0, close + 1) === '[::1]';
+  }
+  const hostOnly = h.split(':')[0];
+  return hostOnly === '127.0.0.1' || hostOnly === 'localhost';
+}
+
 function isLoopbackRequest(req) {
   const addr = String(req.socket?.remoteAddress || '');
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  const socketLoopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  if (!socketLoopback) return false;
+  const headers = req.headers || {};
+  for (const h of PROXY_FORWARD_HEADERS) {
+    const v = headers[h];
+    if (typeof v === 'string' && v.trim()) return false;
+    if (Array.isArray(v) && v.length > 0) return false;
+  }
+  return isLoopbackHostname(headers.host);
+}
+
+function assertLoopbackMutationGuard(req, state) {
+  const hasValidToken = checkPairToken(state, tokenFromRequest(req));
+  const ctype = String(req.headers?.['content-type'] || '').toLowerCase();
+  if (!ctype.startsWith('application/json')) {
+    throw Object.assign(new Error('Content-Type must be application/json'), { status: 415 });
+  }
+  if (!hasValidToken) {
+    const secSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
+    if (secSite === 'cross-site') {
+      throw Object.assign(new Error('cross-site loopback request blocked'), { status: 403 });
+    }
+    const origin = req.headers?.origin;
+    if (typeof origin === 'string' && origin.trim()) {
+      let okOrigin = false;
+      try {
+        const parsed = new URL(origin.trim());
+        okOrigin = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && isLoopbackHostname(parsed.host);
+      } catch {
+        okOrigin = false;
+      }
+      if (!okOrigin) {
+        throw Object.assign(new Error('cross-origin loopback request blocked'), { status: 403 });
+      }
+    }
+  }
 }
 
 function sha256Hex(text) {
@@ -153,8 +230,7 @@ function baseHeaders(extra = {}) {
   return {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'X-Frame-Options': 'SAMEORIGIN',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
     ...extra,
   };
 }
@@ -217,101 +293,8 @@ function lineCap(text, max = MAX_LOG_CHARS) {
   return text.slice(text.length - max);
 }
 
-function cleanProjectName(name) {
-  return String(name || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80) || 'local';
-}
-
-function sessionMetaFromBuffer(buf) {
-  try {
-    const text = zlib.zstdDecompressSync(buf).toString('utf8');
-    const line = text.split('\n').find((l) => l.trim());
-    if (!line) return null;
-    const meta = JSON.parse(line);
-    if (meta && meta.type === 'session') return meta;
-  } catch {
-    // Metadata is optional; broken or compressed differently sessions still list by path.
-  }
-  return null;
-}
-
-function findSessionFiles(root) {
-  const out = [];
-  const stack = [{ dir: root, depth: 0 }];
-  let visited = 0;
-  while (stack.length && visited < 4000 && out.length < 2000) {
-    const { dir, depth } = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      visited++;
-      const full = path.join(dir, entry.name);
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isFile() && entry.name === 'session.v4.jsonl.zstd') {
-        out.push(full);
-      } else if (entry.isDirectory() && depth < 2) {
-        stack.push({ dir: full, depth: depth + 1 });
-      }
-    }
-  }
-  return out;
-}
-
 export function scanSessions(home, limit = 50) {
-  const root = path.join(home, 'sessions');
-  let stat;
-  try {
-    stat = fs.statSync(root);
-  } catch {
-    return { items: [], revision: sha256Hex('[]').slice(0, 16), generatedAt: new Date().toISOString() };
-  }
-  if (!stat.isDirectory()) {
-    return { items: [], revision: sha256Hex('[]').slice(0, 16), generatedAt: new Date().toISOString() };
-  }
-  const files = findSessionFiles(root);
-  const items = [];
-  for (const file of files) {
-    let st;
-    try {
-      st = fs.statSync(file);
-    } catch {
-      continue;
-    }
-    let meta = null;
-    if (st.size <= 4 * 1024 * 1024) {
-      try {
-        const buf = fs.readFileSync(file);
-        meta = sessionMetaFromBuffer(buf);
-      } catch {
-        meta = null;
-      }
-    }
-    const fallbackId = path.basename(path.dirname(file)) || path.basename(file, '.zstd');
-    const id = meta && typeof meta.id === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(meta.id)
-      ? meta.id
-      : fallbackId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128);
-    const cwd = meta && typeof meta.cwd === 'string' ? meta.cwd : '';
-    const project = cleanProjectName(cwd ? path.basename(cwd) : 'local');
-    const createdAt = meta && Number.isFinite(meta.createdAt) ? new Date(meta.createdAt).toISOString() : null;
-    items.push({
-      id,
-      project,
-      createdAt,
-      updatedAt: st.mtime.toISOString(),
-      sizeBytes: st.size,
-    });
-    if (items.length >= MAX_SESSIONS) break;
-  }
-  items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-  const limited = items.slice(0, Math.max(1, Math.min(limit, MAX_SESSIONS)));
-  return {
-    items: limited,
-    revision: sha256Hex(JSON.stringify(limited)).slice(0, 16),
-    generatedAt: new Date().toISOString(),
-  };
+  return scanArchiveSessions(home, limit, MAX_SESSIONS);
 }
 
 function detectTool(cmd, args = ['--version']) {
@@ -651,8 +634,14 @@ function publicJob(job) {
 }
 
 export function createServer(options = {}) {
+  const gatewayUrl = typeof options.gatewayUrl === 'string'
+    ? options.gatewayUrl.trim()
+    : (process.env.ARC_GATEWAY_URL || '').trim();
+  const gatewayFetch = typeof options.gatewayFetch === 'function' ? options.gatewayFetch : null;
+  const gatewayTimeoutMs = Number(options.gatewayTimeoutMs) > 0 ? Number(options.gatewayTimeoutMs) : 20000;
+  const resolvedHome = options.home || defaultHome();
   const state = {
-    home: options.home || defaultHome(),
+    home: resolvedHome,
     sourceDir: options.sourceDir || null,
     repoUrl: parseRepoUrl(options.repoUrl || '') || defaultRepoUrl(),
     publicUrl: options.publicUrl || process.env.ARC_WIZARD_PUBLIC_URL || '',
@@ -663,6 +652,13 @@ export function createServer(options = {}) {
     activeJob: null,
     allowRemoteInstall: Boolean(options.allowRemoteInstall),
     sessionLimit: Math.max(1, Math.min(Number(options.sessionLimit) || 50, MAX_SESSIONS)),
+    gatewayUrl,
+    gatewayFetch,
+    gatewayTimeoutMs,
+    roamRelay: createRoamRelayController({ publicBase: options.publicUrl || process.env.ARC_WIZARD_PUBLIC_URL || null }),
+    telegramPoller: options.telegramPoll
+      ? createTelegramPoller({ home: resolvedHome, gatewayUrl, gatewayFetch, gatewayTimeoutMs })
+      : null,
   };
 
   const server = http.createServer(async (req, res) => {
@@ -674,6 +670,10 @@ export function createServer(options = {}) {
       }
       if (pathname.startsWith('/api/')) {
         await handleApi(req, res, url, pathname, state);
+      } else if (req.method === 'GET' && pathname.startsWith('/_arc-roam/invite/')) {
+        const token = pathname.slice('/_arc-roam/invite/'.length);
+        const preview = state.roamRelay.previewInvite(token);
+        sendJson(res, preview.ok ? 200 : 404, preview);
       } else {
         serveStatic(req, res, pathname);
       }
@@ -688,11 +688,18 @@ export function createServer(options = {}) {
     const addr = server.address();
     if (addr && typeof addr === 'object') state.port = addr.port;
   });
+  server.on('close', () => {
+    if (state.telegramPoller) state.telegramPoller.stop();
+  });
   server.wizardState = state;
   return server;
 }
 
 async function handleApi(req, res, url, pathname, state) {
+  if (req.method === 'POST' && pathname !== '/api/telegram/webhook') {
+    assertLoopbackMutationGuard(req, state);
+  }
+
   if (req.method === 'GET' && pathname === '/api/status') {
     const tools = detectTools();
     const auth = isAuthorized(req, state);
@@ -703,6 +710,7 @@ async function handleApi(req, res, url, pathname, state) {
       authorized: auth,
       host: { platform: process.platform, arch: process.arch, target: hostTarget() },
       targets: TARGETS,
+      releaseTargets: RELEASE_TARGETS,
       tools,
       lan: lanAddresses(),
       port: state.port,
@@ -710,8 +718,187 @@ async function handleApi(req, res, url, pathname, state) {
       repoUrl: auth ? state.repoUrl : null,
       sourceDir: auth ? state.sourceDir : null,
       remoteInstall: isLoopbackRequest(req) || (state.allowRemoteInstall && auth),
+      telegram: publicTelegramStatus(state.home, {
+        pollingActive: Boolean(state.telegramPoller?.isActive()),
+        fallbackPublicUrl: state.publicUrl,
+      }),
       now: new Date().toISOString(),
     });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/telegram/status') {
+    return sendJson(res, 200, {
+      ok: true,
+      status: publicTelegramStatus(state.home, {
+        pollingActive: Boolean(state.telegramPoller?.isActive()),
+        fallbackPublicUrl: state.publicUrl,
+      }),
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/telegram/config') {
+    if (!isLoopbackRequest(req)) {
+      return sendJson(res, 403, { ok: false, error: 'Telegram host configuration requires local loopback access' });
+    }
+    const body = await readJson(req);
+    const status = await withHomeLock(state.home, async () => saveTelegramConfig(state.home, body));
+    if (typeof body.publicUrl === 'string' && body.publicUrl.trim()) {
+      state.publicUrl = status.publicUrl || state.publicUrl;
+    }
+    return sendJson(res, 200, { ok: true, status });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/telegram/auth') {
+    prunePairs(state);
+    const body = await readJson(req);
+    const cfg = loadTelegramConfig(state.home);
+    const check = validateTelegramWebAppInitData(body.initData || '', cfg.botToken, {
+      allowedUserIds: cfg.allowedUserIds,
+    });
+    if (!check.ok) {
+      return sendJson(res, 401, { ok: false, error: check.error });
+    }
+    const { token, expiresAt } = issuePairToken(state);
+    return sendJson(res, 200, {
+      ok: true,
+      token,
+      expiresAt: new Date(expiresAt).toISOString(),
+      user: check.user,
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/telegram/webhook') {
+    const cfg = loadTelegramConfig(state.home);
+    const supplied = req.headers['x-telegram-bot-api-secret-token'];
+    if (!verifyWebhookSecretHeader(typeof supplied === 'string' ? supplied : '', cfg.webhookSecret)) {
+      return sendJson(res, 401, { ok: false, error: 'invalid webhook secret token' });
+    }
+    const update = await readJson(req);
+    const outcome = await handleTelegramBotUpdate(update, {
+      home: state.home,
+      gatewayUrl: state.gatewayUrl,
+      gatewayFetch: state.gatewayFetch,
+      gatewayTimeoutMs: state.gatewayTimeoutMs,
+    });
+    return sendJson(res, 200, { ok: true, ...outcome });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/remote/state') {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'pairing or Telegram Mini App auth required' });
+    const store = loadSyncStore(state.home);
+    let combinedNotes = {};
+    for (const dev of Object.values(store.devices || {})) {
+      if (dev && typeof dev.notes === 'object') {
+        combinedNotes = mergeNotes(combinedNotes, dev.notes);
+      }
+    }
+    return sendJson(
+      res,
+      200,
+      readRemoteWorkspaceState(state.home, {
+        scanSessionsFn: scanSessions,
+        sessionLimit: state.sessionLimit,
+        allDeviceNotes: combinedNotes,
+      }),
+    );
+  }
+
+  const remoteSessionMatch = pathname.match(/^\/api\/remote\/session\/([^/]+)$/);
+  if (req.method === 'GET' && remoteSessionMatch) {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'pairing or Telegram Mini App auth required' });
+    const out = readRemoteSessionTranscript(state.home, remoteSessionMatch[1]);
+    if (!out.ok) return sendJson(res, out.status || 404, { ok: false, error: out.error });
+    return sendJson(res, 200, out);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/remote/sync') {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'pairing or Telegram Mini App auth required' });
+    const body = await readJson(req);
+    const deviceId = sanitizeDeviceId(body.deviceId || 'tg_mobile_default') || 'tg_mobile_default';
+    const expectedRev = typeof body.ifMatchRevision === 'string' ? body.ifMatchRevision.trim() : '';
+
+    const outcome = await withHomeLock(state.home, async () => {
+      const store = loadSyncStore(state.home);
+      const combineNotes = () => {
+        let acc = {};
+        for (const dev of Object.values(store.devices || {})) {
+          if (dev && typeof dev.notes === 'object') acc = mergeNotes(acc, dev.notes);
+        }
+        return acc;
+      };
+
+      if (expectedRev) {
+        const currentWorkspace = readRemoteWorkspaceState(state.home, {
+          scanSessionsFn: scanSessions,
+          sessionLimit: state.sessionLimit,
+          allDeviceNotes: combineNotes(),
+        });
+        if (currentWorkspace.revision !== expectedRev) {
+          return { conflict: true, state: currentWorkspace };
+        }
+      }
+
+      const existing = store.devices[deviceId] && typeof store.devices[deviceId] === 'object'
+        ? store.devices[deviceId]
+        : { notes: {} };
+      const incoming = scrubRemoteObject(cleanNotes(body.notes || {}));
+      const mergedDeviceNotes = mergeNotes(existing.notes || {}, incoming);
+      const syncedAt = new Date().toISOString();
+      store.devices[deviceId] = { notes: mergedDeviceNotes, syncedAt };
+      const remoteDeviceEntries = Object.entries(store.devices)
+        .sort((a, b) => String(b[1]?.syncedAt || '').localeCompare(String(a[1]?.syncedAt || '')));
+      for (const [id] of remoteDeviceEntries.slice(50)) delete store.devices[id];
+      saveSyncStore(store);
+
+      if (body.flags && typeof body.flags === 'object') {
+        await executeRemoteArcCommand(
+          state.home,
+          { action: 'flags_update', flags: body.flags, persistent: true },
+          { source: 'remote-sync' },
+        );
+      }
+      if (typeof body.goalObjective === 'string' && body.goalObjective.trim()) {
+        await executeRemoteArcCommand(
+          state.home,
+          { action: 'goal_set', objective: body.goalObjective },
+          { source: 'remote-sync' },
+        );
+      } else if (body.clearGoal === true) {
+        await executeRemoteArcCommand(state.home, { action: 'goal_clear' }, { source: 'remote-sync' });
+      }
+
+      const workspace = readRemoteWorkspaceState(state.home, {
+        scanSessionsFn: scanSessions,
+        sessionLimit: state.sessionLimit,
+        allDeviceNotes: combineNotes(),
+      });
+      return { conflict: false, deviceId, syncedAt, state: workspace };
+    });
+
+    if (outcome.conflict) {
+      return sendJson(res, 409, {
+        ok: false,
+        code: 'revision_conflict',
+        error: 'workspace revision changed on host; merge or refresh before overwriting flags/goal',
+        state: outcome.state,
+      });
+    }
+    return sendJson(res, 200, { ok: true, deviceId: outcome.deviceId, syncedAt: outcome.syncedAt, state: outcome.state });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/remote/command') {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'pairing or Telegram Mini App auth required' });
+    const body = await readJson(req);
+    const source = isLoopbackRequest(req) ? 'local-host' : 'telegram-miniapp';
+    const result = await withHomeLock(state.home, () =>
+      executeRemoteArcCommand(state.home, body, {
+        source,
+        gatewayUrl: state.gatewayUrl,
+        gatewayFetch: state.gatewayFetch,
+        gatewayTimeoutMs: state.gatewayTimeoutMs,
+      }),
+    );
+    return sendJson(res, 200, result);
   }
 
   if (req.method === 'GET' && pathname === '/api/sessions') {
@@ -725,17 +912,20 @@ async function handleApi(req, res, url, pathname, state) {
     const body = await readJson(req);
     const deviceId = sanitizeDeviceId(body.deviceId);
     if (!deviceId) return sendJson(res, 400, { ok: false, error: 'invalid deviceId' });
-    const store = loadSyncStore(state.home);
-    const existing = store.devices[deviceId] && typeof store.devices[deviceId] === 'object'
-      ? store.devices[deviceId] : { notes: {} };
-    const incoming = cleanNotes(body.notes || {});
-    const merged = mergeNotes(existing.notes || {}, incoming);
-    const syncedAt = new Date().toISOString();
-    store.devices[deviceId] = { notes: merged, syncedAt };
-    const entries = Object.entries(store.devices).sort((a, b) => String(b[1].syncedAt).localeCompare(String(a[1].syncedAt)));
-    for (const [id] of entries.slice(50)) delete store.devices[id];
-    saveSyncStore(store);
-    return sendJson(res, 200, { ok: true, deviceId, notes: merged, syncedAt });
+    const out = await withHomeLock(state.home, async () => {
+      const store = loadSyncStore(state.home);
+      const existing = store.devices[deviceId] && typeof store.devices[deviceId] === 'object'
+        ? store.devices[deviceId] : { notes: {} };
+      const incoming = scrubRemoteObject(cleanNotes(body.notes || {}));
+      const merged = scrubRemoteObject(mergeNotes(existing.notes || {}, incoming));
+      const syncedAt = new Date().toISOString();
+      store.devices[deviceId] = { notes: merged, syncedAt };
+      const entries = Object.entries(store.devices).sort((a, b) => String(b[1].syncedAt).localeCompare(String(a[1].syncedAt)));
+      for (const [id] of entries.slice(50)) delete store.devices[id];
+      saveSyncStore(store);
+      return { ok: true, deviceId, notes: merged, syncedAt };
+    });
+    return sendJson(res, 200, out);
   }
 
   if (req.method === 'POST' && pathname === '/api/pair/new') {
@@ -816,6 +1006,79 @@ async function handleApi(req, res, url, pathname, state) {
     return sendJson(res, 200, { ok: true, cancelled: true });
   }
 
+  if (req.method === 'GET' && pathname === '/api/roam/status') {
+    const auth = isAuthorized(req, state);
+    if (!auth) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    return sendJson(res, 200, {
+      ok: true,
+      access: state.roamRelay.getAccessSnapshot(),
+      forwards: state.roamRelay.listPortForwards(),
+    });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/roam/pairing') {
+    const auth = isAuthorized(req, state);
+    if (!auth) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    const access = state.roamRelay.getAccessSnapshot();
+    const pub = (state.publicUrl || '').trim().replace(/\/+$/, '')
+      || `http://${state.lanIp || '127.0.0.1'}:${state.port}`;
+    return sendJson(res, 200, {
+      schema: 'arc.roam.pairing/1',
+      ok: true,
+      channelBound: true,
+      hmacBound: true,
+      offlineRevocable: true,
+      zeroCookies: true,
+      publicUrl: pub,
+      invitePathPrefix: '/_arc-roam/invite/',
+      activeUsers: Array.isArray(access?.users) ? access.users.length : 0,
+      activeAdmissions: Array.isArray(access?.admissions) ? access.admissions.length : 0,
+      forwardsCount: state.roamRelay.listPortForwards().length,
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/roam/invites') {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    const body = await readJson(req);
+    const invite = state.roamRelay.createInvite({
+      workspaceId: body.workspaceId,
+      role: body.role,
+      maxUses: body.maxUses,
+      ttlMs: body.ttlMs,
+    });
+    return sendJson(res, 200, { ok: true, invite });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/roam/invites/redeem') {
+    const body = await readJson(req);
+    const redeemed = state.roamRelay.redeemInvite(body.token, {
+      principalKind: body.principalKind === 'user' ? 'user' : 'admission',
+      principalId: typeof body.principalId === 'string' && body.principalId ? body.principalId : undefined,
+    });
+    return sendJson(res, redeemed.ok ? 200 : 403, redeemed);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/roam/revoke') {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    const body = await readJson(req);
+    const snap = state.roamRelay.revokePrincipal({
+      principalKind: body.principalKind === 'admission' ? 'admission' : 'user',
+      principalId: String(body.principalId || ''),
+    });
+    return sendJson(res, 200, { ok: true, access: snap });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/roam/forwards') {
+    if (!isAuthorized(req, state)) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    const body = await readJson(req);
+    const result = state.roamRelay.registerPortForward({
+      port: body.port,
+      label: body.label,
+      visibility: body.visibility,
+    });
+    return sendJson(res, result.ok ? 200 : 400, result);
+  }
+
   return sendJson(res, 404, { ok: false, error: 'not found' });
 }
 
@@ -874,6 +1137,7 @@ function main() {
     repoUrl,
     publicUrl,
     allowRemoteInstall: args.includes('--allow-remote-install'),
+    telegramPoll: args.includes('--telegram-poll') || process.env.ARC_TELEGRAM_POLL === '1',
     sessionLimit: Number(argValue('--session-limit') || 50),
   };
   const server = createServer(options);

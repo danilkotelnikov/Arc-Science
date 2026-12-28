@@ -200,6 +200,8 @@ test('Cordis plugin registers arc-crawler search/fetch providers and web_analyze
   assert.equal(tools.has('web_crawl'), true);
   assert.equal(tools.has('web_investigate'), true);
   assert.equal(tools.has('research_index'), true);
+  assert.equal(tools.has('research_buried'), true);
+  assert.equal(tools.has('tor_status'), true);
   assert.equal(tools.has('captcha_solve'), true);
 });
 
@@ -231,6 +233,8 @@ test('Cordis strict context without direct tools injection mounts providers and 
   assert.equal(tools.has('web_crawl'), true);
   assert.equal(tools.has('web_investigate'), true);
   assert.equal(tools.has('research_index'), true);
+  assert.equal(tools.has('research_buried'), true);
+  assert.equal(tools.has('tor_status'), true);
   assert.equal(tools.has('captcha_solve'), true);
 });
 
@@ -310,14 +314,17 @@ test('CAPTCHA and bot-shield verifier classifies Cloudflare Turnstile, DataDome,
   }
 });
 
-test('source catalog command seeds 17 sources and honors the isolated index path', async () => {
+test('source catalog command seeds 42 sources including primary scientific and threat-intel databases and honors the isolated index path', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-crawler-index-'));
   const previous = process.env.ARC_CRAWLER_INDEX;
   process.env.ARC_CRAWLER_INDEX = path.join(directory, 'index.sqlite3');
   try {
     const stats = await runCrawlerCommand('index', { action: 'stats' });
-    assert.equal(stats.stats.sources, 17);
+    assert.equal(stats.stats.sources, 42);
     assert.equal(stats.stats.documents, 0);
+    const literature = await runCrawlerCommand('index', { action: 'list', category: 'literature' });
+    assert.equal(literature.sources.length, 4);
+    assert.ok(literature.sources.some((source) => source.id === 'arxiv' && source.enabled === true));
     const financial = await runCrawlerCommand('index', { action: 'list', category: 'financial' });
     assert.equal(financial.sources.length, 4);
     assert.ok(financial.sources.some((source) => source.id === 'sec'));

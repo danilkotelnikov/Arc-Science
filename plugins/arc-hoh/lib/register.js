@@ -1,13 +1,35 @@
 // arc-hoh 0.2.0 (2026-10-31): the tools and prompt sections. No arc imports here, so node can test it.
-import { appendLedger, checkDigest, clip, FAMILY_ALPHA_TOKENS, goalEvents, hashFiles, inferKnownFamily, lastEvent, ledgerFile, optedOut, verifyLedger, decideGate, withLedger } from './gates.js';
+import { appendLedger, checkDigest, clip, FAMILY_ALPHA_TOKENS, GATEWAY_WRAPPER_PREFIXES, goalEvents, hasRepeatedGatewayPrefix, hashFiles, inferKnownFamily, lastEvent, ledgerFile, optedOut, stripGatewayPrefixes, verifyLedger, decideGate, withLedger } from './gates.js';
 import { CONTRACT, briefText } from './contract.js';
 import { proseOfFiles } from './prose.js';
 import { retainNote } from './brief.js';
 import { routeOptimalDecision, pairBuilderAndChecker, emitDecisionPacket, TAINT_LEVELS, joinTaint, enforceConsentNonEscalation } from './intuition.js';
+import { evaluateComputeParity } from './budget.js';
 import { freezeGuard, makeResearchTool } from './research-gate.js';
+import {
+  BOUNDLESS_DEFAULT_MODELS,
+  discoverLiveProfileRoutes,
+  formatSubagentCrashReceipt,
+  planSubagentDispatch,
+  queryCarryOverRules,
+  readCalibrationScaler,
+  recordPendingDecision,
+  resolveGoalCalibration,
+  resolveSubagentModelRoute,
+  upsertSimRulesFromGate,
+} from './rsi.js';
 
 const stripSha = (id) => String(id ?? '').replace(/^sha256:/, '');
-export { FAMILY_ALPHA_TOKENS, inferKnownFamily };
+export {
+  FAMILY_ALPHA_TOKENS,
+  GATEWAY_WRAPPER_PREFIXES,
+  BOUNDLESS_DEFAULT_MODELS,
+  hasRepeatedGatewayPrefix,
+  inferKnownFamily,
+  stripGatewayPrefixes,
+  resolveSubagentModelRoute,
+  formatSubagentCrashReceipt,
+};
 
 /** Derive runtime model family solely from host-attested family or model metadata, never providers, ids, or caller args. */
 export function callerFamilyOf(exec) {
@@ -50,18 +72,32 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
       probes: { ...strList, required: true, description: 'The edge cases and rival options you will test.' },
     },
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { seq: { type: 'integer', required: true } } },
-      render: (_args, v) => [{ type: 'text', text: `Proposal recorded (ledger entry ${v.seq}).` }],
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          seq: { type: 'integer', required: true },
+          carryOver: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        },
+      },
+      render: (_args, v) => {
+        const carry = Array.isArray(v.carryOver) && v.carryOver.length > 0
+          ? ` Carry-over (${v.carryOver.length} SIM rule${v.carryOver.length === 1 ? '' : 's'}): ${v.carryOver.map((r) => `${r.rootCause}: ${r.activeRule}`).join(' | ')}`
+          : '';
+        return [{ type: 'text', text: `Proposal recorded (ledger entry ${v.seq}).${carry}` }];
+      },
     },
     async execute(args, exec) {
       if (!Array.isArray(args.checks) || args.checks.length === 0) throw new Error('hoh_propose needs at least one acceptance check');
       if (args.checks.some((c) => typeof c !== 'string' || !c.trim())) throw new Error('hoh_propose checks must be non-empty strings');
       if (!Array.isArray(args.probes) || args.probes.length === 0) throw new Error('hoh_propose needs at least one probe');
+      const carryOver = await queryCarryOverRules(env).catch(() => []);
       const { seq } = await appendLedger(file(), {
         type: 'propose', goal: args.goal, caller: callerOf(exec), callerFamily: callerFamilyOf(exec), hypothesis: clip(args.hypothesis), boundary: clip(args.boundary),
         checks: args.checks.map((c) => clip(c, 300)), digests: args.checks.map(checkDigest), probes: args.probes.map((c) => clip(c, 300)),
+        ...(carryOver.length > 0 ? { carryOverCauses: carryOver.map((r) => r.rootCause) } : {}),
       });
-      return { seq };
+      return { seq, carryOver };
     },
     presentCall: (args) => ({ card: 'generic', title: 'Propose (Harness^2)', kind: 'other', rawInput: { goal: args.goal } }),
   });
@@ -72,6 +108,20 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
     parameters: {
       goal: { type: 'string', required: true, description: 'Short name of the task. It must match the proposal and the gate.' },
       files: { ...strList, required: true, description: 'Absolute paths of the files that make up the candidate.' },
+      composedProbes: { ...strList, description: 'Optional Harness^2 Compose list of probes synthesized into this candidate.' },
+      computeParity: {
+        type: 'object',
+        description: 'Optional PACE compute-parity check (singleAgentScore, multiAgentScore, singleAgentTokens, multiAgentTokens, attentionTurns).',
+        additionalProperties: false,
+        properties: {
+          singleAgentScore: { type: 'number', required: true },
+          multiAgentScore: { type: 'number', required: true },
+          singleAgentTokens: { type: 'number', required: true },
+          multiAgentTokens: { type: 'number', required: true },
+          attentionTurns: { type: 'number' },
+          maxAttentionTurns: { type: 'number' },
+        },
+      },
     },
     output: {
       schema: {
@@ -82,10 +132,30 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
     },
     async execute(args, exec) {
       if (!(await lastEvent(file(), args.goal, 'propose'))) throw new Error(`hoh_freeze: no proposal for goal "${args.goal}". Call hoh_propose first.`);
+      let parityResult = null;
+      if (args.computeParity && typeof args.computeParity === 'object') {
+        parityResult = evaluateComputeParity(args.computeParity);
+        if (!parityResult.ok) {
+          throw new Error(`hoh_freeze: PACE compute parity rejected composition (${parityResult.state}${parityResult.reason ? ': ' + parityResult.reason : ''})`);
+        }
+      }
       const { candidate, files, paths } = await hashFiles(args.files);
       const refusal = freezeGuard(args.goal, paths, env, callerOf(exec));
       if (refusal) throw new Error(refusal);
-      const { seq } = await appendLedger(file(), { type: 'freeze', goal: args.goal, caller: callerOf(exec), callerFamily: callerFamilyOf(exec), candidate, files, paths });
+      const composedProbes = Array.isArray(args.composedProbes)
+        ? args.composedProbes.filter((p) => typeof p === 'string' && p.trim()).map((p) => clip(p.trim(), 200))
+        : null;
+      const { seq } = await appendLedger(file(), {
+        type: 'freeze',
+        goal: args.goal,
+        caller: callerOf(exec),
+        callerFamily: callerFamilyOf(exec),
+        candidate,
+        files,
+        paths,
+        ...(composedProbes && composedProbes.length > 0 ? { composedProbes } : {}),
+        ...(parityResult ? { computeParity: parityResult } : {}),
+      });
       return { candidate, files, seq };
     },
     presentCall: (args) => ({ card: 'generic', title: 'Freeze candidate', kind: 'other', rawInput: args }),
@@ -167,13 +237,25 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
         builder: args.builder, reviewer: args.reviewer, checks: (args.checks || []).map((c) => c.id),
         prose: prose ? { files: prose.files.length, blocks: prose.blocks.length, marks: prose.marks, unfrozen: prose.files.filter((f) => f.frozen === false).length } : { ran: false },
       });
+      await resolveGoalCalibration(env, args.goal, verdict, { candidate: args.candidate, cycle: args.cycle }).catch(() => {});
+      const simConfirmed = await upsertSimRulesFromGate(env, { goal: args.goal, verdict, reasons }).catch(() => []);
       let retained = false;
       if (retainOn()) {
         const day = new Date().toISOString().slice(0, 10);
+        const projectTag = env.ARC_HOH_PROJECT_TAG || process.env.ARC_HOH_PROJECT_TAG || 'project:arc-harness';
+        for (const rule of simConfirmed) {
+          if (rule.confidence >= 0.6) {
+            await retain({
+              content: `CRSI SIM rule (${rule.rootCause}, occurrences ${rule.occurrences}, resolved ${rule.resolvedCount || 0}): ${rule.activeRule}`,
+              context: 'Written automatically by arc-hoh closed-loop CRSI Self-Improvement Memory (cammut.sim/1)',
+              tags: [projectTag, 'source:arc-harness', 'lesson:hoh-crsi', `date:${day}`],
+            });
+          }
+        }
         retained = await retain({
           content: `HoH gate for goal "${clip(args.goal, 80)}", cycle ${args.cycle}: ${verdict}. ${reasons.length ? clip(reasons.join('; '), 400) : 'Every check, probe and requirement held.'} Candidate ${String(args.candidate).slice(0, 19)}.`,
           context: 'Written automatically by the arc-hoh accept gate (Harness^2 carry-over)',
-          tags: [process.env.ARC_HOH_PROJECT_TAG || 'project:arc-harness', 'source:arc-harness', 'hoh:slice', `date:${day}`],
+          tags: [projectTag, 'source:arc-harness', 'hoh:slice', `date:${day}`],
         });
       }
       return { verdict, reasons, seq, retained: retained === true };
@@ -230,6 +312,23 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
       crossFamilyVerified: { type: 'boolean', description: 'Whether an independent cross-family verification ledger/verdict actually completed.' },
       requiresHumanYes: { type: 'boolean', description: 'Whether explicit operator approval is required.' },
       needsOperator: { type: 'boolean', description: 'Alias indicating operator approval is required.' },
+      role: { type: 'string', description: 'Optional subagent Stage-0 role (scout, builder, lead, framer, lean-prover, checker, red-team, archivist).' },
+      kind: { type: 'string', description: 'Optional task kind for Stage-0 routing (lookup, plan, build, proof, audit, review).' },
+      files: { ...strList, description: 'Optional relative workspace files for dry-run write-lease conflict checking.' },
+      maxTokens: { type: 'integer', description: 'Optional subagent maxTokens cap (default 16384).' },
+      computeParity: {
+        type: 'object',
+        description: 'Optional PACE compute-parity check (singleAgentScore, multiAgentScore, singleAgentTokens, multiAgentTokens, attentionTurns).',
+        additionalProperties: false,
+        properties: {
+          singleAgentScore: { type: 'number', required: true },
+          multiAgentScore: { type: 'number', required: true },
+          singleAgentTokens: { type: 'number', required: true },
+          multiAgentTokens: { type: 'number', required: true },
+          attentionTurns: { type: 'number' },
+          maxAttentionTurns: { type: 'number' },
+        },
+      },
     },
     output: {
       schema: {
@@ -239,6 +338,8 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           packet: { type: 'object', additionalProperties: true, required: true },
           routing: { type: 'object', additionalProperties: true, required: true },
           pair: { type: 'object', additionalProperties: true, required: true },
+          calibration: { type: 'object', additionalProperties: true },
+          subagentPlan: { type: 'object', additionalProperties: true },
         },
       },
       render: (_args, v) => {
@@ -343,11 +444,45 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           }
         }
 
-        const pair = pairBuilderAndChecker({
+        const [calState, liveRoutes] = await Promise.all([
+          readCalibrationScaler(env, rawArgs.probability ?? 0.5).catch(() => null),
+          discoverLiveProfileRoutes(env).catch(() => ({ providers: [], families: [], routesByFamily: {} })),
+        ]);
+        const liveFamilies = Array.isArray(liveRoutes?.families) ? liveRoutes.families : [];
+        let pair = liveFamilies.length >= 2
+          ? pairBuilderAndChecker({
+            minTier: rawArgs.minTier,
+            minCheckerTier: rawArgs.minCheckerTier,
+            needsFormal: rawArgs.needsFormal,
+            allowedFamilies: liveFamilies,
+          })
+          : { ok: false };
+        if (!pair.ok) {
+          pair = pairBuilderAndChecker({
+            minTier: rawArgs.minTier,
+            minCheckerTier: rawArgs.minCheckerTier,
+            needsFormal: rawArgs.needsFormal,
+          });
+        }
+        const parityResult = rawArgs.computeParity && typeof rawArgs.computeParity === 'object'
+          ? evaluateComputeParity(rawArgs.computeParity)
+          : null;
+        const parityOk = !parityResult || parityResult.ok === true;
+        const subagentPlan = planSubagentDispatch({
+          id: goalKey,
+          role: rawArgs.role,
+          kind: rawArgs.kind,
           minTier: rawArgs.minTier,
           minCheckerTier: rawArgs.minCheckerTier,
           needsFormal: rawArgs.needsFormal,
+          files: rawArgs.files,
+          agentId: callerOf(exec) || `decide:${goalKey}`,
+          maxTokens: rawArgs.maxTokens,
+          computeParity: rawArgs.computeParity,
+          acquireLeases: false,
+          liveRoutes,
         });
+        const subagentRequired = typeof rawArgs.role === 'string' && rawArgs.role.trim() !== '';
         const r009Keys = [
           'permissionGranted', 'grantPermission', 'bypassConsent', 'bypassGate',
           'autoApplied', 'autoApply', 'overrideR006', 'overrideR009',
@@ -370,6 +505,7 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           ...(Object.hasOwn(rawArgs, 'requiresHumanYes') ? { requiresHumanYes: rawArgs.requiresHumanYes } : {}),
           ...(Object.hasOwn(rawArgs, 'needsOperator') ? { needsOperator: rawArgs.needsOperator } : {}),
           ...(Object.hasOwn(rawArgs, 'hasSecret') ? { hasSecret: rawArgs.hasSecret } : {}),
+          ...(calState?.platt?.usable === true && calState?.platt?.scaler ? { plattScaler: calState.platt.scaler } : {}),
           pair,
         };
         for (const k of r009Keys) {
@@ -382,10 +518,19 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           violations: escCheck.violations,
           permissionGranted: false,
         };
-        const overallOk = escCheck.ok && res.ok === true && pair.ok === true;
+        const overallOk = escCheck.ok
+          && res.ok === true
+          && pair.ok === true
+          && parityOk
+          && (!subagentRequired || subagentPlan.ok === true);
         const needsOp = (Object.hasOwn(rawArgs, 'requiresHumanYes') && rawArgs.requiresHumanYes !== undefined && rawArgs.requiresHumanYes !== false)
           || (Object.hasOwn(rawArgs, 'needsOperator') && rawArgs.needsOperator !== undefined && rawArgs.needsOperator !== false);
-        let packet = res.packet ? { ...res.packet } : {
+        let packet = res.packet ? {
+          ...res.packet,
+          conformalBounds: calState?.summary?.conformalBounds ?? null,
+          conformalQHat: calState?.summary?.conformalQHat ?? null,
+          ...(parityResult ? { computeParity: parityResult } : {}),
+        } : {
           schema: 'cammut.decision/0',
           id: 'DEC-BLOCKED',
           goal: goalKey,
@@ -395,6 +540,9 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           reason: (res.violations || []).join('; ') || res.state || 'decision_blocked',
           outcome: 'abstain',
           calibratedProbability: 0.5,
+          conformalBounds: calState?.summary?.conformalBounds ?? null,
+          conformalQHat: calState?.summary?.conformalQHat ?? null,
+          ...(parityResult ? { computeParity: parityResult } : {}),
           expectedVoi: 0,
           netValue: 0,
           route: null,
@@ -408,15 +556,25 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           issuedAt: new Date().toISOString(),
         };
         if (!overallOk) {
+          const failAction = !escCheck.ok
+            ? 'block_escalation'
+            : (!parityOk
+              ? 'block_compute_parity'
+              : (!pair.ok
+                ? 'block_pairing'
+                : (subagentRequired && !subagentPlan.ok ? 'block_subagent_routing' : 'block_escalation')));
+          const failReason = (!parityOk && (parityResult?.reason || parityResult?.state))
+            || (subagentRequired && !subagentPlan.ok && (subagentPlan.reason || subagentPlan.state))
+            || packet.reason || pair.reason || pair.state || (res.violations || []).join('; ') || 'decision_blocked';
           packet = {
             ...packet,
-            action: escCheck.ok && !pair.ok ? 'block_pairing' : 'block_escalation',
+            action: failAction,
             allowExit: false,
             outcome: packet.outcome === 'answer_now' ? 'abstain' : (packet.outcome || 'abstain'),
             route: null,
             checkerRoute: null,
             pairOk: Boolean(pair.ok),
-            reason: packet.reason || pair.reason || pair.state || (res.violations || []).join('; ') || 'decision_blocked',
+            reason: failReason,
           };
         } else if (needsOp && packet.allowExit) {
           packet = {
@@ -452,7 +610,27 @@ export function makeTools(defineTool, env = process.env, deps = {}) {
           crossFamilyVerified: derivedCrossFamily,
           gateSeq: gateRow?.seq ?? null,
         });
-        return { ok: overallOk, packet, routing, pair };
+        if (overallOk) {
+          await recordPendingDecision(env, {
+            id: packet.id,
+            goal: goalKey,
+            candidate: freezeRow?.candidate || null,
+            probability: packet.calibratedProbability,
+            rawProbability: typeof rawArgs.probability === 'number' ? rawArgs.probability : 0.5,
+            action: packet.action,
+            outcome: packet.outcome,
+            route: packet.route,
+            checkerRoute: packet.checkerRoute,
+          }).catch(() => {});
+        }
+        return {
+          ok: overallOk,
+          packet,
+          routing,
+          pair,
+          calibration: calState ? calState.summary : null,
+          subagentPlan,
+        };
       });
     },
     presentCall: (args) => ({ card: 'generic', title: 'Decision router', kind: 'other', rawInput: { goal: args.goal } }),

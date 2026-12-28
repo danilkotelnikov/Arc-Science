@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -58,9 +59,9 @@ _SOURCES: tuple[dict[str, Any], ...] = (
     {
         "id": "crossref", "name": "Crossref REST", "category": "research",
         "url": "https://www.crossref.org/documentation/retrieve-metadata/rest-api/",
-        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": False,
         "query_template": "https://api.crossref.org/works?query={query}&rows={limit}",
-        "notes": "DOI metadata discovery only; source claims still require evidence verification.",
+        "notes": "Disabled by default under source-appraisal policy: omit Crossref and OpenAlex from scientific source verification; verify primary full text directly.",
     },
     {
         "id": "unpaywall", "name": "Unpaywall API", "category": "research",
@@ -146,6 +147,181 @@ _SOURCES: tuple[dict[str, Any], ...] = (
         "query_template": "https://api.company-information.service.gov.uk/company/{company_number}/persons-with-significant-control",
         "notes": "Keyed beneficial-ownership declarations. Enable only with account credentials.",
     },
+    {
+        "id": "arxiv", "name": "arXiv Atom API", "category": "literature",
+        "url": "https://info.arxiv.org/help/api/index.html",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://export.arxiv.org/api/query?search_query=all:{query}&max_results={limit}",
+        "notes": "Primary open-access preprint metadata and full-text PDF/HTML links.",
+    },
+    {
+        "id": "pubmed", "name": "NCBI PubMed E-utilities", "category": "literature",
+        "url": "https://www.ncbi.nlm.nih.gov/books/NBK25501/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax={limit}&term={query}",
+        "notes": "Primary biomedical literature search and PMID/PMCID resolution.",
+    },
+    {
+        "id": "biorxiv", "name": "bioRxiv API", "category": "literature",
+        "url": "https://api.biorxiv.org/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://api.biorxiv.org/details/biorxiv/{interval}/{cursor}/json",
+        "notes": "Bounded date-interval life-sciences preprint feed.",
+    },
+    {
+        "id": "medrxiv", "name": "medRxiv API", "category": "literature",
+        "url": "https://api.biorxiv.org/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://api.biorxiv.org/details/medrxiv/{interval}/{cursor}/json",
+        "notes": "Bounded date-interval clinical and medical preprint feed.",
+    },
+    {
+        "id": "rcsb-pdb", "name": "RCSB Protein Data Bank REST", "category": "structural-biology",
+        "url": "https://data.rcsb.org/",
+        "access_class": "public", "adapter": "api", "refresh_days": 7, "enabled": True,
+        "query_template": "https://data.rcsb.org/rest/v1/core/entry/{pdb_id}",
+        "notes": "Experimental macromolecular 3D structures, resolution, and experimental metadata.",
+    },
+    {
+        "id": "alphafold-db", "name": "AlphaFold Protein Structure Database", "category": "structural-biology",
+        "url": "https://alphafold.ebi.ac.uk/api-docs",
+        "access_class": "public", "adapter": "api", "refresh_days": 14, "enabled": True,
+        "query_template": "https://alphafold.ebi.ac.uk/api/prediction/{uniprot_id}",
+        "notes": "Predicted protein coordinates, per-residue pLDDT confidence, and PAE matrices by UniProt accession.",
+    },
+    {
+        "id": "uniprot", "name": "UniProtKB REST", "category": "proteomics",
+        "url": "https://www.uniprot.org/help/api_queries",
+        "access_class": "public", "adapter": "api", "refresh_days": 7, "enabled": True,
+        "query_template": "https://rest.uniprot.org/uniprotkb/search?query={query}&format=json&size={limit}",
+        "notes": "Curated protein sequences, domain annotations, and functional metadata.",
+    },
+    {
+        "id": "pubchem", "name": "NCBI PubChem PUG-REST", "category": "cheminformatics",
+        "url": "https://pubchem.ncbi.nlm.nih.gov/docs/pug-rest",
+        "access_class": "public", "adapter": "api", "refresh_days": 7, "enabled": True,
+        "query_template": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{query}/property/MolecularFormula,MolecularWeight,CanonicalSMILES,InChIKey/JSON",
+        "notes": "Small-molecule structures, identifiers, and physicochemical properties.",
+    },
+    {
+        "id": "chembl", "name": "EMBL-EBI ChEMBL REST", "category": "cheminformatics",
+        "url": "https://www.ebi.ac.uk/chembl/api/data/docs",
+        "access_class": "public", "adapter": "api", "refresh_days": 14, "enabled": True,
+        "query_template": "https://www.ebi.ac.uk/chembl/api/data/molecule/search.json?q={query}&limit={limit}",
+        "notes": "Bioactive compounds, target IC50/Ki assays, and clinical phase data.",
+    },
+    {
+        "id": "clinicaltrials-gov", "name": "ClinicalTrials.gov API v2", "category": "clinical",
+        "url": "https://clinicaltrials.gov/data-api/api",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://clinicaltrials.gov/api/v2/studies?query.term={query}&pageSize={limit}",
+        "notes": "Registered clinical study protocols, arms, endpoints, and recruitment states.",
+    },
+    {
+        "id": "opentargets", "name": "Open Targets Platform GraphQL", "category": "genomics",
+        "url": "https://platform-docs.opentargets.org/data-access/graphql-api",
+        "access_class": "public", "adapter": "api", "refresh_days": 14, "enabled": True,
+        "query_template": "https://api.platform.opentargets.org/api/v4/graphql",
+        "notes": "Human genetics, omics, and target-disease tractability evidence.",
+    },
+    {
+        "id": "nih-bioart", "name": "NIH NIAID BioArt Vector Library", "category": "bioart",
+        "url": "https://bioart.niaid.nih.gov/",
+        "access_class": "public", "adapter": "api", "refresh_days": 30, "enabled": True,
+        "query_template": "https://bioart.niaid.nih.gov/api/search?q={query}&limit={limit}",
+        "notes": "Public-domain scientific vector illustrations for Molecullage figures.",
+    },
+    {
+        "id": "offsitedark-tools", "name": "OFFSITE.DARK Security Tools Reference", "category": "security",
+        "url": "https://www.offsitedark.com/tools",
+        "access_class": "public", "adapter": "crawl", "refresh_days": 7, "enabled": True,
+        "query_template": None,
+        "notes": "Canonical 22-entry offensive and defensive tooling reference routed via redteam catalog and mcp-redteam.",
+    },
+    {
+        "id": "darkwebinformer-rss", "name": "Dark Web Informer Public Feed", "category": "threat-intel",
+        "url": "https://darkwebinformer.com/rss/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://darkwebinformer.com/rss/",
+        "notes": "Live cyber incident, breach, ransomware, and zero-day exploitation RSS feed routed via redteam IOC feed.",
+    },
+    {
+        "id": "darkwebinformer-ioc", "name": "Dark Web Informer IOC Feed & API", "category": "threat-intel",
+        "url": "https://darkwebinformer.com/ioc-feed/",
+        "access_class": "subscription", "adapter": "subscription", "refresh_days": 1, "enabled": False,
+        "query_template": None,
+        "notes": "Subscriber IOC feed and 43-endpoint API requiring X-API-Key and single-use 120s X-Nonce via redteam IOC feed or Arc Donut profile darkwebinformer.",
+    },
+    {
+        "id": "cisa-kev", "name": "CISA Known Exploited Vulnerabilities", "category": "threat-intel",
+        "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+        "notes": "Authoritative JSON catalog of actively exploited CVEs and ransomware campaign indicators.",
+    },
+    {
+        "id": "ahmia", "name": "Ahmia Onion Search", "category": "onion",
+        "url": "https://ahmia.fi/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://ahmia.fi/search/?q={query}",
+        "notes": "Public clearnet index of onion services. Search requires the homepage nonce. Use for discovery, then fetch .onion URLs through local Tor SOCKS or Donut profile tor.",
+    },
+    {
+        "id": "hn-algolia", "name": "Hacker News Algolia Search", "category": "forum",
+        "url": "https://hn.algolia.com/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://hn.algolia.com/api/v1/search?query={query}&hitsPerPage={limit}",
+        "notes": "Public forum and discussion search for buried technical threads.",
+    },
+    {
+        "id": "reddit-search", "name": "Reddit Public Search", "category": "forum",
+        "url": "https://www.reddit.com/search/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://www.reddit.com/search.json?q={query}&limit={limit}",
+        "notes": "Public Reddit search JSON. Does not access private or quarantined communities. Scripted clients currently receive HTTP 403; buried search records a degraded block, searches Archive.org for public Reddit copies, and continues with other forums.",
+    },
+    {
+        "id": "github-search", "name": "GitHub Public Search", "category": "forum",
+        "url": "https://github.com/search",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://api.github.com/search/repositories?q={query}&per_page={limit}",
+        "notes": "Public repository discovery with quoted-phrase relevance filtering. No credentialed private-repo access.",
+    },
+    {
+        "id": "github-issues", "name": "GitHub Public Issues Search", "category": "forum",
+        "url": "https://github.com/search?type=issues",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://api.github.com/search/issues?q={query}&per_page={limit}",
+        "notes": "Public issue and pull-request discussion search. No credentialed private-repo access.",
+    },
+    {
+        "id": "stackexchange-search", "name": "Stack Exchange Public Search", "category": "forum",
+        "url": "https://stackexchange.com/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={query}&site=stackoverflow&pagesize={limit}",
+        "notes": "Public Stack Overflow question search. Additional Stack Exchange sites can be queried through research index parameters.",
+    },
+    {
+        "id": "archive-org", "name": "Internet Archive Search", "category": "archive",
+        "url": "https://archive.org/",
+        "access_class": "public", "adapter": "api", "refresh_days": 1, "enabled": True,
+        "query_template": "https://archive.org/advancedsearch.php?q={query}&fl[]=identifier,title&rows={limit}&output=json",
+        "notes": "Public archived copies of pages, forums, and documents that live search misses.",
+    },
+    {
+        "id": "telegram-public", "name": "Telegram Public Channel Preview", "category": "chat",
+        "url": "https://t.me/s/",
+        "access_class": "public", "adapter": "crawl", "refresh_days": 1, "enabled": True,
+        "query_template": "https://t.me/s/{channel}",
+        "notes": "Public t.me/s channel previews and in-channel ?q= search. Closed groups and private chats stay out of scope.",
+    },
+    {
+        "id": "tor-project-onion", "name": "Tor Project Onion Service", "category": "onion",
+        "url": "http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/",
+        "access_class": "public", "adapter": "crawl", "refresh_days": 7, "enabled": True,
+        "query_template": None,
+        "notes": "Official Tor Project onion homepage. Fetch only through local Tor SOCKS on 9050 or 9150.",
+    },
 )
 
 
@@ -183,6 +359,58 @@ def _is_sensitive_key(key: str) -> bool:
     return any(part in normalized for part in _SENSITIVE_KEYS)
 
 
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)"
+    ),
+    re.compile(r"\bAQAAANCMnd8BFdERjHoAwE[A-Za-z0-9+/=_-]{16,}"),
+    re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    re.compile(
+        r"\b(?:cmt_[0-9a-f]{16,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|"
+        r"github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|"
+        r"AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:@/]+:[^\s@/]+@", re.IGNORECASE),
+)
+_PAN_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+
+
+def _luhn_valid(digits: str) -> bool:
+    if not (13 <= len(digits) <= 19) or not digits.isdigit() or set(digits) == {"0"}:
+        return False
+    total = 0
+    alt = False
+    for ch in reversed(digits):
+        n = ord(ch) - 48
+        if alt:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+        alt = not alt
+    return total % 10 == 0
+
+
+def _mask_pan64(digits: str) -> str:
+    return f"{digits[:6]}{'*' * (len(digits) - 10)}{digits[-4:]}"
+
+
+def _scrub_text(value: str) -> str:
+    """Scrub R007 secrets and mask Luhn-valid payment cards (6+4) before SQLite persistence."""
+    text = value
+    for pat in _SECRET_PATTERNS:
+        text = pat.sub("[REDACTED:R007]", text)
+
+    def _replace_pan(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        return _mask_pan64(digits) if _luhn_valid(digits) else raw
+
+    return _PAN_CANDIDATE_RE.sub(_replace_pan, text)
+
+
 def _safe_metadata(value: Any) -> Any:
     """Redact credential-like metadata values before they reach persistent storage."""
     if isinstance(value, dict):
@@ -192,6 +420,8 @@ def _safe_metadata(value: Any) -> Any:
         }
     if isinstance(value, (list, tuple)):
         return [_safe_metadata(item) for item in value]
+    if isinstance(value, str):
+        return _scrub_text(value)
     return value
 
 
@@ -280,10 +510,20 @@ class SourceRegistry:
         with self._db:
             self._db.executemany(
                 """
-                INSERT OR IGNORE INTO sources (
+                INSERT INTO sources (
                     id, name, category, url, access_class, adapter,
                     refresh_days, enabled, query_template, notes
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    category = excluded.category,
+                    url = excluded.url,
+                    access_class = excluded.access_class,
+                    adapter = excluded.adapter,
+                    refresh_days = excluded.refresh_days,
+                    enabled = excluded.enabled,
+                    query_template = excluded.query_template,
+                    notes = excluded.notes
                 """,
                 rows,
             )
@@ -387,7 +627,9 @@ class SourceRegistry:
                 raise ValueError("document title must be a string")
             if not isinstance(content, str):
                 raise ValueError("document content must be a string")
-            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            clean_title = _scrub_text(title)
+            clean_content = _scrub_text(content)
+            content_hash = hashlib.sha256(clean_content.encode("utf-8")).hexdigest()
             metadata = _safe_metadata(document.get("metadata") or {})
             metadata_json = json.dumps(
                 metadata, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
@@ -399,7 +641,7 @@ class SourceRegistry:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    source_id, _document_url(url), title, content, content_hash,
+                    source_id, _document_url(url), clean_title, clean_content, content_hash,
                     fetched_at, metadata_json,
                 ),
             )

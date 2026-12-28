@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const wizardDir = path.dirname(fileURLToPath(import.meta.url));
-const version = '0.8.0';
+const version = '1.0.0';
 const bundleName = `Arc-Harness-Wizard-${version}`;
 const buildRoot = path.join(root, 'build');
 const stageDir = path.join(buildRoot, bundleName);
@@ -39,7 +39,7 @@ function sha256(file) {
 fs.rmSync(stageDir, { recursive: true, force: true });
 fs.rmSync(zipPath, { force: true });
 fs.mkdirSync(buildRoot, { recursive: true });
-for (const name of ['server.mjs', 'start.ps1', 'start.sh', 'start.cmd', 'README.md', 'public', 'vendor']) {
+for (const name of ['server.mjs', 'telegram.mjs', 'start.ps1', 'start.sh', 'start.cmd', 'README.md', 'public', 'vendor']) {
   const src = path.join(wizardDir, name);
   if (fs.existsSync(src)) copyRecursive(src, path.join(stageDir, name));
 }

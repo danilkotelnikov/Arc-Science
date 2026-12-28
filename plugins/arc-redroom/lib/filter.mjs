@@ -186,6 +186,7 @@ const RULES = [
   ['token', /\bgithub_pat_[A-Za-z0-9_]{20,}/g, () => '[REDACTED:token]'],
   ['key', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, () => '[REDACTED:key]'],
   ['token', /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, () => '[REDACTED:token]'],
+  ['telegram-token', /\b\d{8,11}:AA[A-Za-z0-9_-]{31,39}\b/g, () => '[REDACTED:telegram-token]'],
   ['key', /\bAIza[0-9A-Za-z_-]{30,}/g, () => '[REDACTED:key]'],
   ['jwt', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, () => '[REDACTED:jwt]'],
   ['auth', new RegExp(`\\b(Bearer|Basic)${S}+[A-Za-z0-9._~+/=-]{12,}`, 'gi'), (m, scheme) => `${scheme} [REDACTED]`],

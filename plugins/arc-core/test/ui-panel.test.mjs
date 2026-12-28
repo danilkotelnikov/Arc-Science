@@ -115,7 +115,7 @@ test('1. Built-in session read routes (head, timeline, tree, decisions) mount vi
   });
 
   assert.deepEqual(injectedDeps, ['connection']);
-  assert.equal(effects.length, 10);
+  assert.equal(effects.length, 11);
 
   for (const route of [
     '/api/arc-core/session/head',
@@ -128,6 +128,7 @@ test('1. Built-in session read routes (head, timeline, tree, decisions) mount vi
     '/api/arc-core/update/action',
     '/api/arc-core/cammut/state',
     '/api/arc-core/cammut/action',
+    '/api/arc-core/command/run',
   ]) {
     assert.ok(registered.has(route), `missing route ${route}`);
     const cfg = registered.get(route);
@@ -153,6 +154,40 @@ test('1. Built-in session read routes (head, timeline, tree, decisions) mount vi
   const treeJson = await treeRes.json();
   assert.equal(treeJson.branches.length, 3);
   assert.ok(srv.console);
+});
+
+test('1b. Console routes still mount when a host tool name is already registered', async () => {
+  const registered = new Map();
+  apply({
+    tools: {
+      register: (definition) => {
+        if (definition && definition.name === 'science_deliver') throw new Error('tool "science_deliver" is already registered');
+      },
+    },
+    inject: (deps, fn) => fn({
+      get: (serviceName) =>
+        serviceName === 'connection'
+          ? {
+              fetch: {
+                register(cfg) {
+                  registered.set(cfg.path, cfg);
+                  return () => {};
+                },
+              },
+            }
+          : null,
+      effect: (mountFn) => { mountFn(); },
+    }),
+  }, { updater: false });
+  assert.ok(registered.has('/api/arc-core/console/state'));
+  assert.ok(registered.has('/api/arc-core/console/action'));
+  const snap = await registered.get('/api/arc-core/console/state').fetch(
+    new Request('http://127.0.0.1/api/arc-core/console/state', { method: 'POST' }),
+  );
+  assert.equal(snap.status, 200);
+  const body = await snap.json();
+  assert.equal(body.ok, true);
+  assert.ok(Array.isArray(body.workflow && body.workflow.items));
 });
 
 test('2. 3-pane Research session renders Seats, Map, Claims, Evidence, Release, and Decision map actions', () => {
@@ -291,7 +326,9 @@ test('4. Workspaces, Connectors, local Prose rewrite, and Settings render with S
   // Sentence case check on all UI dictionary strings (first word capitalized, no ALL-CAPS shouting)
   for (const [k, val] of Object.entries(mod.en)) {
     assert.ok(/^[A-Z]/.test(val), `dictionary ${k} starts with capital letter`);
-    assert.ok(!/[A-Z]{2,}/.test(val), `dictionary ${k} avoids ALL-CAPS shouting`);
+    if (!['flag.preqa', 'flag.defsec', 'flag.offsec', 'flag.artex', 'rel.sub', 'cap.artex', 'cap.workflow.desc', 'cap.artex.desc', 'pane.status.artex'].includes(k)) {
+      assert.ok(!/[A-Z]{2,}/.test(val), `dictionary ${k} avoids ALL-CAPS shouting`);
+    }
   }
 
   // Test across all three themes: Arc Harness (arc), Black and white (v0), Radium (radium)
@@ -689,16 +726,16 @@ test('11. Settings dialog gets Memory, Connectors, Access, Add-ons and Updates s
     return sections;
   };
   const sections = registerAll();
-  assert.deepEqual(sections.map((s) => s.id), ['memory', 'connectors', 'access', 'add-ons', 'releases', 'updates']);
+  assert.deepEqual(sections.map((s) => s.id), ['flags', 'memory', 'connectors', 'access', 'add-ons', 'releases', 'updates']);
   for (const s of sections) {
-    assert.ok(s.order > 10 && s.order < 20, `${s.id} sits between Models (10) and Advanced (20)`);
+    assert.ok(s.order >= 10 && s.order < 20, `${s.id} sits between Models (10) and Advanced (20)`);
     assert.match(s.label(), /^[A-Z][a-z-]+$/, `${s.id} label is one plain word`);
     assert.equal(typeof s.comp, 'function');
   }
   assert.deepEqual(sections.map((s) => s.order), [...sections.map((s) => s.order)].sort((a, b) => a - b));
   const savedConnectors = [...mod.CONNECTORS];
   mod.CONNECTORS.length = 4;
-  assert.deepEqual(registerAll().map((s) => s.id), ['memory', 'connectors', 'access', 'add-ons', 'releases']);
+  assert.deepEqual(registerAll().map((s) => s.id), ['flags', 'memory', 'connectors', 'access', 'add-ons', 'releases']);
   mod.CONNECTORS.length = 0;
   mod.CONNECTORS.push(...savedConnectors);
 

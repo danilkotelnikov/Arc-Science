@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// arc-crawler MCP server: web_search, web_fetch, web_analyze, web_crawl and web_challenge_check over the
+// arc-crawler MCP server: web_search, web_fetch, web_analyze, web_crawl, web_challenge_check, research_buried and tor_status over the
 // arc-web-crawler engine (lib/). stdio by default; `--http` serves Streamable HTTP on 127.0.0.1:8766/mcp.
 // Policy: no automatic CAPTCHA solving and no automatic bot-shield bypass (see README).
 import http from 'node:http';
@@ -123,6 +123,33 @@ function buildServer() {
     },
   }, guard(async (args, extra) => JSON.stringify(
     await runCrawlerCommand('download', args, { signal: extra?.signal, timeoutMs: 150_000 }), null, 1)));
+
+  server.registerTool('research_index', {
+    description: tools.get('research_index')?.description || 'List or query the 42-source research registry.',
+    inputSchema: {
+      action: z.enum(['list', 'search', 'stats', 'refresh', 'query']).optional(),
+      query: z.string().optional(),
+      source_id: z.string().optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    },
+  }, guard(async (args, extra) => JSON.stringify(
+    await tools.get('research_index').execute(args, { signal: extra?.signal }), null, 1)));
+
+  server.registerTool('research_buried', {
+    description: tools.get('research_buried')?.description || 'Search buried public sources, including GitHub issues, Stack Exchange, Telegram previews, Ahmia onion indexes, and Tor SOCKS fetches.',
+    inputSchema: {
+      query: z.string().min(1),
+      channel: z.string().optional(),
+      limit: z.number().int().min(1).max(10).optional(),
+    },
+  }, guard(async (args, extra) => JSON.stringify(
+    await tools.get('research_buried').execute(args, { signal: extra?.signal }), null, 1)));
+
+  server.registerTool('tor_status', {
+    description: tools.get('tor_status')?.description || 'Report whether local Tor SOCKS is reachable for onion research fetches.',
+    inputSchema: {},
+  }, guard(async (_args, extra) => JSON.stringify(
+    await tools.get('tor_status').execute({}, { signal: extra?.signal }), null, 1)));
 
   server.registerTool('bioart_entry', {
     description: 'Read one NIH BioArt entry (bioart.niaid.nih.gov/bioart/<id>): title, licence, creator, citation and the colour variants with their SVG/AI/EPS/PNG file links. With dest_dir it also downloads the chosen format (default SVG) of each variant, or only the listed variant groups, through web_download.',

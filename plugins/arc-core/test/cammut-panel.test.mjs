@@ -207,3 +207,33 @@ test('10. The Cammut tab has the look of the Cammut sign-in page: turning AS cub
   assert.equal(nodes.find((n) => n.props?.['data-cammut-status']).props.style.opacity, undefined, 'the status is full ink: dimmed 12 px text fell below 4.5:1 in four theme views');
   assert.doesNotMatch(source, /#[0-9a-f]{3,8}\b|rgba?\(/i, 'no fixed colours in the panel');
 });
+
+test('11. Compute Sandboxes surface renders calm semantic failure badges for exit-0 402/401/apt/unknown-agent/files=0', () => {
+  const { mod } = loadPanel();
+  const t = makeTranslator(mod.en);
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, stdout: 'API Error: 402 No Docker Inference credits' }).verified, false);
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, stdout: 'API Error: 402 No Docker Inference credits' }).code, 'credits-402');
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, stderr: '401 Unauthorized app.cammut.cc' }).code, 'auth-401');
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, stderr: 'E: Could not open lock file /var/lib/apt/lists/lock' }).code, 'apt-lock');
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, stderr: 'error: unknown agent antigravity' }).code, 'unknown-agent');
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, files: 0 }).code, 'empty-target');
+  assert.equal(mod.classifySandboxLaneBadge({ exitCode: 0, ok: true, files: 5 }).verified, true);
+
+  const infoWithLanes = {
+    ...INFO,
+    sandboxLanes: [
+      { id: 'lane-402', agent: 'claude', exitCode: 0, status: 'API Error: 402 No Docker Inference credits' },
+      { id: 'lane-401', agent: 'cammut', exitCode: 0, status: '401 Unauthorized' },
+      { id: 'lane-apt', agent: 'docker', exitCode: 0, status: 'E: Could not open lock file /var/lib/apt/lists/lock' },
+      { id: 'lane-ag', agent: 'antigravity', exitCode: 0, status: 'error: unknown agent antigravity' },
+      { id: 'lane-empty', agent: 'codex', exitCode: 0, files: 0, status: 'ok' },
+    ],
+  };
+  const tree = render(mod, { info: infoWithLanes, tab: 'servers' }, t);
+  const nodes = allNodes(tree);
+  const badges = nodes.filter((n) => n.props?.['data-sandbox-badge']);
+  assert.equal(badges.length, 5);
+  assert.deepEqual(badges.map((b) => b.props['data-sandbox-badge']), ['credits-402', 'auth-401', 'apt-lock', 'unknown-agent', 'empty-target']);
+  assert.ok(badges.every((b) => b.props['data-sandbox-verified'] === 'false'), 'failed exit-0 lanes never appear verified');
+  assert.equal(nested(tree), 0, 'zero nested bordered boxes with sandbox lanes');
+});

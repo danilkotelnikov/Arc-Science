@@ -1,6 +1,6 @@
 # arc-runtime
 
-The arc-runtime crate (0.8.0) provides the pure-Rust session, routing, and gate runtime for Arc Harness.
+The arc-runtime crate (1.0.0) provides the pure-Rust session, routing, and gate runtime for Arc Harness.
 
 ## Scope
 

@@ -2,3 +2,6 @@
 - insert:
     - id: arc-core
       name: arc-core
+      config:
+        includeScienceTools: true
+        includePolicyTools: true

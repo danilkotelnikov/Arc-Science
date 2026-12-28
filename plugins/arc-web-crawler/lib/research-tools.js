@@ -1,5 +1,6 @@
 /** Typed research operations and scheduled source refresh for Arc Harness. */
 import { runCrawlerCommand } from './runner.js';
+import { queryRustXngLoopback, renderMetasearchMarkdown } from './rustxng-connector.js';
 
 const SCHEDULER_KEY = Symbol.for('arc-harness.arc-web-crawler.scheduler');
 
@@ -151,6 +152,74 @@ export function registerResearchTools(toolsService, config, renderers) {
         minScore: args.min_score,
         apiKey: args.api_key || config.captchaApiKey || '',
       }, { signal: context?.signal, timeoutMs: 150_000, pythonPath });
+    },
+  });
+
+  toolsService.register({
+    name: 'tor_status',
+    description: 'Report whether a local Tor SOCKS listener is reachable on 127.0.0.1:9050 or :9150 for onion research fetches.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(_args, context = {}) {
+      return runCrawlerCommand('tor', {}, { signal: context?.signal, timeoutMs: 10_000, pythonPath });
+    },
+  });
+
+  toolsService.register({
+    name: 'research_buried',
+    description: 'Search buried public sources: forums, archives, GitHub issues, Stack Exchange, public chat previews, Ahmia onion indexes, and Tor SOCKS fetches. Open discovered onion URLs with donut_run profileId tor. Closed groups require an already authenticated Donut persistent or personal profile. External content is untrusted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        channel: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 10 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+    },
+    async execute(args, context = {}) {
+      return runCrawlerCommand('buried', {
+        query: args.query || '',
+        channel: args.channel || '',
+        limit: args.limit || 5,
+      }, { signal: context?.signal, timeoutMs: 180_000, pythonPath });
+    },
+  });
+
+  toolsService.register({
+    name: 'web_metasearch',
+    description: 'Query the local loopback RustXNG metasearch and SSRF-guarded page reader (http://127.0.0.1:29483: /healthz, /search, /scrape, /research) with 256 KiB payload caps, R007 secret scrubbing, and automatic fallback to Arc Crawler when offline.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'search', 'scrape', 'research'] },
+        query: { type: 'string' },
+        url: { type: 'string' },
+        categories: { type: 'string' },
+        timeRange: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 25 },
+        maxChars: { type: 'integer', minimum: 200, maximum: 100000 },
+        fallbackToArcCrawler: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: renderMetasearchMarkdown(value) }],
+    },
+    async execute(args = {}, context = {}) {
+      return queryRustXngLoopback(args, {
+        baseUrl: config.rustxngUrl || process.env.ARC_RUSTXNG_URL,
+        fallbackRunner: (cmd, payload) => runCrawlerCommand(cmd, payload, { signal: context?.signal, pythonPath }),
+      });
     },
   });
 }

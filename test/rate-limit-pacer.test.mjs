@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseRetryAfterMs,
+  parseRateLimitPolicy,
+  parseRateLimit,
   detectMinRequestIntervalMs,
   createRateLimitPacer
 } from '../lib/rate-limit-pacer.mjs';
@@ -125,4 +127,150 @@ test('pacer does not delay unthrottled local origins and aborts cleanly when sig
     () => pacer.fetch('https://api.exaone.ai/v1/chat/completions', { method: 'POST', signal: ac.signal }),
     (err) => err && err.name === 'AbortError'
   );
+});
+
+test('parseRateLimitPolicy and parseRateLimit parse Boundless IETF structured headers', () => {
+  const policy = parseRateLimitPolicy(new Headers({
+    'ratelimit-policy': '"requests";q=6;w=60, "throughput";q=30000;w=60, "concurrency";q=2'
+  }));
+  assert.deepEqual(policy, {
+    requests: { q: 6, w: 60 },
+    throughput: { q: 30000, w: 60 },
+    concurrency: { q: 2 }
+  });
+
+  const rl = parseRateLimit({
+    RateLimit: '"requests";r=5;t=60, "throughput";r=0;t=4, "concurrency";r=1'
+  });
+  assert.deepEqual(rl, {
+    requests: { r: 5, t: 60 },
+    throughput: { r: 0, t: 4 },
+    concurrency: { r: 1 }
+  });
+});
+
+test('Boundless pacer allows burst of 5 then spaces at 2 req/s (500ms)', async () => {
+  let clock = 10000;
+  const starts = [];
+  const pacer = createRateLimitPacer({
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    baseFetch: async () => {
+      starts.push(clock);
+      return new Response('{}', { status: 200 });
+    }
+  });
+
+  for (let i = 0; i < 7; i++) {
+    await pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' });
+  }
+  assert.equal(starts.length, 7);
+  assert.equal(starts[4], 10000, 'first 5 burst requests should start immediately');
+  assert.ok(starts[5] - starts[4] >= 500, `expected >= 500ms gap on 6th request, got ${starts[5] - starts[4]}`);
+  assert.ok(starts[6] - starts[5] >= 500, `expected >= 500ms gap on 7th request, got ${starts[6] - starts[5]}`);
+});
+
+test('Boundless pacer gates concurrency and narrows when RateLimit-Policy lowers cap', async () => {
+  let active = 0;
+  let peak = 0;
+  const resolvers = [];
+  const pacer = createRateLimitPacer({
+    now: () => 1000,
+    sleep: async () => {},
+    baseFetch: () => new Promise((resolve) => {
+      active++;
+      if (active > peak) peak = active;
+      resolvers.push(() => {
+        active--;
+        resolve(new Response('{}', {
+          status: 200,
+          headers: { 'ratelimit-policy': '"concurrency";q=2' }
+        }));
+      });
+    })
+  });
+
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  const batch1 = Array.from({ length: 6 }, () =>
+    pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' })
+  );
+  await flush();
+  assert.equal(peak, 5, 'default Max Unlimited concurrency should cap at 5');
+  assert.equal(resolvers.length, 5);
+  while (resolvers.length > 0) resolvers.shift()();
+  await flush();
+  while (resolvers.length > 0) resolvers.shift()();
+  await Promise.all(batch1);
+
+  peak = 0;
+  const batch2 = Array.from({ length: 4 }, () =>
+    pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' })
+  );
+  await flush();
+  assert.equal(peak, 2, 'RateLimit-Policy concurrency;q=2 must narrow active cap');
+  for (let round = 0; round < 3; round++) {
+    while (resolvers.length > 0) resolvers.shift()();
+    await flush();
+  }
+  await Promise.all(batch2);
+});
+
+test('Boundless pacer pauses on throughput r=0 and skips backoff on 402 budget_exceeded', async () => {
+  let clock = 2000;
+  const starts = [];
+  let step = 0;
+  const pacer = createRateLimitPacer({
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    baseFetch: async () => {
+      starts.push(clock);
+      step++;
+      if (step === 1) {
+        return new Response('rate limit', {
+          status: 429,
+          headers: {
+            'ratelimit': '"throughput";r=0;t=4',
+            'x-ratelimit-remaining-tokens': '0',
+            'retry-after': '4'
+          }
+        });
+      }
+      if (step === 2) {
+        return new Response(JSON.stringify({ error: { code: 'budget_exceeded' } }), { status: 402 });
+      }
+      return new Response('{}', { status: 200 });
+    }
+  });
+
+  await pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' });
+  await pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' });
+  await pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' });
+
+  assert.equal(starts.length, 3);
+  assert.ok(starts[1] - starts[0] >= 4100, `expected >= 4100ms pause after Retry-After: 4, got ${starts[1] - starts[0]}`);
+  assert.equal(starts[2] - starts[1], 0, '402 budget_exceeded must not pause subsequent requests');
+});
+
+test('Boundless pacer aborts a queued concurrency waiter cleanly', async () => {
+  const resolvers = [];
+  const pacer = createRateLimitPacer({
+    now: () => 1000,
+    sleep: async () => {},
+    originPaces: {
+      'api.inference.boundless.network': { maxConcurrency: 1, burst: 2, minIntervalMs: 100 }
+    },
+    baseFetch: () => new Promise((resolve) => {
+      resolvers.push(() => resolve(new Response('{}', { status: 200 })));
+    })
+  });
+
+  const first = pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST' });
+  await Promise.resolve();
+  const ac = new AbortController();
+  const queued = pacer.fetch('https://api.inference.boundless.network/v1/chat/completions', { method: 'POST', signal: ac.signal });
+  ac.abort();
+  await assert.rejects(() => queued, (err) => err && err.name === 'AbortError');
+  resolvers.shift()();
+  await first;
 });

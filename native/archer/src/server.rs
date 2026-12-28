@@ -36,7 +36,13 @@ pub fn status_with_home(arc_home: Option<&Path>) -> Value {
         "ok": true,
         "name": "archer",
         "version": crate::VERSION,
-        "donut": { "api": "http://127.0.0.1:10108", "embeddedFork": true },
+        "skydive": {
+            "enabled": true,
+            "backgroundDelivery": true,
+            "jitCompiledPlans": true,
+            "emergencyStop": crate::skydive::is_emergency_stopped(),
+        },
+        "donut": { "api": "http://127.0.0.1:10108", "embeddedFork": true, "cdpEngine": true },
         "permissions": perms.to_json(),
         "models": models_json(),
         "toolpacks": toolpacks::summary()["count"],
@@ -165,8 +171,26 @@ pub fn handle_command_with_home(message: &Value, arc_home: Option<&Path>) -> Val
         "desktop.click" => desktop_click(&params, &perms),
         "desktop.type" => desktop_type(&params, &perms),
         "desktop.capture" => desktop_capture(&params, &perms),
+        "desktop.launch" => desktop_launch(&params, &perms),
         "clipboard.read" => clipboard_read(&params, &perms),
         "clipboard.write" => clipboard_write(&params, &perms),
+        "skydive.windows" => crate::skydive::global_engine().list_windows_summary(&perms),
+        "skydive.observe" => crate::skydive::global_engine()
+            .observe(&params, &perms)
+            .map(|s| s.to_json()),
+        "skydive.act" => crate::skydive::global_engine().act(&params, &perms),
+        "skydive.stop" => {
+            crate::skydive::trigger_emergency_stop();
+            Ok(json!({ "ok": true, "emergencyStop": true }))
+        }
+        "skydive.resume" => {
+            if !is_explicitly_approved(&params) {
+                Err("resuming after emergency stop requires explicitlyApproved: true".to_string())
+            } else {
+                crate::skydive::clear_emergency_stop();
+                Ok(json!({ "ok": true, "emergencyStop": false }))
+            }
+        }
         "browser.profiles" => DonutClient::default().list_profiles(),
         "browser.storageState" => {
             let profile = params
@@ -175,21 +199,7 @@ pub fn handle_command_with_home(message: &Value, arc_home: Option<&Path>) -> Val
                 .unwrap_or("a2api");
             browser_storage_state(profile)
         }
-        "browser.run" => {
-            let profile_id = params
-                .get("profileId")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if let Some(url) = params.get("url").and_then(Value::as_str) {
-                let headless = params
-                    .get("headless")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                DonutClient::default().run_profile_at(profile_id, url, headless)
-            } else {
-                DonutClient::default().run_profile(profile_id)
-            }
-        }
+        "browser.run" => browser_run(&params, &perms),
         "browser.openUrl" => {
             let profile_id = params
                 .get("profileId")
@@ -198,6 +208,9 @@ pub fn handle_command_with_home(message: &Value, arc_home: Option<&Path>) -> Val
             let url = params.get("url").and_then(Value::as_str).unwrap_or("");
             DonutClient::default().open_url(profile_id, url)
         }
+        "browser.observe" => browser_observe(&params, &perms, arc_home),
+        "browser.act" => browser_act(&params, &perms, arc_home),
+        "browser.stop" => browser_stop(&params, &perms),
         "research.plan" => {
             let query = params.get("query").and_then(Value::as_str).unwrap_or("");
             let max_results = params
@@ -308,6 +321,170 @@ fn browser_storage_state(profile_name: &str) -> Result<Value, String> {
         "googleCookieNames": google_names,
         "hasGoogleSession": has_session,
     }))
+}
+
+fn browser_observe(params: &Value, perms: &Permissions, arc_home: Option<&Path>) -> Result<Value, String> {
+    if !perms.observe && !perms.desktop_capture {
+        return Err("Donut browser observation requires observe or desktopCapture permission".to_string());
+    }
+    let mut clean = params.clone();
+    if let Some(obj) = clean.as_object_mut() {
+        obj.remove("wsUrl");
+    }
+    let profile_id = clean
+        .get("profileId")
+        .or_else(|| clean.get("profile"))
+        .and_then(Value::as_str)
+        .unwrap_or("research");
+    if !crate::donut_daemon::valid_id(profile_id) {
+        return Err("invalid Donut profileId".to_string());
+    }
+    if let Ok(res) = DonutClient::default().observe_profile(profile_id, &clean) {
+        return Ok(res);
+    }
+    let mut state = crate::donut_daemon::DonutState::open(arc_home);
+    let data_dir = state.profile_data_dir(profile_id);
+    let headless = clean
+        .get("headless")
+        .and_then(Value::as_bool)
+        .unwrap_or(profile_id == "research");
+    let url = clean.get("url").and_then(Value::as_str);
+    let snap = crate::cdp::global_donut_engine().observe(
+        profile_id,
+        data_dir.as_deref(),
+        headless,
+        url,
+        &clean,
+    )?;
+    if let Some(p) = state.profiles.iter_mut().find(|p| p.id == profile_id || p.name == profile_id) {
+        p.running = true;
+        p.headless = headless;
+        if crate::donut_daemon::valid_http_url(&snap.url) {
+            p.last_url = snap.url.clone();
+        }
+        let _ = state.persist();
+    }
+    Ok(snap.to_json())
+}
+
+fn browser_run(params: &Value, perms: &Permissions) -> Result<Value, String> {
+    decide_input(perms, is_explicitly_approved(params), false).map_err(str::to_string)?;
+    let profile_id = params
+        .get("profileId")
+        .or_else(|| params.get("profile"))
+        .and_then(Value::as_str)
+        .unwrap_or("research");
+    let url = params.get("url").and_then(Value::as_str);
+    let headless = params
+        .get("headless")
+        .and_then(Value::as_bool)
+        .unwrap_or(profile_id == "research" || profile_id == "tor");
+    let http = if let Some(target) = url {
+        DonutClient::default().run_profile_at(profile_id, target, headless)
+    } else {
+        DonutClient::default().run_profile(profile_id)
+    };
+    if let Ok(res) = http {
+        return Ok(res);
+    }
+    let snap = crate::cdp::global_donut_engine().observe(
+        profile_id,
+        None,
+        headless,
+        url,
+        params,
+    )?;
+    Ok(json!({
+        "ok": true,
+        "profileId": profile_id,
+        "running": true,
+        "headless": headless,
+        "url": snap.url,
+        "engine": "cdp-fallback",
+    }))
+}
+
+fn browser_stop(params: &Value, perms: &Permissions) -> Result<Value, String> {
+    decide_input(perms, is_explicitly_approved(params), false).map_err(str::to_string)?;
+    let profile_id = params
+        .get("profileId")
+        .or_else(|| params.get("profile"))
+        .and_then(Value::as_str)
+        .unwrap_or("research");
+    DonutClient::default()
+        .stop_profile(profile_id)
+        .or_else(|_| {
+            let stopped = crate::cdp::global_donut_engine().stop_profile(profile_id);
+            Ok(json!({ "ok": true, "profileId": profile_id, "stopped": stopped }))
+        })
+}
+
+fn browser_act(params: &Value, perms: &Permissions, arc_home: Option<&Path>) -> Result<Value, String> {
+    decide_input(perms, is_explicitly_approved(params), false).map_err(str::to_string)?;
+    let mut clean = params.clone();
+    if let Some(obj) = clean.as_object_mut() {
+        obj.remove("wsUrl");
+    }
+    let profile_id = clean
+        .get("profileId")
+        .or_else(|| clean.get("profile"))
+        .and_then(Value::as_str)
+        .unwrap_or("research");
+    if !crate::donut_daemon::valid_id(profile_id) {
+        return Err("invalid Donut profileId".to_string());
+    }
+    if let Ok(res) = DonutClient::default().act_profile(profile_id, &clean) {
+        return Ok(res);
+    }
+    let mut state = crate::donut_daemon::DonutState::open(arc_home);
+    let data_dir = state.profile_data_dir(profile_id);
+    let headless = clean
+        .get("headless")
+        .and_then(Value::as_bool)
+        .unwrap_or(profile_id == "research");
+    let (summary, synced_cookies) = crate::cdp::global_donut_engine().act(
+        profile_id,
+        data_dir.as_deref(),
+        headless,
+        None,
+        &clean,
+    )?;
+    if let Some(p) = state.profiles.iter_mut().find(|p| p.id == profile_id || p.name == profile_id) {
+        p.running = true;
+        p.headless = headless;
+        if let Some(u) = summary
+            .pointer("/finalObservation/url")
+            .and_then(Value::as_str)
+            .filter(|u| crate::donut_daemon::valid_http_url(u))
+        {
+            p.last_url = u.to_string();
+        }
+        if let Some(cookies) = synced_cookies {
+            p.cookies = cookies;
+        }
+        let _ = state.persist();
+    }
+    Ok(summary)
+}
+
+fn desktop_launch(params: &Value, perms: &Permissions) -> Result<Value, String> {
+    decide_input(perms, is_explicitly_approved(params), false).map_err(str::to_string)?;
+    let app = params
+        .get("app")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "archer_run requires app".to_string())?;
+    let args: Vec<String> = params
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cwd = params.get("cwd").and_then(Value::as_str);
+    desktop::launch_app(app, &args, cwd)
 }
 
 fn desktop_screen() -> Result<Value, String> {
@@ -565,6 +742,12 @@ mod tests {
             ("desktop.type", json!({"text": "hello", "explicitlyApproved": true, "sensitiveWindow": false})),
             ("clipboard.read", json!({"explicitlyApproved": true})),
             ("clipboard.write", json!({"text": "hi", "explicitlyApproved": true})),
+            ("skydive.windows", json!({})),
+            ("skydive.observe", json!({"explicitlyApproved": true})),
+            ("skydive.act", json!({"explicitlyApproved": true, "steps": [{"op": "click", "x": 10, "y": 10}]})),
+            ("skydive.resume", json!({"explicitlyApproved": false})),
+            ("browser.observe", json!({"profileId": "research"})),
+            ("browser.act", json!({"profileId": "research", "explicitlyApproved": true, "steps": [{"op": "goto", "url": "https://arxiv.org"}]})),
         ] {
             let resp = handle_command_with_home(
                 &json!({"id": 10, "method": method, "params": params}),

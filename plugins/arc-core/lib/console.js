@@ -8,7 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { CHANNELS as UPDATE_CHANNELS, parseVersion } from './updater.js';
 import { redactSecrets } from './memory-policy.js';
-import { check as proseGateCheck } from './prose-gate.js';
+import { check as proseGateCheck, checkBilingualNarrative, checkNarrativeContradictions } from './prose-gate.js';
+import { stripProseCodeAndUrls } from './prose-voice.js';
+import { runLocalCommand } from './command-run.js';
+import { loadWorkflowState, mergeFlags, saveWorkflowState, validateFlags } from './workflow.js';
 
 export const WORKSPACES = Object.freeze(['Research', 'Memory', 'Molecullage', 'Prose']);
 export const CONNECTORS = Object.freeze(['Servers', 'Keys', 'Apps', 'Audit', 'Updates']);
@@ -209,10 +212,37 @@ export function detectFormulaicProse(text = '', opts = {}) {
     if (f.rule === 'SELF_UNDERCUT') pushFinding('self-undercut', f.span, { allowed: f.allowed });
     else if (f.rule === 'OVERCLAIM') pushFinding('overclaim', f.span, { allowed: f.allowed });
     else if (f.rule === 'MIXED_SCRIPT') pushFinding('mixed-script', f.span, { allowed: f.allowed });
+    else if (f.rule === 'NARRATIVE_CONTRADICTION') pushFinding('narrative-contradiction', f.span, { allowed: f.allowed });
   }
+  const contradictionFindings = typeof checkNarrativeContradictions === 'function' ? checkNarrativeContradictions(s) : [];
+  for (const f of contradictionFindings) {
+    pushFinding('narrative-contradiction', f.span || f.form, { allowed: f.allowed });
+  }
+  const bilingualOut = typeof checkBilingualNarrative === 'function' ? checkBilingualNarrative(s, { facts: opts.facts || '' }) : null;
+  if (bilingualOut && Array.isArray(bilingualOut.findings)) {
+    for (const f of bilingualOut.findings) {
+      if (f.rule === 'TYPOGRAPHY_EMDASH' || f.rule === 'TYPOGRAPHY_MIDDLE_DOT') pushFinding('em-dash', f.span || f.form, { allowed: f.allowed });
+      else if (f.rule === 'ANTITHESIS') {
+        if (!findings.some((x) => x.kind === 'contrast-x-not-y')) pushFinding('antithesis', f.span || f.form, { allowed: f.allowed });
+      }
+      else if (f.rule === 'RU_INANIMATE_PASSIVE') pushFinding('inanimate-passive', f.span || f.form, { allowed: f.allowed });
+      else if (f.rule === 'RU_PARTICIPIAL_TAIL') pushFinding('participial-tail', f.span || f.form, { allowed: f.allowed });
+      else if (f.rule === 'MIXED_SCRIPT') pushFinding('mixed-script', f.span || f.form, { allowed: f.allowed });
+    }
+  }
+  const langProbe = typeof stripProseCodeAndUrls === 'function'
+    ? stripProseCodeAndUrls(s, { stripInlineCode: false, stripPaths: true })
+    : s;
+  const hasCyrillic = /[\u0400-\u04ff]/.test(langProbe);
+  const hasLatin = /[A-Za-z]/.test(langProbe);
+  const lang = hasCyrillic && hasLatin ? 'bilingual' : hasCyrillic ? 'ru' : 'en';
+  const contradictionCount = findings.filter((f) => f.kind === 'narrative-contradiction').length;
   return {
     ok: findings.length === 0,
     findings,
+    lang,
+    bilingualOk: findings.length === 0,
+    contradictionCount,
   };
 }
 
@@ -372,6 +402,125 @@ function readGatewayConfigSafe(arcHome) {
   };
 }
 
+const SANDBOX_BADGE_RULES = [
+  { code: 'credits-402', severity: 'error', label: 'No credits (402)', re: /\b402\b|No Docker Inference credits|insufficient[_ ]credits|payment required/i },
+  { code: 'auth-401', severity: 'error', label: 'Auth failed (401)', re: /\b401\b|Unauthorized|invalid[_ ]api[_ ]key|Statsig.*401|app\.cammut\.cc.*401/i },
+  { code: 'apt-lock', severity: 'warn', label: 'APT lock', re: /Could not open lock file|\/var\/lib\/apt\/lists\/lock|dpkg frontend lock/i },
+  { code: 'unknown-agent', severity: 'error', label: 'Unknown agent', re: /error:\s*unknown agent|unrecognized agent|unsupported agent/i },
+  { code: 'unrecognized-model', severity: 'error', label: 'Unrecognized model', re: /unrecognized_model|model not found|restricted model/i },
+  { code: 'empty-target', severity: 'warn', label: 'Empty target (files=0)', re: /\bfiles\s*=\s*0\b|empty target dir|cannot access '\/workspace'/i },
+  { code: 'placeholder-stub', severity: 'warn', label: 'Stub output', re: /\b(?:spec-planner|oss-lane-ready|lido-lane-ready|se3-chirality-check)\s+ready\b|EXPAND=/i },
+];
+
+export function classifySandboxLaneBadge(lane) {
+  const raw = typeof lane === 'string'
+    ? lane
+    : [lane?.status, lane?.badge, lane?.failureClass, lane?.reason, lane?.error, lane?.stdout, lane?.stderr, lane?.output]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join('\n');
+  const exitCode = typeof lane === 'object' && lane && Number.isInteger(lane.exitCode) ? lane.exitCode : null;
+  for (const rule of SANDBOX_BADGE_RULES) {
+    if (rule.re.test(raw)) {
+      return { code: rule.code, severity: rule.severity, label: rule.label, verified: false };
+    }
+  }
+  if (typeof lane === 'object' && lane && lane.files === 0) {
+    return { code: 'empty-target', severity: 'warn', label: 'Empty target (files=0)', verified: false };
+  }
+  if (typeof lane === 'object' && lane && (lane.ok === false || lane.verified === false || (exitCode !== null && exitCode !== 0))) {
+    return { code: 'failed', severity: 'error', label: exitCode !== null && exitCode !== 0 ? `Exit ${exitCode}` : 'Failed', verified: false };
+  }
+  if (typeof lane === 'object' && lane && (lane.ok === true || lane.verified === true)) {
+    return { code: 'ok', severity: 'ok', label: 'Verified', verified: true };
+  }
+  return { code: 'idle', severity: 'idle', label: 'Pending', verified: false };
+}
+
+function readSandboxLanesSafe(arcHome) {
+  const parsed = readJsonSafe(path.join(arcHome, 'sandboxes', 'lanes.json'));
+  const raw = Array.isArray(parsed?.lanes) ? parsed.lanes : Array.isArray(parsed) ? parsed : [];
+  if (!raw.length) return [];
+  return raw.slice(0, 24).map((lane, idx) => {
+    const info = classifySandboxLaneBadge(lane);
+    return {
+      id: redactSecretText(String(lane?.id || lane?.lane || `lane-${idx + 1}`)).slice(0, 48),
+      agent: redactSecretText(String(lane?.agent || '')).slice(0, 32),
+      exitCode: Number.isInteger(lane?.exitCode) ? lane.exitCode : null,
+      files: Number.isInteger(lane?.files) ? lane.files : null,
+      badge: info.code,
+      badgeLabel: info.label,
+      severity: info.severity,
+      verified: info.verified,
+    };
+  });
+}
+
+function readMemoryTelemetrySafe(arcHome) {
+  const parsed = readJsonSafe(path.join(arcHome, 'memory', 'metrics.json'));
+  if (!parsed || typeof parsed !== 'object') return null;
+  const out = {};
+  if (parsed.fixateOnFly && typeof parsed.fixateOnFly === 'object') {
+    const f = parsed.fixateOnFly;
+    out.fixateOnFly = {
+      retained: Number.isFinite(f.retained) ? Math.max(0, Math.floor(f.retained)) : 0,
+      buffered: Number.isFinite(f.buffered) ? Math.max(0, Math.floor(f.buffered)) : 0,
+      discarded: Number.isFinite(f.discarded) ? Math.max(0, Math.floor(f.discarded)) : 0,
+    };
+  }
+  if (parsed.contextHealth && typeof parsed.contextHealth === 'object') {
+    const c = parsed.contextHealth;
+    out.contextHealth = {
+      dedupedRounds: Number.isFinite(c.dedupedRounds) ? Math.max(0, Math.floor(c.dedupedRounds)) : 0,
+      savedTokens: Number.isFinite(c.savedTokens) ? Math.max(0, Math.floor(c.savedTokens)) : 0,
+    };
+  }
+  if (parsed.evolution && typeof parsed.evolution === 'object') {
+    const e = parsed.evolution;
+    out.evolution = {
+      state: redactSecretText(String(e.state || 'idle')).slice(0, 24),
+      decayed: Number.isFinite(e.decayed) ? Math.max(0, Math.floor(e.decayed)) : 0,
+      promoted: Number.isFinite(e.promoted) ? Math.max(0, Math.floor(e.promoted)) : 0,
+      forgotten: Number.isFinite(e.forgotten) ? Math.max(0, Math.floor(e.forgotten)) : 0,
+      superseded: Number.isFinite(e.superseded) ? Math.max(0, Math.floor(e.superseded)) : 0,
+    };
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function readDecisionMetricsSafe(arcHome) {
+  const candidates = [
+    path.join(arcHome, 'hoh', 'trained-gate-weights.json'),
+    path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'arc-hoh', 'lib', 'trained-gate-weights.json'),
+  ];
+  for (const file of candidates) {
+    const parsed = readJsonSafe(file);
+    if (!parsed || typeof parsed !== 'object') continue;
+    const rawModels = parsed.models && typeof parsed.models === 'object' ? parsed.models : null;
+    if (!rawModels) continue;
+    const models = [];
+    for (const [name, meta] of Object.entries(rawModels)) {
+      if (!meta || typeof meta !== 'object') continue;
+      const m = meta.metrics && typeof meta.metrics === 'object' ? meta.metrics : meta;
+      const acc = Number.isFinite(m.accuracy) ? m.accuracy : (Number.isFinite(m.retain_accuracy) ? m.retain_accuracy : null);
+      const brier = Number.isFinite(m.brier) ? m.brier : (Number.isFinite(m.calibrated_brier) ? m.calibrated_brier : (Number.isFinite(m.raw_brier) ? m.raw_brier : null));
+      models.push({
+        name: redactSecretText(String(meta.architecture || name)).slice(0, 40),
+        accuracy: acc !== null ? Number(acc.toFixed(4)) : null,
+        brier: brier !== null ? Number(brier.toFixed(4)) : null,
+        ece: Number.isFinite(m.ece) ? Number(m.ece.toFixed(4)) : null,
+      });
+    }
+    if (models.length > 0) {
+      return {
+        calibrated: true,
+        modelCount: models.length,
+        models: models.slice(0, 6),
+      };
+    }
+  }
+  return null;
+}
+
 function readLocalPluginsSafe(arcHome) {
   const plugins = [];
   const addons = [];
@@ -404,6 +553,57 @@ function readLocalPluginsSafe(arcHome) {
     // ignore
   }
   return { plugins, addons, preflights };
+}
+
+const WORKFLOW_FLAG_IDS = ['persistent', 'swarm', 'preqa', 'plan', 'free', 'artex', 'defsec', 'offsec', 'science'];
+
+function workflowFileFor(arcHome) {
+  return path.join(arcHome, 'workflow', 'state.json');
+}
+
+function readWorkflowSnapshot(arcHome) {
+  const loaded = loadWorkflowState(workflowFileFor(arcHome));
+  return {
+    ok: true,
+    persistent: loaded.persistent === true,
+    flags: { ...loaded.flags },
+    items: WORKFLOW_FLAG_IDS.map((id) => ({ id, on: loaded.flags[id] === true })),
+  };
+}
+
+function readArtexAndTelegramSafe(arcHome) {
+  const packFile = path.join(arcHome, 'artex', 'pack.json');
+  const packJson = readJsonSafe(packFile);
+  const wfFile = path.join(arcHome, 'workflow', 'state.json');
+  const wfJson = readJsonSafe(wfFile);
+  const artexPackPresent = fs.existsSync(packFile);
+  const artexEnabled = typeof packJson?.enabled === 'boolean'
+    ? packJson.enabled
+    : (wfJson?.persistent === true && typeof wfJson?.flags?.artex === 'boolean')
+      ? wfJson.flags.artex
+      : true;
+
+  const tgFile = path.join(arcHome, 'telegram', 'config.json');
+  const tgJson = readJsonSafe(tgFile);
+  const telegramConfigPresent = fs.existsSync(tgFile);
+  const hasBotToken = typeof tgJson?.botToken === 'string' && tgJson.botToken.trim().length > 0;
+  const rawAllowed = tgJson?.allowedUserIds;
+  const allowedList = Array.isArray(rawAllowed)
+    ? rawAllowed.map((n) => Number.parseInt(String(n), 10)).filter((n) => Number.isInteger(n) && n > 0)
+    : typeof rawAllowed === 'string'
+      ? rawAllowed.split(/[\s,;]+/).map((n) => Number.parseInt(n, 10)).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+  const telegramAllowedUsers = new Set(allowedList).size;
+  const telegramConfigured = Boolean(hasBotToken && telegramAllowedUsers > 0);
+
+  return {
+    artexPackPresent,
+    artexEnabled,
+    artexVersion: typeof packJson?.version === 'string' ? packJson.version : 'V0.6.5',
+    telegramConfigPresent,
+    telegramConfigured,
+    telegramAllowedUsers,
+  };
 }
 
 export function parseMcpTextBody(rawText) {
@@ -466,14 +666,30 @@ async function probeGatewayHealth(gatewayHost, fetchImpl, timeoutMs = 1200) {
 
 // One MCP tool call through the gateway (/cammut/mcp). name is a gateway tool: cammut_call, cammut_search, cammut_describe or cammut_servers.
 // Returns { ok, status, text, parsed, rpcError, toolError, error }. ok means the HTTP call worked and the reply holds no JSON-RPC error.
+function gatewayTokenHeader(opts = {}) {
+  if (process.env.NODE_TEST_CONTEXT && typeof opts.readToken !== 'function') return {};
+  try {
+    const arcHome = (typeof opts.arcHome === 'string' && opts.arcHome.trim())
+      || (typeof process.env.ARC_HOME === 'string' && process.env.ARC_HOME.trim())
+      || path.join(os.homedir(), '.arc');
+    const token = typeof opts.readToken === 'function'
+      ? String(opts.readToken() || '').trim()
+      : fs.readFileSync(path.join(arcHome, '.gateway-token'), 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(token) ? { 'X-Arc-Gateway-Token': token } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function cammutMcp(gatewayHost, name, args = {}, opts = {}) {
   const fetchImpl = opts.fetchImpl || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   if (!fetchImpl) return { ok: false, status: 0, text: '', parsed: null, rpcError: null, toolError: false, error: 'Fetch unavailable' };
   try {
     const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(opts.timeoutMs || 8000) : undefined;
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...gatewayTokenHeader(opts) };
     const res = await fetchImpl(`http://${gatewayHost}/cammut/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      headers,
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } }),
       signal,
     });
@@ -946,7 +1162,18 @@ export function createResearchSessionStore(opts = {}) {
     localMemory: { available: false, count: 0, items: [] },
     gatewayConfig: { available: false, cammutRecall: false, anthropicPromptCaching: false, defaultReasoningEffort: 'none' },
     localPlugins: { plugins: [], addons: [], preflights: [] },
+    integrations: {
+      artexPackPresent: false,
+      artexEnabled: true,
+      artexVersion: 'V0.6.5',
+      telegramConfigPresent: false,
+      telegramConfigured: false,
+      telegramAllowedUsers: 0,
+    },
     molecullageLauncherAvailable: false,
+    sandboxLanes: [],
+    memoryMetrics: null,
+    decisionMetrics: null,
     memoryQuery: '',
     memoryResults: [],
     memoryError: null,
@@ -970,7 +1197,11 @@ export function createResearchSessionStore(opts = {}) {
     liveState.localMemory = readLocalMemorySafe(arcHome);
     liveState.gatewayConfig = readGatewayConfigSafe(arcHome);
     liveState.localPlugins = readLocalPluginsSafe(arcHome);
+    liveState.integrations = readArtexAndTelegramSafe(arcHome);
     liveState.molecullageLauncherAvailable = fs.existsSync(path.join(arcHome, 'molecullage-mcp-launcher.mjs'));
+    liveState.sandboxLanes = readSandboxLanesSafe(arcHome);
+    liveState.memoryMetrics = readMemoryTelemetrySafe(arcHome);
+    liveState.decisionMetrics = readDecisionMetricsSafe(arcHome);
     liveState.molecullageMatches = filterMolecullageItems(liveState.molecullageQuery);
   }
 
@@ -1067,6 +1298,28 @@ export function createResearchSessionStore(opts = {}) {
       Servers: [
         { id: 'srv-cammut', label: 'Local Cammut gateway', endpoint: gatewayHost, ...srv },
         { id: 'srv-studio', label: 'Molecullage studio server', endpoint: liveState.molecullageLauncherAvailable ? '~/.arc/molecullage-mcp-launcher.mjs' : 'stdio local', state: 'ok', status: studioStatus },
+        {
+          id: 'srv-artex',
+          label: 'ARTEX V0.6.5 OffSec platform',
+          endpoint: '127.0.0.1:8787',
+          state: liveState.integrations.artexEnabled ? 'ok' : 'idle',
+          status: liveState.integrations.artexEnabled
+            ? 'OffSec campaign coordinator enabled (--artex); scope-gated plans with RedRoom LLM bridge.'
+            : 'Turned off via --no-artex.',
+          code: '',
+          action: '',
+        },
+        {
+          id: 'srv-telegram',
+          label: 'Mobile Telegram sync bridge',
+          endpoint: '127.0.0.1:7430',
+          state: liveState.integrations.telegramConfigured ? 'ok' : 'idle',
+          status: liveState.integrations.telegramConfigured
+            ? `Paired for ${liveState.integrations.telegramAllowedUsers} allowlisted Telegram ${liveState.integrations.telegramAllowedUsers === 1 ? 'user' : 'users'}.`
+            : 'Ready for host pairing on port 7430.',
+          code: '',
+          action: '',
+        },
       ],
       Keys: [
         { id: 'key-cammut', label: 'Gateway and memory settings', ref: '~/.arc/gateway-config.json', state: liveState.gatewayConfig.available ? 'ok' : 'idle', status: keyStatus },
@@ -1145,8 +1398,49 @@ export function createResearchSessionStore(opts = {}) {
         report: detectFormulaicProse(proseText),
       },
       addons: { ok: true, items: (liveState.localPlugins.addons || []).map((a) => ({ ...a })) },
+      workflow: readWorkflowSnapshot(arcHome),
+      artex: liveEnabled || liveState.integrations.artexPackPresent
+        ? {
+            enabled: liveState.integrations.artexEnabled,
+            enabledByDefault: true,
+            version: liveState.integrations.artexVersion || 'V0.6.5',
+            role: 'autonomous-red-team-execution',
+          }
+        : null,
+      telegram: liveEnabled || liveState.integrations.telegramConfigPresent
+        ? {
+            configured: liveState.integrations.telegramConfigured,
+            allowedUserCount: liveState.integrations.telegramAllowedUsers,
+          }
+        : null,
       consents: listActiveGrants(),
+      ...(liveState.sandboxLanes.length > 0 ? { sandboxLanes: liveState.sandboxLanes } : {}),
+      ...(liveState.memoryMetrics ? { memoryMetrics: liveState.memoryMetrics } : {}),
+      ...(liveState.decisionMetrics ? { decisionMetrics: liveState.decisionMetrics } : {}),
     };
+  }
+
+  function setWorkflowFlag(flag, enabled) {
+    const id = String(flag || '').trim();
+    if (!WORKFLOW_FLAG_IDS.includes(id)) return { ok: false, error: `Unknown workflow flag: ${id || '(empty)'}` };
+    const file = workflowFileFor(arcHome);
+    const current = loadWorkflowState(file);
+    const patch = { [id]: enabled === true };
+    if (id === 'swarm' && enabled === true) patch.preqa = true;
+    if (id === 'preqa' && enabled !== true && current.flags.swarm === true) patch.swarm = false;
+    if (enabled === true && ['defsec', 'offsec', 'science'].includes(id)) {
+      for (const other of ['defsec', 'offsec', 'science']) if (other !== id) patch[other] = false;
+    }
+    const nextFlags = mergeFlags(current.flags, patch);
+    const conflict = validateFlags(nextFlags);
+    if (conflict) return { ok: false, error: conflict };
+    const persistent = id === 'persistent' ? enabled === true : current.persistent === true || enabled === true;
+    try {
+      saveWorkflowState(file, { persistent, flags: nextFlags });
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+    return { ok: true, workflow: readWorkflowSnapshot(arcHome) };
   }
 
   return {
@@ -1168,6 +1462,7 @@ export function createResearchSessionStore(opts = {}) {
     updateProseDraft,
     refreshLive,
     searchMemory,
+    setWorkflowFlag,
     searchMolecullage,
     snapshot,
   };
@@ -1252,6 +1547,16 @@ export async function serveConsoleRoute(reqOrPath, maybeBody = {}, store = creat
       return store.recordDecision(payload);
     }
     return store.decisions();
+  }
+  if (clean === 'api/arc-core/command/run') {
+    const denied = verifyLocalMutation('command run');
+    if (denied) return denied;
+    return runLocalCommand({
+      command: payload.command,
+      shell: payload.shell,
+      cwd: payload.cwd,
+      timeoutMs: payload.timeoutMs,
+    });
   }
   if (clean === 'api/arc-core/console/state') {
     if (typeof store.refreshLive === 'function') await store.refreshLive(false);
@@ -1346,6 +1651,9 @@ export async function serveConsoleRoute(reqOrPath, maybeBody = {}, store = creat
       await store.refreshLive(true);
       return store.snapshot();
     }
+    if (payload.kind === 'flags' && typeof store.setWorkflowFlag === 'function') {
+      return store.setWorkflowFlag(payload.flag, payload.enabled);
+    }
     return { ok: false, error: `Unknown console action kind: ${String(payload.kind || '')}` };
   }
   return { ok: false, error: `Unknown console route: ${clean}` };
@@ -1364,6 +1672,7 @@ export function registerConsoleRoutes(ctx, store = createResearchSessionStore(),
     '/api/arc-core/update/action',
     '/api/arc-core/cammut/state',
     '/api/arc-core/cammut/action',
+    '/api/arc-core/command/run',
   ];
   const disposers = [];
   ctx.inject(['connection'], (c) => {

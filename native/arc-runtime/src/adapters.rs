@@ -19,6 +19,10 @@ pub enum Provider {
     AstraResponses,
     A2Api,
     GoogleAiUltra,
+    Fortytwo,
+    Hinoki,
+    Boundless,
+    Obscurify,
     Cammut,
 }
 
@@ -32,6 +36,10 @@ impl Provider {
             Provider::AstraResponses => "astra-responses",
             Provider::A2Api => "a2api",
             Provider::GoogleAiUltra => "google-ai-ultra",
+            Provider::Fortytwo => "fortytwo",
+            Provider::Hinoki => "hinoki",
+            Provider::Boundless => "boundless",
+            Provider::Obscurify => "obscurify",
             Provider::Cammut => "cammut",
         }
     }
@@ -42,6 +50,10 @@ impl Provider {
             Provider::Anthropic => "anthropic",
             Provider::Google | Provider::A2Api | Provider::GoogleAiUltra => "google",
             Provider::MuseCode => "meta",
+            Provider::Fortytwo => "fortytwo",
+            Provider::Hinoki => "hinoki",
+            Provider::Boundless => "boundless",
+            Provider::Obscurify => "obscurify",
             Provider::Cammut => "cammut",
         }
     }
@@ -66,6 +78,14 @@ pub fn provider_for_model(model: &str) -> Provider {
         || lower.contains("6-3-astra")
     {
         Provider::AstraResponses
+    } else if lower.starts_with("fortytwo/") || lower.contains("laser-blue") {
+        Provider::Fortytwo
+    } else if lower.starts_with("hinoki/") || lower.starts_with("aq/hinoki") || lower.contains("hinoki-offensive") {
+        Provider::Hinoki
+    } else if lower.starts_with("boundless/") || lower.starts_with("astorias/") || lower.starts_with("lyber/") {
+        Provider::Boundless
+    } else if lower.starts_with("obscurify/") || lower.starts_with("tee/") {
+        Provider::Obscurify
     } else if lower.starts_with("a2api/") {
         Provider::A2Api
     } else if lower.starts_with("ultra/") || lower.starts_with("google-ai-ultra/") {
@@ -141,6 +161,34 @@ pub fn adapter_for_model(model: &str) -> AdapterSpec {
         Provider::GoogleAiUltra => AdapterSpec {
             provider: Provider::GoogleAiUltra,
             path: "/v1/responses",
+            auth_header: "authorization",
+            auth_prefix: "Bearer ",
+            extra_headers: &EMPTY_HEADERS,
+        },
+        Provider::Fortytwo => AdapterSpec {
+            provider: Provider::Fortytwo,
+            path: "/v1/chat/completions",
+            auth_header: "authorization",
+            auth_prefix: "Bearer ",
+            extra_headers: &EMPTY_HEADERS,
+        },
+        Provider::Hinoki => AdapterSpec {
+            provider: Provider::Hinoki,
+            path: "/v1/chat/completions",
+            auth_header: "authorization",
+            auth_prefix: "Bearer ",
+            extra_headers: &EMPTY_HEADERS,
+        },
+        Provider::Boundless => AdapterSpec {
+            provider: Provider::Boundless,
+            path: "/v1/chat/completions",
+            auth_header: "authorization",
+            auth_prefix: "Bearer ",
+            extra_headers: &EMPTY_HEADERS,
+        },
+        Provider::Obscurify => AdapterSpec {
+            provider: Provider::Obscurify,
+            path: "/v1/chat/completions",
             auth_header: "authorization",
             auth_prefix: "Bearer ",
             extra_headers: &EMPTY_HEADERS,
@@ -265,6 +313,13 @@ pub fn build_responses_payload(
             let clean_model = model
                 .strip_prefix("google/")
                 .or_else(|| model.strip_prefix("a2api/"))
+                .or_else(|| model.strip_prefix("boundless/"))
+                .or_else(|| model.strip_prefix("obscurify/"))
+                .or_else(|| model.strip_prefix("hinoki/"))
+                .or_else(|| model.strip_prefix("aq/"))
+                .or_else(|| model.strip_prefix("astorias/"))
+                .or_else(|| model.strip_prefix("lyber/"))
+                .or_else(|| model.strip_prefix("tee/"))
                 .unwrap_or(model);
             json!({
                 "model": clean_model,
@@ -1035,6 +1090,26 @@ mod tests {
 
         let a2 = adapter_for_model("a2api/gemini-4-carbon");
         assert_eq!(a2.provider, Provider::A2Api);
+
+        let ft = adapter_for_model("fortytwo/laser-blue");
+        assert_eq!(ft.provider, Provider::Fortytwo);
+        assert_eq!(ft.path, "/v1/chat/completions");
+        assert_eq!(ft.auth_prefix, "Bearer ");
+        assert_eq!(ft.provider.family(), "fortytwo");
+
+        let hk = adapter_for_model("hinoki/hinoki-offensive");
+        assert_eq!(hk.provider, Provider::Hinoki);
+        assert_eq!(hk.path, "/v1/chat/completions");
+        assert_eq!(hk.provider.family(), "hinoki");
+        assert_eq!(adapter_for_model("aq/hinoki-ho1").provider, Provider::Hinoki);
+
+        let bd = adapter_for_model("boundless/amazon/ergo");
+        assert_eq!(bd.provider, Provider::Boundless);
+        assert_eq!(bd.path, "/v1/chat/completions");
+
+        let ob = adapter_for_model("obscurify/z-ai/glm-5.4-uncensored:free");
+        assert_eq!(ob.provider, Provider::Obscurify);
+        assert_eq!(ob.path, "/v1/chat/completions");
 
         assert_eq!(oauth_provider_cards().len(), 6);
         assert_eq!(

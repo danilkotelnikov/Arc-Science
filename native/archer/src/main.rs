@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-use archer::{policy, server, toolpacks, vision, VERSION};
+use archer::{mcp, policy, server, toolpacks, vision, VERSION};
 use std::io::{self, BufRead, Write};
 
 fn usage() {
-    eprintln!("usage: archer [version|status|tools|models|server]");
+    eprintln!("usage: archer [version|status|tools|models|policy|server|mcp]");
 }
 
 fn main() {
@@ -40,6 +40,12 @@ fn main() {
                         let _ = stdout.flush();
                     }
                 }
+            }
+        }
+        "mcp" => {
+            if let Err(err) = mcp::serve_stdio() {
+                eprintln!("archer mcp error: {err}");
+                std::process::exit(1);
             }
         }
         _ => {

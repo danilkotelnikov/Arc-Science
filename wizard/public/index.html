@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#faf9f6">
   <meta name="color-scheme" content="light dark">
-  <title>Arc Harness Wizard</title>
+  <title>Arc Harness Wizard &amp; Mobile Telegram</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -20,7 +20,7 @@
         </svg>
         <div>
           <h1>Arc Harness Wizard</h1>
-          <p class="sub" id="hostLine">Local install, native builds, local sessions.</p>
+          <p class="sub" id="hostLine">ARTEX V0.6.5 OffSec platform, native builds, Mobile Telegram sync, and remote control.</p>
         </div>
       </div>
       <button class="btn ghost" id="themeBtn" type="button" aria-label="Switch theme">Theme</button>
@@ -29,9 +29,22 @@
     <div class="banner hidden" id="banner" role="status" aria-live="polite"></div>
 
     <nav class="tabs" aria-label="Wizard sections">
-      <button class="tab active" data-tab="setup" type="button" aria-selected="true">Setup</button>
-      <button class="tab" data-tab="sessions" type="button" aria-selected="false">Sessions</button>
-      <button class="tab" data-tab="phone" type="button" aria-selected="false">Phone / QR</button>
+      <button class="tab active" data-tab="setup" type="button" aria-selected="true">
+        <svg class="tab-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5Z"/><path d="M2.5 5 8 8.2 13.5 5M8 8.2v6"/></svg>
+        <span>Setup</span>
+      </button>
+      <button class="tab" data-tab="sessions" type="button" aria-selected="false">
+        <svg class="tab-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5 8 8 2 5Z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/></svg>
+        <span>Sessions</span>
+      </button>
+      <button class="tab" data-tab="phone" type="button" aria-selected="false">
+        <svg class="tab-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2.5" width="4" height="4" rx="0.8"/><rect x="9" y="2.5" width="4" height="4" rx="0.8"/><rect x="3" y="9.5" width="4" height="4" rx="0.8"/><path d="M9.5 9.5h3.5v3.5M9.5 13h1"/></svg>
+        <span>Phone / QR</span>
+      </button>
+      <button class="tab" data-tab="remote" type="button" aria-selected="false">
+        <svg class="tab-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.8 2.6 2.2 7.2l3.8 1.6 1.6 4.2 2.1-2.2 3 2.3Z"/><path d="M6 8.8l5.5-4.2"/></svg>
+        <span>Telegram / Remote</span>
+      </button>
     </nav>
 
     <main>
@@ -66,9 +79,9 @@
         <div class="card">
           <h2>How it stays safe</h2>
           <ul class="plain">
-            <li>Builds run locally without a shell; the repository URL, branch name, and target are validated before any command.</li>
-            <li>The wizard server listens on 127.0.0.1 unless LAN pairing is enabled; the host checks Host and Origin.</li>
-            <li>Everything works offline. Sessions and notes stay in browser local storage until you sync.</li>
+            <li>The ARTEX V0.6.5 OffSec platform routes scope-gated campaigns on an approved Linux/Docker host with its gate on, Docker workers, and the loopback RedRoom LLM bridge. Arc Harness inspects archives in memory and never extracts the Linux binary on Windows.</li>
+            <li>Builds run locally without a shell; repository URL, branch name, and target triple are validated before any command.</li>
+            <li>Telegram Mini App requests authenticate with official WebAppData HMAC-SHA256 signatures and an explicit user ID allowlist.</li>
           </ul>
         </div>
       </section>
@@ -101,8 +114,8 @@
 
       <section id="panel-phone" class="panel hidden" aria-labelledby="phoneTitle">
         <div class="card">
-          <h2 id="phoneTitle">Phone &amp; Telegram Mini App</h2>
-          <p class="muted">Generate a QR on the local host. The offline bundle QR carries a compressed session snapshot; the live pairing QR links to this server for sync.</p>
+          <h2 id="phoneTitle">Phone &amp; Telegram Mini App Pairing</h2>
+          <p class="muted">Generate a QR on the local host. The offline bundle QR carries a compressed session snapshot; the live pairing QR links to this server for bidirectional sync and remote access.</p>
           <div class="actions">
             <button class="btn primary" id="pairBtn" type="button">Generate QR codes</button>
             <button class="btn danger hidden" id="revokeBtn" type="button">Revoke pairing</button>
@@ -117,18 +130,116 @@
             </article>
             <article class="qr-card">
               <h3>Live sync pairing</h3>
-              <p class="muted small">Same network browser: opens the wizard and syncs with this host. The token expires in 24 hours.</p>
+              <p class="muted small">Same network or HTTPS tunnel: opens the mobile app and syncs sessions, /goal, /boost, and ARTEX flags for 24 hours.</p>
               <div id="pairQr" class="qr-box" aria-label="Live pairing QR code"></div>
               <button class="btn small" id="copyPairBtn" type="button">Copy pairing link</button>
             </article>
           </div>
-          <p class="muted small">Telegram note: Telegram Mini Apps need an HTTPS page. Host this wizard on any HTTPS static URL; the offline bundle QR still works. For live sync from HTTPS Telegram, use an HTTPS tunnel/reverse proxy to this host.</p>
+          <p class="muted small">Telegram note: host or reverse-proxy this service over HTTPS and configure your Bot token and allowed Telegram user IDs in the Telegram / Remote tab for zero-QR WebAppData authentication.</p>
+        </div>
+      </section>
+
+      <section id="panel-remote" class="panel hidden" aria-labelledby="remoteTitle">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2 id="remoteTitle">Mobile Telegram &amp; Remote Control</h2>
+              <p class="muted" id="remoteSyncSummary">Synchronize sessions, active /goal contracts, /boost escalation, and the ARTEX platform flag.</p>
+            </div>
+            <button class="btn primary" id="remoteSyncBtn" type="button">Sync workspace</button>
+          </div>
+
+          <div class="host-grid" id="remotePostureGrid">
+            <div class="host-pill"><div class="k">Sync revision</div><div class="v" id="remRevVal">offline</div></div>
+            <div class="host-pill"><div class="k">ARTEX platform</div><div class="v" id="remArtexVal">enabled (--artex)</div></div>
+            <div class="host-pill"><div class="k">Boost escalation</div><div class="v" id="remBoostVal">standby</div></div>
+            <div class="host-pill"><div class="k">Telegram bridge</div><div class="v" id="remTgVal">awaiting host config</div></div>
+          </div>
+
+          <div class="actions">
+            <button class="btn small" id="toggleArtexBtn" type="button">Toggle ARTEX platform (--artex)</button>
+            <button class="btn small" id="toggleBoostBtn" type="button">Toggle /boost (Max cross-family)</button>
+          </div>
+          <p class="status" id="remoteStatus" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card">
+          <h2>Active /goal Contract</h2>
+          <p class="muted" id="activeGoalSummary">Goal contract slot is ready. Enter measurable checkpoints below to lock the active workspace boundary.</p>
+          <ul class="plain" id="activeGoalCriteria"></ul>
+          <div class="row">
+            <label class="field grow">
+              <span>Goal objective (separate measurable checkpoints with semicolons)</span>
+              <input id="goalInput" type="text" maxlength="400" placeholder="Plan an ARTEX V0.6.5 campaign; verify Mobile Telegram sync" autocomplete="off">
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn primary small" id="lockGoalBtn" type="button">Lock /goal contract</button>
+            <button class="btn danger small" id="clearGoalBtn" type="button">Clear /goal</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Remote Slash &amp; Prompt Dispatch</h2>
+          <div class="pill-strip" aria-label="Quick slash prefixes">
+            <button class="btn small" data-remote-slash="/goal" type="button">/goal</button>
+            <button class="btn small" data-remote-slash="/boost" type="button">/boost</button>
+            <button class="btn small" data-remote-slash="/muse" type="button">/muse</button>
+            <button class="btn small" data-remote-slash="/gpt" type="button">/gpt</button>
+            <button class="btn small" data-remote-slash="--defsec" type="button">--defsec</button>
+            <button class="btn small" data-remote-slash="--science" type="button">--science</button>
+            <button class="btn small" data-remote-slash="--artex" type="button">--artex</button>
+            <button class="btn small" data-remote-slash="--no-artex" type="button">--no-artex</button>
+          </div>
+          <label class="field">
+            <span>Target session ID (optional, defaults to arc-mobile-telegram)</span>
+            <input id="remoteSessionIdInput" type="text" maxlength="96" value="arc-mobile-telegram" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span>Remote prompt (R007 secrets and 6+4 PANs are scrubbed automatically)</span>
+            <textarea id="remotePromptInput" maxlength="2000" placeholder="/goal /boost Audit webhook authentication and verify ARTEX scope"></textarea>
+          </label>
+          <div class="actions">
+            <button class="btn primary" id="sendPromptBtn" type="button">Dispatch remote prompt</button>
+            <button class="btn small" id="loadTranscriptBtn" type="button">Load session transcript</button>
+          </div>
+          <div id="remoteTranscriptBox" class="session-list hidden" aria-live="polite"></div>
+          <div id="remoteQueueList" class="session-list" aria-live="polite"></div>
+        </div>
+
+        <div class="card" id="tgHostConfigCard">
+          <h2>Host Telegram Bot &amp; Mini App Configuration</h2>
+          <p class="muted small">Local host only: secrets are saved with mode 0600 inside ~/.arc/telegram/config.json and are never echoed back.</p>
+          <div class="row">
+            <label class="field">
+              <span>Allowed Telegram user IDs (comma-separated)</span>
+              <input id="tgAllowedUsers" type="text" placeholder="123456789" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>HTTPS Mini App public URL</span>
+              <input id="tgPublicUrl" type="url" placeholder="https://arc-mobile.example.org" autocomplete="off">
+            </label>
+          </div>
+          <div class="row">
+            <label class="field">
+              <span>Telegram Bot token (optional update)</span>
+              <input id="tgBotToken" type="password" placeholder="Stored write-only on local host" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Webhook secret token (optional update)</span>
+              <input id="tgWebhookSecret" type="password" placeholder="X-Telegram-Bot-Api-Secret-Token" autocomplete="off">
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn small" id="saveTgConfigBtn" type="button">Save Telegram host config</button>
+          </div>
+          <p class="status" id="tgConfigStatus" role="status" aria-live="polite"></p>
         </div>
       </section>
     </main>
     <footer class="foot">
-      <span>Arc Harness Wizard <span id="versionLine">0.8.0</span></span>
-      <span>Local-first, warm palette, no external CDN</span>
+      <span>Arc Harness Wizard &amp; Mobile Telegram <span id="versionLine">0.8.0</span></span>
+      <span>Local-first, ARTEX OffSec platform, warm palette</span>
     </footer>
   </div>
   <script src="/app.js" defer></script>

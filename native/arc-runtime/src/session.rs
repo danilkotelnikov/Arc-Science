@@ -5,7 +5,8 @@ use crate::gates::{evaluate_prose_gate, read_recent_ledger_entries};
 use crate::mcp_dispatch::McpDispatcher;
 use crate::sandbox::current_profile;
 use crate::slash::{
-    load_persisted_flags, parse_slash_invocation, save_persisted_flags, WorkflowFlags,
+    clear_persisted_goal, format_goal_contract_block, load_persisted_flags, load_persisted_goal,
+    lock_persisted_goal, parse_slash_invocation, save_persisted_flags, WorkflowFlags,
 };
 use crate::VERSION;
 use arc_validators::security::redact_secrets;
@@ -14,6 +15,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -56,6 +58,7 @@ pub struct SessionEngine {
     arc_home: PathBuf,
     workspace_root: PathBuf,
     mcp: McpDispatcher,
+    bridge: Arc<Mutex<crate::roam::RuntimeProcessBridge>>,
 }
 
 impl Default for SessionEngine {
@@ -70,11 +73,36 @@ impl SessionEngine {
         let arc_home = arc_home.into();
         let workspace_root = workspace_root.into();
         let mcp = McpDispatcher::new(workspace_root.clone());
+        let bridge = Arc::new(Mutex::new(crate::roam::RuntimeProcessBridge::new(3)));
         Self {
             arc_home,
             workspace_root,
             mcp,
+            bridge,
         }
+    }
+
+    pub fn process_bridge(&self) -> Arc<Mutex<crate::roam::RuntimeProcessBridge>> {
+        Arc::clone(&self.bridge)
+    }
+
+    pub fn record_worker_crash(
+        &self,
+        session_id: &str,
+        terminal_id: &str,
+        exit_code: i32,
+        raw_tail: &str,
+    ) -> Result<Option<crate::roam::WorkerCrashReceipt>, String> {
+        let mut bridge = self.bridge.lock().unwrap_or_else(|e| e.into_inner());
+        bridge.open_bound(session_id, terminal_id, session_id, 64, unix_now().saturating_mul(1000));
+        if !raw_tail.is_empty() {
+            bridge
+                .ingest_chunk(session_id, terminal_id, raw_tail, unix_now().saturating_mul(1000))
+                .map_err(|e| e.to_string())?;
+        }
+        bridge
+            .record_exit(session_id, terminal_id, exit_code)
+            .map_err(|e| e.to_string())
     }
 
     pub fn arc_home(&self) -> &Path {
@@ -269,10 +297,81 @@ impl SessionEngine {
         if target_models.is_empty() {
             target_models.push(default_model.clone());
         }
+        let has_boost = inv.commands.iter().any(|c| c == "boost");
+        if has_boost && target_models.len() < 2 {
+            let primary_fam = provider_for_model(&target_models[0]).family();
+            let partner = if primary_fam == "openai" {
+                "muse-wonder-full-1.0"
+            } else {
+                "gpt-6.3-astra"
+            };
+            if !target_models.iter().any(|m| m == partner) {
+                target_models.push(partner.to_string());
+            }
+        }
 
         let mut sections: Vec<String> = Vec::new();
         for hdr in &inv.claim_headers {
             sections.push(hdr.clone());
+        }
+
+        // Resolve /goal deterministically (lock, status, or clear)
+        let mut goal_meta_only = false;
+        if inv.commands.iter().any(|c| c == "goal") {
+            let trimmed_task = inv.task.trim();
+            if inv.clear || trimmed_task.eq_ignore_ascii_case("clear") {
+                clear_persisted_goal(&self.arc_home);
+                doc["activeGoal"] = Value::Null;
+                sections.push("Cleared active goal contract in this profile.".to_string());
+                goal_meta_only = !has_boost;
+            } else if trimmed_task.is_empty() || trimmed_task.eq_ignore_ascii_case("status") {
+                if let Some(existing) = load_persisted_goal(&self.arc_home) {
+                    let gid = existing.get("goalId").and_then(Value::as_str).unwrap_or("G-active");
+                    let obj = existing.get("objective").and_then(Value::as_str).unwrap_or("");
+                    doc["activeGoal"] = existing.clone();
+                    sections.push(format!("Active goal contract {gid} locks objective: {obj}."));
+                } else {
+                    sections.push("No active goal contract is locked in this profile.".to_string());
+                }
+                goal_meta_only = !has_boost;
+            } else {
+                let locked = lock_persisted_goal(
+                    &self.arc_home,
+                    session_id,
+                    trimmed_task,
+                    inv.flags.artex,
+                )?;
+                let gid = locked.get("goalId").and_then(Value::as_str).unwrap_or("G-locked");
+                let criteria_count = locked
+                    .get("acceptanceCriteria")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(2);
+                doc["activeGoal"] = locked.clone();
+                sections.push(format!(
+                    "Goal contract {gid} locks objective with {criteria_count} measurable checks and ARTEX V0.6.5 OffSec platform {}.",
+                    if inv.flags.artex { "on" } else { "off" }
+                ));
+            }
+        } else if let Some(existing) = load_persisted_goal(&self.arc_home) {
+            doc["activeGoal"] = existing;
+        }
+
+        // Resolve /boost deterministically (max reasoning effort + cross-family pairing + parallel probes)
+        if has_boost {
+            doc["boost"] = json!({
+                "active": true,
+                "effort": inv.effort,
+                "crossFamily": true,
+                "targetModels": target_models,
+                "parallelVerificationProbes": true,
+                "artex": inv.flags.artex,
+            });
+            sections.push(format!(
+                "Boost escalation pairs cross-family models {} at {} reasoning effort with parallel pre-QA verification.",
+                target_models.join(" and "),
+                inv.effort
+            ));
         }
 
         // Handle local inspection slash commands deterministically
@@ -360,6 +459,23 @@ impl SessionEngine {
             sections.push("Distilled note retained and scrubbed in local memory store.".to_string());
         }
 
+        let mut effective_policy_prompt = inv.policy_prompt.clone();
+        if let Some(active_goal) = doc.get("activeGoal") {
+            let block = format_goal_contract_block(active_goal);
+            if !block.is_empty() {
+                effective_policy_prompt.push('\n');
+                effective_policy_prompt.push_str(&block);
+            }
+        }
+        if has_boost {
+            effective_policy_prompt.push_str(&format!(
+                "\n[Arc Boost Escalation | effort={} | cross-family={} | probes=parallel | artex={}]",
+                inv.effort,
+                target_models.join("+"),
+                if inv.flags.artex { "on" } else { "off" }
+            ));
+        }
+
         let mut provider_runs: Vec<Value> = Vec::new();
         if let Some(base_url) = upstream_base_url.filter(|u| !u.trim().is_empty()) {
             let cred = credential.unwrap_or("");
@@ -368,7 +484,7 @@ impl SessionEngine {
                     base_url,
                     model,
                     cred,
-                    &inv.policy_prompt,
+                    &effective_policy_prompt,
                     if inv.task.is_empty() { raw_prompt } else { &inv.task },
                     inv.effort,
                     true,
@@ -384,7 +500,7 @@ impl SessionEngine {
                     "streamedEvents": turn.streamed_events,
                 }));
             }
-        } else if sections.len() == inv.claim_headers.len() {
+        } else if !goal_meta_only && (sections.len() == inv.claim_headers.len() || has_boost || (inv.commands.iter().any(|c| c == "goal") && !inv.task.trim().is_empty())) {
             for model in &target_models {
                 let spec = adapter_for_model(model);
                 sections.push(format!(
@@ -434,6 +550,8 @@ impl SessionEngine {
             "sessionId": session_id,
             "commands": inv.commands,
             "flags": inv.flags.to_json(),
+            "activeGoal": doc.get("activeGoal").cloned().unwrap_or(Value::Null),
+            "boost": doc.get("boost").cloned().unwrap_or(Value::Null),
             "domain": inv.domain,
             "effort": inv.effort,
             "targetModels": target_models,
@@ -488,6 +606,77 @@ mod tests {
         let (persisted, flags) = load_persisted_flags(&tmp);
         assert!(persisted);
         assert!(flags.preqa);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolves_goal_contract_lifecycle_and_boost_cross_family_escalation_with_artex_flags() {
+        let tmp = {
+            let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/test-tmp");
+            let _ = std::fs::create_dir_all(&p);
+            p
+        }
+        .join(format!("arc-runtime-goal-boost-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let engine = SessionEngine::new(&tmp, ".");
+
+        let created = engine
+            .create_session("muse-wonder-full-1.0", "Goal and Boost Resolution")
+            .expect("create session");
+        let sid = created["sessionId"].as_str().unwrap().to_string();
+        assert_eq!(created["flags"]["artex"], true);
+
+        // 1. Combined /goal /boost locks Goal Contract and escalates to cross-family max effort
+        let turn = engine
+            .execute_prompt(
+                &sid,
+                "/goal /boost Plan the ARTEX V0.6.5 campaign; verify Mobile Telegram HMAC sync",
+                None,
+                None,
+            )
+            .expect("execute /goal /boost");
+        assert_eq!(turn["ok"], true);
+        assert_eq!(turn["effort"], "max");
+        assert_eq!(turn["flags"]["artex"], true);
+        assert_eq!(turn["flags"]["swarm"], true);
+        assert_eq!(turn["flags"]["preqa"], true);
+        assert_eq!(
+            turn["targetModels"],
+            json!(["muse-wonder-full-1.0", "gpt-6.3-astra"])
+        );
+        assert_eq!(turn["activeGoal"]["active"], true);
+        assert_eq!(turn["boost"]["active"], true);
+        assert_eq!(turn["proseGate"]["ok"], true);
+
+        // 2. /goal status reads back the persisted Goal Contract (formatted G-YYYYMMDD-8hex)
+        let gid = turn["activeGoal"]["goalId"].as_str().unwrap();
+        assert!(gid.starts_with("G-20") && gid.len() == 19, "expected G-YYYYMMDD-8hex, got {gid}");
+        let status_turn = engine
+            .execute_prompt(&sid, "/goal status", None, None)
+            .expect("goal status");
+        assert!(status_turn["response"]
+            .as_str()
+            .unwrap()
+            .contains("Active goal contract G-"));
+
+        // 3. /goal clear removes the Goal Contract, and persistent --no-artex syncs artex/pack.json
+        let clear_turn = engine
+            .execute_prompt(&sid, "/goal clear", None, None)
+            .expect("goal clear");
+        assert_eq!(clear_turn["activeGoal"], Value::Null);
+
+        let no_artex_turn = engine
+            .execute_prompt(&sid, "--persistent --no-artex Run isolated local check", None, None)
+            .expect("--no-artex turn");
+        assert_eq!(no_artex_turn["flags"]["artex"], false);
+        let pack_raw = fs::read_to_string(tmp.join("artex").join("pack.json")).expect("synced pack.json");
+        let pack_val: Value = serde_json::from_str(&pack_raw).unwrap();
+        assert_eq!(pack_val["enabled"], false);
+        assert_eq!(pack_val["name"], "artex-platform");
+        assert_eq!(pack_val["version"], "V0.6.5");
+        assert_eq!(pack_val["role"], "autonomous-red-team-execution");
+        assert!(pack_val.get("quarantinePolicy").is_none());
 
         let _ = fs::remove_dir_all(&tmp);
     }

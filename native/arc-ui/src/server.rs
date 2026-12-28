@@ -2,8 +2,8 @@ use std::env;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_validators::security::{constant_time_eq_str as constant_time_eq, generate_random_hex_token};
 use arc_runtime::adapters::{read_oauth_statuses, record_oauth_initiation};
@@ -15,7 +15,38 @@ use serde_json::{json, Value};
 use crate::desktop_shell::run_sandboxed_terminal;
 use crate::memory_cards::{append_memory_note, load_real_memory_rows};
 use crate::mermaid;
+use crate::roam_surface::{
+    render_roam_pairing_card, ReviewBatcher, ReviewDraft, ReviewSurface, StartupCover,
+    COVER_FALLBACK_TIMEOUT_MS,
+};
 use crate::views::{self, ShellRenderOptions};
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+static STARTUP_COVER: OnceLock<Mutex<StartupCover>> = OnceLock::new();
+static REVIEW_BATCHER: OnceLock<Mutex<ReviewBatcher>> = OnceLock::new();
+
+fn startup_cover() -> &'static Mutex<StartupCover> {
+    STARTUP_COVER.get_or_init(|| Mutex::new(StartupCover::new(now_epoch_ms())))
+}
+
+fn review_batcher() -> &'static Mutex<ReviewBatcher> {
+    REVIEW_BATCHER.get_or_init(|| Mutex::new(ReviewBatcher::new()))
+}
+
+pub fn roam_ui_summary() -> (String, u64, usize) {
+    let cover_info = startup_cover()
+        .lock()
+        .map(|c| (format!("{:?}", c.state), c.hello_generation))
+        .unwrap_or_else(|_| ("Covered".to_string(), 1));
+    let drafts = review_batcher().lock().map(|b| b.draft_count()).unwrap_or(0);
+    (cover_info.0, cover_info.1, drafts)
+}
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -314,6 +345,7 @@ pub fn handle_connection_with_home(stream: &mut TcpStream, port: u16, arc_home: 
             );
         }
         ("GET", "/api/status") => {
+            let (cover_state, hello_gen, draft_count) = roam_ui_summary();
             let payload = json!({
                 "ok": true,
                 "name": "arc-ui",
@@ -322,9 +354,157 @@ pub fn handle_connection_with_home(stream: &mut TcpStream, port: u16, arc_home: 
                 "views": views::CONSOLE_VIEWS.len(),
                 "slashCommands": 19,
                 "oauthProviders": 6,
-                "introMs": 7400
+                "introMs": 7400,
+                "startupCoverState": cover_state,
+                "helloGeneration": hello_gen,
+                "coverFallbackTimeoutMs": COVER_FALLBACK_TIMEOUT_MS,
+                "reviewDraftCount": draft_count,
+                "roamPairing": true
             });
             write_json(stream, "200 OK", &payload);
+        }
+        ("GET", "/api/roam/cover") => {
+            let (cover_state, hello_gen, _drafts) = roam_ui_summary();
+            let (inert, timed_out) = startup_cover()
+                .lock()
+                .map(|mut c| {
+                    let st = c.check_timeout(now_epoch_ms());
+                    (c.inert, st == crate::roam_surface::CoverState::ShowAnywayFallback)
+                })
+                .unwrap_or((true, false));
+            write_json(
+                stream,
+                "200 OK",
+                &json!({
+                    "ok": true,
+                    "state": cover_state,
+                    "helloGeneration": hello_gen,
+                    "inert": inert,
+                    "timedOutFallback": timed_out,
+                    "fallbackTimeoutMs": COVER_FALLBACK_TIMEOUT_MS
+                }),
+            );
+        }
+        ("POST", "/api/roam/cover/ready") => {
+            let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let ready_gen = parsed.get("generation").and_then(Value::as_u64).unwrap_or(0);
+            let (accepted, state_name, active_gen) = startup_cover()
+                .lock()
+                .map(|mut c| {
+                    let ok = c.on_ready(ready_gen);
+                    (ok, format!("{:?}", c.state), c.hello_generation)
+                })
+                .unwrap_or((false, "Covered".to_string(), 1));
+            write_json(
+                stream,
+                if accepted { "200 OK" } else { "409 Conflict" },
+                &json!({
+                    "ok": accepted,
+                    "accepted": accepted,
+                    "state": state_name,
+                    "helloGeneration": active_gen
+                }),
+            );
+        }
+        ("GET", "/api/roam/reviews") => {
+            let count = review_batcher().lock().map(|b| b.draft_count()).unwrap_or(0);
+            write_json(stream, "200 OK", &json!({ "ok": true, "draftCount": count }));
+        }
+        ("POST", "/api/roam/reviews/draft") => {
+            let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let id = parsed.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            let artifact_id = parsed.get("artifactId").and_then(Value::as_str).unwrap_or("").trim();
+            let base_revision = parsed.get("baseRevision").and_then(Value::as_str).unwrap_or("").trim();
+            let anchor = parsed.get("anchor").and_then(Value::as_str).unwrap_or("");
+            let body = parsed.get("body").and_then(Value::as_str).unwrap_or("");
+            if id.is_empty() || artifact_id.is_empty() || base_revision.is_empty() {
+                write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "error": "id, artifactId, and baseRevision are required" }),
+                );
+                return;
+            }
+            let surface = match parsed.get("surface").and_then(Value::as_str).unwrap_or("markdown") {
+                "canvas" => ReviewSurface::Canvas,
+                "vcs" | "diff" => ReviewSurface::VcsDiff,
+                "mermaid" => ReviewSurface::Mermaid,
+                "prose" | "scientific-prose" => ReviewSurface::ScientificProse,
+                _ => ReviewSurface::Markdown,
+            };
+            let count = review_batcher()
+                .lock()
+                .map(|mut b| {
+                    b.add_draft(ReviewDraft {
+                        id: id.to_string(),
+                        artifact_id: artifact_id.to_string(),
+                        base_revision: base_revision.to_string(),
+                        surface,
+                        anchor: anchor.to_string(),
+                        body: body.to_string(),
+                    });
+                    b.draft_count()
+                })
+                .unwrap_or(0);
+            write_json(stream, "200 OK", &json!({ "ok": true, "draftCount": count }));
+        }
+        ("POST", "/api/roam/reviews/submit") => {
+            let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let artifact_id = parsed.get("artifactId").and_then(Value::as_str).unwrap_or("").trim();
+            let current_rev = parsed.get("currentRevision").and_then(Value::as_str).unwrap_or("").trim();
+            let res = review_batcher()
+                .lock()
+                .map_err(|_| "lock_error")
+                .and_then(|mut b| b.submit_batch(artifact_id, current_rev));
+            match res {
+                Ok(batch) => write_json(
+                    stream,
+                    "200 OK",
+                    &json!({
+                        "ok": true,
+                        "artifactId": batch.artifact_id,
+                        "revision": batch.revision,
+                        "commentIds": batch.comment_ids,
+                        "batchSha256": batch.batch_sha256
+                    }),
+                ),
+                Err("stale_anchor_conflict") => write_json(
+                    stream,
+                    "409 Conflict",
+                    &json!({ "ok": false, "code": "stale_anchor_conflict", "error": "review base revision is stale" }),
+                ),
+                Err(code) => write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "code": code, "error": code }),
+                ),
+            }
+        }
+        ("GET", "/api/roam/pairing") => {
+            let token = ui_session_token();
+            let base = format!("http://127.0.0.1:{}", port.max(1));
+            let binding = format!("arc-ui-session:{port}");
+            match render_roam_pairing_card(&token[..24], &binding, &base) {
+                Ok(card) => write_json(
+                    stream,
+                    "200 OK",
+                    &json!({
+                        "schema": "arc.roam.pairing/1",
+                        "ok": true,
+                        "uri": card.uri,
+                        "bindingSha256": card.binding_sha256,
+                        "svg": card.svg,
+                        "channelBound": card.channel_bound,
+                        "zeroCookies": card.zero_cookies,
+                        "offlineRevocable": card.offline_revocable
+                    }),
+                ),
+                Err(code) => write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "ok": false, "code": code }),
+                ),
+            }
         }
         ("GET", "/api/mermaid") => {
             let encoded_src = query.and_then(|q| extract_query_param(q, "src"));
@@ -642,7 +822,7 @@ mod tests {
         assert!(root_resp.contains("<!doctype html>"));
         assert!(root_resp.contains("data-theme=\"dark\""));
         assert!(root_resp.contains("Current version"));
-        assert!(root_resp.contains("0.8.0"));
+        assert!(root_resp.contains(env!("CARGO_PKG_VERSION")));
 
         let status_resp =
             send_raw_http(port, "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
@@ -777,5 +957,57 @@ mod tests {
             "GET /api/mermaid?src=bad%20syntax HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         assert!(bad_resp.starts_with("HTTP/1.1 400 Bad Request"));
+
+        let cover_resp = send_raw_http(port, "GET /api/roam/cover HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(cover_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(cover_resp.contains("\"fallbackTimeoutMs\":8000"));
+
+        let stale_ready = r#"{"generation":999999}"#;
+        let stale_resp = send_raw_http(
+            port,
+            &format!(
+                "POST /api/roam/cover/ready HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Arc-Ui-Token: {tok}\r\nContent-Length: {}\r\n\r\n{stale_ready}",
+                stale_ready.len()
+            ),
+        );
+        assert!(stale_resp.starts_with("HTTP/1.1 409 Conflict"));
+
+        let draft_body = r#"{"id":"d1","artifactId":"doc-srv","baseRevision":"rev-1","surface":"markdown","anchor":"h1","body":"Check parity"}"#;
+        let draft_resp = send_raw_http(
+            port,
+            &format!(
+                "POST /api/roam/reviews/draft HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Arc-Ui-Token: {tok}\r\nContent-Length: {}\r\n\r\n{draft_body}",
+                draft_body.len()
+            ),
+        );
+        assert!(draft_resp.starts_with("HTTP/1.1 200 OK"));
+
+        let stale_submit = r#"{"artifactId":"doc-srv","currentRevision":"rev-2"}"#;
+        let conflict_resp = send_raw_http(
+            port,
+            &format!(
+                "POST /api/roam/reviews/submit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Arc-Ui-Token: {tok}\r\nContent-Length: {}\r\n\r\n{stale_submit}",
+                stale_submit.len()
+            ),
+        );
+        assert!(conflict_resp.starts_with("HTTP/1.1 409 Conflict"));
+        assert!(conflict_resp.contains("stale_anchor_conflict"));
+
+        let ok_submit = r#"{"artifactId":"doc-srv","currentRevision":"rev-1"}"#;
+        let ok_sub_resp = send_raw_http(
+            port,
+            &format!(
+                "POST /api/roam/reviews/submit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Arc-Ui-Token: {tok}\r\nContent-Length: {}\r\n\r\n{ok_submit}",
+                ok_submit.len()
+            ),
+        );
+        assert!(ok_sub_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(ok_sub_resp.contains("\"batchSha256\""));
+
+        let pair_resp = send_raw_http(port, "GET /api/roam/pairing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(pair_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(pair_resp.contains("\"channelBound\":true"));
+        assert!(pair_resp.contains("\"zeroCookies\":true"));
+        assert!(pair_resp.contains("<svg"));
     }
 }

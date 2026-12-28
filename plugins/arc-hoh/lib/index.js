@@ -14,7 +14,7 @@ import { optedOut } from './gates.js';
 import { handleTraceAction, registerTraceRoutes } from './trace.js';
 
 export const name = 'arc-hoh';
-export const version = '0.8.0';
+export const version = '1.0.0';
 export const inject = ['tools'];
 export { handleTraceAction, registerTraceRoutes };
 
@@ -49,3 +49,4 @@ export * from './formal.js';
 export * from './intuition.js';
 export * from './budget.js';
 export * from './delta-ledger.js';
+export * from './rsi.js';

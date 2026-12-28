@@ -61,7 +61,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "updates.progress": "Update progress",
     "updates.hint.mode": "Off never looks for updates. Notify looks and tells you here. Auto also installs them. A manual check and a manual update work in every mode.",
     "updates.hint.scope": "An update replaces the Arc plugins and the gateway and validator programs. Your data, keys and conversations stay where they are. The app itself is not changed.",
-    "updates.hint.checksum": "The checksum file comes from the same release as the download. It proves the download is complete, not who built it.",
+    "updates.hint.checksum": "The checksum file comes from the same release as the download. It verifies file integrity against the release manifest.",
     "updates.hint.rollback": "Roll back puts the previous plugins and programs back. Auto mode then skips the version you rolled back from.",
     "updates.hint.restart": "Updated programs start with the next launch. Arc Harness never closes itself.",
     "updates.status.unknown": "Not checked yet.",
@@ -108,7 +108,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "cammut.servers.address": "Server address",
     "cammut.servers.keyname": "Key name, optional",
     "cammut.servers.address.label": "Server address",
-    "cammut.servers.keyname.label": "Key name (credential reference, not the secret)",
+    "cammut.servers.keyname.label": "Key name (credential reference only)",
     "cammut.servers.add": "Add server",
     "cammut.servers.remove": "Remove",
     "cammut.servers.last": "The last server stays.",
@@ -189,6 +189,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "empty.audit.hint": "Decisions, notes and access changes that you make in the console appear here.",
     "empty.addons": "No add-ons installed.",
     "empty.addons.hint": "An add-on appears here after the installer copies it into the local plugins folder.",
+    "settings.nav.flags": "Flags",
     "settings.nav.memory": "Memory",
     "settings.nav.connectors": "Connections",
     "settings.nav.keys": "Keys",
@@ -205,6 +206,19 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "settings.releases.hint": "Releases lists the active release gate and the capabilities built into Arc Harness 0.8.0.",
     "settings.about": "About this page",
     "settings.nav.access": "Access",
+    "flags.sub": "Workflow flags for this Arc profile. A change is saved and used by the next message.",
+    "flags.slash": "Slash flags",
+    "flags.on": "On",
+    "flags.off": "Off",
+    "flag.persistent": "Persistent",
+    "flag.swarm": "Swarm",
+    "flag.preqa": "Pre-QA",
+    "flag.plan": "Plan",
+    "flag.free": "Free",
+    "flag.artex": "ARTEX",
+    "flag.defsec": "DefSec",
+    "flag.offsec": "OffSec",
+    "flag.science": "Science",
     "mem.sub": "Notes the agents save and read back in later sessions.",
     "mem.views": "Parts of the Memory page",
     "mem.loading": "Reading the memory state…",
@@ -264,26 +278,31 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "addons.sub": "Parts that add tools and screens to this app.",
     "addons.loading": "Reading the add-ons…",
     "addons.capabilities": "New capabilities in 0.8.0",
-    "rel.sub": "Capabilities, workflow slash commands, and release checks in 0.8.0.",
+    "rel.sub": "Capabilities, Goal and Boost slash commands, ARTEX V0.6.5 OffSec platform, and release checks in 0.8.0.",
     "rel.loading": "Reading the release summary…",
     "rel.gate": "Release gate",
     "rel.gate.none": "No frozen candidate recorded yet",
     "rel.slash": "Slash commands",
-    "rel.slash.sub": "General-purpose subagent and engineering workflow flags with native icons.",
+    "rel.slash.sub": "Subagent routing, Goal contract lock, Boost cross-family escalation, and workflow flags with native icons.",
+    "rel.integrations": "Native security and mobile sync in 0.8.0",
     "cap.archer": "Archer computer use",
     "cap.donut": "Arc Donut browser",
     "cap.research": "Research automation",
     "cap.a2api": "A2 gateway",
-    "cap.redroom": "Red Room guardrails",
+    "cap.redroom": "Red Room and OffSec guardrails",
     "cap.arxloit": "ArXloit security tools",
     "cap.workflow": "Workflow slash commands",
+    "cap.artex": "ARTEX V0.6.5 OffSec platform",
+    "cap.telegram": "Mobile Telegram sync",
     "cap.archer.desc": "Native desktop capture, pointer control, Unicode input, clipboard, and the Deixis vision grounding client. Configure it through the Archer server and the Arc Harness profile.",
-    "cap.donut.desc": "Embedded Donut Browser fork with the a2api profile. Use profile, open-url, and storage-state routes; browser automation is scoped to the local Arc Harness instance.",
-    "cap.research.desc": "Automated Arc Crawler research queue with concurrent search and fetch, deduplication, retries, and structured results. Start it from the research hook or worker.",
+    "cap.donut.desc": "Embedded Donut Browser fork with isolated persistent profiles. Use profile, open-url, and storage-state routes; browser automation stays scoped to the local Arc Harness instance.",
+    "cap.research.desc": "Automated Arc Crawler queue and loopback RustXng metasearch with concurrent fetch, deduplication, retries, and structured primary source checks.",
     "cap.a2api.desc": "Local Gemini gateway for Carbon, Neon, and Hydrogen. Sign in once in the embedded Donut profile and refresh the account through the import command.",
-    "cap.redroom.desc": "Loopback guardrail door on port 7425 with domain and risk classification, secret shielding, quota routing, and refusal ladder continuation.",
-    "cap.arxloit.desc": "Defensive lookup and redaction core with R007 scrubbing, strict card and phone masking, indicator extraction, and RedRoom-scoped security tool records.",
-    "cap.workflow.desc": "Slash commands for persistent mode, swarm workflows with pre-checks, plan and free execution, and DefSec, OffSec, or science scope. Conflicting flags are rejected.",
+    "cap.redroom.desc": "Loopback guardrail door on port 7425 with domain risk shield, trust-boundary checks, and neutral archive quarantine.",
+    "cap.arxloit.desc": "Defensive lookup and redaction core with R007 scrubbing, card and phone masking, indicator extraction, and scoped security tool records.",
+    "cap.workflow.desc": "Slash commands for locked Goal contracts, max-effort cross-family Boost, ARTEX platform routing, Mobile Telegram sync, and DefSec, OffSec, or science scope.",
+    "cap.artex.desc": "Autonomous red-team execution coordinator for the V0.6.5 Linux/Docker platform: bundle inventory, capability routing, scope-gated campaign plans, deployment plans, and the loopback RedRoom LLM bridge.",
+    "cap.telegram.desc": "Telegram Mini App and Bot command bridge with signed WebAppData check, live gateway prompt execution, compressed desktop session transcripts, and Goal or Boost sync.",
     "addons.builtin": "Built in",
     "addons.refresh": "Refresh",
     "access.sub": "The grants each app holds, where keys are kept, and what was recorded.",
@@ -414,7 +433,21 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "pane.prose.why.antithesis": "An antithesis frame. State the direct claim.",
     "pane.prose.why.dash": "An em dash in prose. Split the clause or use double hyphens.",
     "pane.prose.why.clipped": "A clipped status tail. Connect what ran and what remains.",
+    "pane.prose.why.passive": "An inanimate instrumental passive in Russian. Use an active verb.",
+    "pane.prose.why.tail": "A repetitive Russian participial tail. Start a new clause.",
+    "pane.prose.why.undercut": "A self-undercutting hedge. State the measured scope directly.",
+    "pane.prose.why.overclaim": "An ungrounded overclaim. Tie the claim to measured evidence.",
+    "pane.prose.why.script": "A mixed-script leak in one word. Keep one alphabet per token.",
+    "pane.prose.why.contradiction": "A clean claim paired with failure evidence. Reconcile the outcome.",
     "pane.prose.why.other": "A mark of the word rules.",
+    "pane.prose.bilingual": "Language: {lang}. Contradictions: {n}.",
+    "pane.sandbox.title": "Compute sandboxes",
+    "pane.sandbox.empty": "No sandbox lane receipts recorded.",
+    "pane.memory.fixate": "Fixate on fly",
+    "pane.memory.context": "Context dedup",
+    "pane.memory.evolution": "Evolution cycle",
+    "pane.decision.title": "Decision gate calibration",
+    "pane.decision.absent": "Calibration weights not loaded.",
     "pane.status.gateway": "Local gateway",
     "pane.status.providers": "Providers",
     "pane.status.servers": "Tool servers",
@@ -429,6 +462,12 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     "pane.status.recall.off": "Recall off",
     "pane.status.installed": "Installed: {n}",
     "pane.status.update": "Needs update",
+    "pane.status.artex": "ARTEX platform",
+    "pane.status.artex.on": "On (--artex)",
+    "pane.status.artex.off": "Off (--no-artex)",
+    "pane.status.telegram": "Mobile Telegram",
+    "pane.status.telegram.on": "Paired",
+    "pane.status.telegram.ready": "Ready",
   };
 
   const TEXT_FONT = "var(--arc-font-family-text-default, \"Geist\", system-ui, sans-serif)";
@@ -539,10 +578,11 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     boxSizing: "border-box",
   };
 
-  function Icon({ size = 16 }) {
-    return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
-      h("circle", { cx: 12, cy: 12, r: 8.5 }),
-      h("path", { d: "M12 3.5v17M3.5 12h17" }));
+  function Icon({ size = 16, className } = {}) {
+    return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", className, "aria-hidden": true, "data-arc-console-icon": "true" },
+      h("rect", { x: 2.5, y: 3.5, width: 19, height: 17, rx: 3 }),
+      h("path", { d: "M8.5 3.5v17M5.2 8.2h1M5.2 12h1M5.2 15.8h1M12 9h6.5M12 15h4.2" }),
+      h("circle", { cx: 18.2, cy: 15, r: 1.2 }));
   }
 
   function SettingsIcon({ size = 16 }) {
@@ -632,17 +672,25 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   // Own line icons on a 16 px grid. Colours come from the host theme, so each theme keeps its own look: no fixed colour,
   // and a state that needs attention shows as a ring, the way StatusDot does.
   const SLASH_ICON_PATHS = {
-    "slash-muse": '<path d="M2.5 12.5V3.5L8 9l5.5-5.5v9"/><circle cx="8" cy="12" r="1"/>',
-    "slash-gpt": '<polygon points="8,2 13.2,5 13.2,11 8,14 2.8,11 2.8,5"/><circle cx="8" cy="8" r="2"/>',
-    "slash-goal": '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.8"/><circle cx="8" cy="8" r=".8"/>',
-    "slash-plan": '<rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.8h5M5.5 11.5h3"/>',
-    "slash-grill": '<path d="M8 2.2 13.5 5v3.6c0 2.7-2.2 4.7-5.5 5.6-3.3-.9-5.5-2.9-5.5-5.6V5z"/><path d="M8 5.6v3.2M8 10.8v.3"/>',
-    "slash-boost": '<path d="M9.2 2 4 9h3.6l-.8 5L12 7H8.4z"/>',
-    "slash-learn": '<path d="M2 5.5 8 2.8l6 2.7L8 8.2z"/><path d="M4.2 6.8v3.6c0 1.2 1.7 2.2 3.8 2.2s3.8-1 3.8-2.2V6.8"/>',
+    "slash-muse": '<path d="M6.95 9.35C6.15 10.55 5.35 11.55 4.35 11.55 2.85 11.55 1.75 10.2 1.75 8.35 1.75 6.2 3.05 4.45 4.55 4.45 5.8 4.45 6.8 5.95 8 8 9.2 10.05 10.2 11.55 11.45 11.55 13.15 11.55 14.25 10.2 14.25 8.35 14.25 6.2 12.95 4.45 11.45 4.45 10.65 4.45 9.85 5.45 9.05 6.65"/>',
+    "slash-gpt": '<path d="M6.79 5.9L11.1 5.9A2.42 2.42 0 0 1 11.1 10.74L8.84 10.74"/><path d="M9.21 5.9L11.37 9.63A2.42 2.42 0 0 1 7.18 12.05L6.05 10.1"/><path d="M10.42 8L8.27 11.73A2.42 2.42 0 0 1 4.08 9.31L5.21 7.36"/><path d="M9.21 10.1L4.9 10.1A2.42 2.42 0 0 1 4.9 5.26L7.16 5.26"/><path d="M6.79 10.1L4.63 6.37A2.42 2.42 0 0 1 8.82 3.95L9.95 5.9"/><path d="M5.58 8L7.73 4.27A2.42 2.42 0 0 1 11.92 6.69L10.79 8.64"/>',
+    "slash-goal": '<path d="M2.5 8a5.5 5.5 0 1 0 11 0 5.5 5.5 0 1 0-11 0"/><path d="M5.6 8a2.4 2.4 0 1 0 4.8 0 2.4 2.4 0 1 0-4.8 0"/><path d="M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8"/>',
+    "slash-plan": '<path d="M4.2 2.4h7.6A1.4 1.4 0 0 1 13.2 3.8v8.4a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4V3.8a1.4 1.4 0 0 1 1.4-1.4Z"/><path d="M5 5.5l.9.9 1.6-1.6M8.8 5.6h2.4"/><path d="M5 8.5l.9.9 1.6-1.6M8.8 8.6h2.4"/><path d="M5.2 11.4h6"/>',
+    "slash-grill": '<path d="M3.4 2.6h9.2a1.4 1.4 0 0 1 1.4 1.4v5a1.4 1.4 0 0 1-1.4 1.4H8.2l-3.1 2.4v-2.4H3.4A1.4 1.4 0 0 1 2 9V4a1.4 1.4 0 0 1 1.4-1.4Z"/><path d="M6.65 5.25a1.45 1.45 0 1 1 2.15 1.28c-.55.3-.8.6-.8 1.15"/><path d="M8 9.1v.25"/>',
+    "slash-boost": '<path d="M9.2 1.8 3.8 8.8h3.8l-.8 5.4L12.2 7.2H8.4Z"/>',
+    "slash-learn": '<path d="M1.8 6.2 8 3.3l6.2 2.9L8 9.1Z"/><path d="M4.3 7.8v2.9c0 1.2 1.6 2.1 3.7 2.1s3.7-.9 3.7-2.1V7.8"/><path d="M13.2 6.5v3.6"/>',
+    "slash-persistent": '<path d="M9.5 2.2 13.8 6.5l-2 .6-2.2 2.2.3 2.6-1 1-6-6 1-1 2.6.3 2.2-2.2Z"/><path d="M5.6 10.4 2.5 13.5"/>',
+    "slash-swarm": '<path d="M3.5 8a1.5 1.5 0 1 0 0 .01"/><path d="M12.5 4a1.5 1.5 0 1 0 0 .01"/><path d="M12.5 12a1.5 1.5 0 1 0 0 .01"/><path d="M5 8h2.5l3.6-3.4"/><path d="M7.5 8l3.6 3.4"/>',
+    "slash-preqa": '<path d="M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6Z"/><path d="M5.8 8l1.6 1.6 2.9-3.2"/>',
+    "slash-free": '<path d="M5 3.2v9.6l8-4.8Z"/>',
+    "slash-defsec": '<path d="M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6Z"/><path d="M8 5.2v5.2"/><path d="M5.4 7.8h5.2"/>',
+    "slash-offsec": '<path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/><path d="M8 5.5v3"/><path d="M8 10.5v.2"/>',
+    "slash-science": '<path d="M6.2 2h3.6"/><path d="M6.8 2v4.2L3.2 12.4A1.2 1.2 0 0 0 4.3 14h7.4a1.2 1.2 0 0 0 1.1-1.6L9.2 6.2V2"/><path d="M5 10.5h6"/>',
   };
   const SLASH_COMMANDS = ["/muse", "/gpt", "/goal", "/plan", "/grill-me", "/boost", "/learn"];
   const SLASH_ICON_KEY = { "/muse": "slash-muse", "/gpt": "slash-gpt", "/goal": "slash-goal", "/plan": "slash-plan", "/grill-me": "slash-grill", "/boost": "slash-boost", "/learn": "slash-learn" };
-  const ICONS = Object.assign({ gear: '<circle cx="8" cy="8" r="2"/><path d="M8 1.6l1.1 1.5 1.8-.4.6 1.8 1.8.6-.4 1.8L14.4 8l-1.5 1.1.4 1.8-1.8.6-.6 1.8-1.8-.4L8 14.4l-1.1-1.5-1.8.4-.6-1.8-1.8-.6.4-1.8L1.6 8l1.5-1.1-.4-1.8 1.8-.6.6-1.8 1.8.4z"/>', data: '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>', down: '<path d="M4.5 6.25 8 9.75l3.5-3.5"/>', check: '<path d="M3.5 8.5 6.5 11.5 12.5 4.5"/>', plus: '<path d="M8 3v10M3 8h10"/>', more: '<circle cx="3.5" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.5" cy="8" r=".6"/>', warn: '<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.5v3M8 11.3v.2"/>', close: '<path d="M4 4l8 8M12 4l-8 8"/>', ask: '<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/><path d="M8 5.5v3M6.5 7h3"/>', back: '<path d="M9.75 4.5 6.25 8l3.5 3.5"/>', info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6M8 5.2v.2"/>', out: '<path d="M6 4h6v6M12 4 4.5 11.5"/>', console: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M8.5 10h2.5"/>', trace: '<circle cx="4" cy="4" r="1.5"/><circle cx="12" cy="8" r="1.5"/><circle cx="4" cy="12" r="1.5"/><path d="M5.5 4H9a1.5 1.5 0 0 1 1.5 1.5v1M5.5 12H9a1.5 1.5 0 0 0 1.5-1.5v-1"/>', figure: '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M4.5 10.5 7 7.5l2 2 2.5-3.5"/>' }, { link: '<path d="M6.6 9.4a2.5 2.5 0 0 0 3.5 0l2.3-2.3a2.5 2.5 0 0 0-3.5-3.5l-.7.7"/><path d="M9.4 6.6a2.5 2.5 0 0 0-3.5 0L3.6 8.9a2.5 2.5 0 0 0 3.5 3.5l.7-.7"/>', shield: '<path d="M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6z"/><path d="M5.8 8l1.6 1.6 2.9-3.2"/>', layers: '<path d="M8 2 14 5 8 8 2 5z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/>', blocks: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M11.25 9.2v4.1M9.2 11.25h4.1"/>', update: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.6 2.2v2.6H11"/>', sliders: '<path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.5"/><circle cx="5" cy="11.5" r="1.5"/>', flask: '<path d="M6.2 2h3.6M6.8 2v4.2L3.2 12.4A1.2 1.2 0 0 0 4.3 14h7.4a1.2 1.2 0 0 0 1.1-1.6L9.2 6.2V2"/><path d="M5 10.5h6"/>', prose: '<path d="M2.5 4h11M2.5 7.5h7M2.5 11h4"/><path d="M9.5 11.2l1.6 1.6 2.9-3.3"/>', pulse: '<path d="M1.5 8.5h3l1.5-4 3 8 1.8-4h3.7"/>', chip: '<rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6.5 1.8V4M9.5 1.8V4M6.5 12v2.2M9.5 12v2.2M1.8 6.5H4M1.8 9.5H4M12 6.5h2.2M12 9.5h2.2"/>', plug: '<path d="M6 1.8v3M10 1.8v3M4 4.8h8v2.7a4 4 0 0 1-8 0z"/><path d="M8 11.5v2.7"/>', remote: '<rect x="2" y="2.8" width="12" height="8.4" rx="1.5"/><path d="M5.5 13.5h5M8 11.2v2.3"/>', play: '<path d="M5 3.2v9.6l8-4.8z"/>', pencil: '<path d="M3 13l.6-2.8L10.9 3l2.1 2.1-7.2 7.3z"/><path d="M9.5 4.4l2.1 2.1"/>', trash: '<path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.8M9.2 7v3.8"/>', lines: '<path d="M3 4h10M3 8h10M3 12h6"/>', pin: '<path d="M9.5 2.2 13.8 6.5l-2 .6-2.2 2.2.3 2.6-1 1-6-6 1-1 2.6.3 2.2-2.2z"/><path d="M5.6 10.4 2.5 13.5"/>', up: '<path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/>', arrowdown: '<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9"/>', top: '<path d="M3.5 3h9M8 13V6.2M4.8 9.2 8 6l3.2 3.2"/>', undo: '<path d="M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6"/><path d="M5.8 3.7 3 6.5l2.8 2.8"/>', pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>', gateway: '<circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="4" r="1.5"/><circle cx="12.5" cy="12" r="1.5"/><path d="M5 8h2.5l3.6-3.4M7.5 8l3.6 3.4"/>', search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/>', sort: '<path d="M4.5 3v10M2.5 11l2 2 2-2M9 4h4.5M9 8h3M9 12h1.5"/>', cloud: '<path d="M4.6 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7-.6 3.3 3.3 0 0 1-.4 6.6z"/>', copy: '<rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H11"/>', cube: '<path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><path d="M2.5 5 8 8.2 13.5 5M8 8.2v6"/>', app: '<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="8" cy="8" r="2"/>', eye: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>', clip: '<path d="M12.6 7.4 7.5 12.5a3 3 0 0 1-4.2-4.2l5.4-5.4a2 2 0 0 1 2.8 2.8L6.2 11a1 1 0 0 1-1.4-1.4l4.6-4.6"/>', download: '<path d="M8 2.5v7M5 6.8l3 3 3-3M3 13h10"/>', theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2v12M8 5h4.8M8 8h6M8 11h4.8"/>', flow: '<rect x="2" y="2.5" width="5" height="3.5" rx="1"/><rect x="9" y="10" width="5" height="3.5" rx="1"/><path d="M4.5 6v3.8a2 2 0 0 0 2 2H9"/>', globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.2 2 2.2 10 0 12M8 2c-2.2 2-2.2 10 0 12"/>', sidebar: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>', forward: '<path d="M3 4.2v7.6L8.2 8zM8.8 4.2v7.6L14 8z"/>', flag: '<path d="M3.5 14V2.5M3.5 3h8l-1.6 2.6L11.5 8.2h-8"/>', stop: '<circle cx="8" cy="8" r="6"/><path d="M3.8 3.8l8.4 8.4"/>', key: '<circle cx="5.2" cy="8" r="2.6"/><path d="M7.8 8h5.7M11.2 8v2.2M13.2 8v1.6"/>' }, SLASH_ICON_PATHS);
+  const FLAG_ICON_KEY = { persistent: "slash-persistent", swarm: "slash-swarm", preqa: "slash-preqa", plan: "slash-plan", free: "slash-free", artex: "artex", defsec: "slash-defsec", offsec: "slash-offsec", science: "slash-science" };
+  const ICONS = Object.assign({ gear: '<circle cx="8" cy="8" r="2.5"/><path d="M12.9 8h1.5M8 12.9v1.5M3.1 8H1.6M8 3.1V1.6M11.46 11.46l1.07 1.07M4.54 11.46 3.47 12.53M11.46 4.54l1.07-1.07M4.54 4.54 3.47 3.47"/>', data: '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>', down: '<path d="M4.5 6.25 8 9.75l3.5-3.5"/>', check: '<path d="M3.5 8.5 6.5 11.5 12.5 4.5"/>', plus: '<path d="M8 3v10M3 8h10"/>', more: '<circle cx="3.5" cy="8" r="1" style="fill:currentColor;stroke:none"/><circle cx="8" cy="8" r="1" style="fill:currentColor;stroke:none"/><circle cx="12.5" cy="8" r="1" style="fill:currentColor;stroke:none"/>', warn: '<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.3v3.2"/><circle cx="8" cy="11.3" r=".6" style="fill:currentColor;stroke:none"/>', close: '<path d="M4 4l8 8M12 4l-8 8"/>', ask: '<path d="M3.4 2.8h9.2a1.4 1.4 0 0 1 1.4 1.4v4.8a1.4 1.4 0 0 1-1.4 1.4H8.3L5.2 12.6v-2.2H3.4A1.4 1.4 0 0 1 2 9V4.2a1.4 1.4 0 0 1 1.4-1.4z"/><path d="M8 4.9v4M6 6.9h4"/>', back: '<path d="M9.75 4.5 6.25 8l3.5 3.5"/>', info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6"/><circle cx="8" cy="5" r=".7" style="fill:currentColor;stroke:none"/>', out: '<path d="M6 4h6v6M12 4 4.5 11.5"/>', console: '<rect x="1.8" y="2.5" width="12.4" height="11" rx="2"/><path d="M5.8 2.5v11M3.6 5.6h.7M3.6 8h.7M3.6 10.4h.7M8.2 6.2h4M8.2 9.8h2.5"/><circle cx="12.1" cy="9.8" r=".8"/>', trace: '<circle cx="4.2" cy="3.8" r="1.4"/><circle cx="4.2" cy="12.2" r="1.4"/><circle cx="11.8" cy="8" r="1.6"/><path d="M4.2 5.2v5.6M5.6 3.8h3.4a2.8 2.8 0 0 1 2.8 2.6M11.8 9.6a2.8 2.8 0 0 1-2.8 2.6H5.6M7.2 8h2.2"/>', figure: '<path d="M8 6.3 10.68 7.85v3.1L8 12.5l-2.68-1.55v-3.1Z"/><path d="M8 7.45l1.68.97M9.68 10.38 8 11.35M6.32 10.38V8.42"/><path d="M8 6.3V4.45M10.68 10.95l1.45.84M5.32 10.95l-1.45.84"/><circle cx="8" cy="3.4" r="1.05"/><circle cx="13.05" cy="12.3" r="1.05"/><circle cx="2.95" cy="12.3" r="1.05"/>', donut: '<path d="M13.35 5.8A5.8 5.8 0 1 1 10.2 2.65A2.5 2.5 0 0 0 13.35 5.8Z"/><circle cx="8" cy="8" r="2.15"/><path d="M4.3 6.8A3.9 3.9 0 0 0 9.2 11.7"/>', gemini: '<path d="M8 1.8C8.45 5.35 10.65 7.55 14.2 8 10.65 8.45 8.45 10.65 8 14.2 7.55 10.65 5.35 8.45 1.8 8 5.35 7.55 7.55 5.35 8 1.8Z"/>' }, { link: '<path d="M6.6 9.4a2.5 2.5 0 0 0 3.5 0l2.3-2.3a2.5 2.5 0 0 0-3.5-3.5l-.7.7"/><path d="M9.4 6.6a2.5 2.5 0 0 0-3.5 0L3.6 8.9a2.5 2.5 0 0 0 3.5 3.5l.7-.7"/>', shield: '<path d="M8 1.8 13 3.6v4.1c0 3-2 5.3-5 6.5-3-1.2-5-3.5-5-6.5V3.6z"/><path d="M5.8 8l1.6 1.6 2.9-3.2"/>', layers: '<path d="M8 2 14 5 8 8 2 5z"/><path d="M2 8l6 3 6-3M2 11l6 3 6-3"/>', blocks: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M11.25 9.2v4.1M9.2 11.25h4.1"/>', update: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.6 2.2v2.6H11"/>', sliders: '<path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.5"/><circle cx="5" cy="11.5" r="1.5"/>', flask: '<path d="M6.2 2h3.6M6.8 2v4.2L3.2 12.4A1.2 1.2 0 0 0 4.3 14h7.4a1.2 1.2 0 0 0 1.1-1.6L9.2 6.2V2"/><path d="M5 10.5h6"/>', prose: '<path d="M2.5 4h11M2.5 7.5h7M2.5 11h4"/><path d="M9.5 11.2l1.6 1.6 2.9-3.3"/>', pulse: '<path d="M1.5 8.5h3l1.5-4 3 8 1.8-4h3.7"/>', chip: '<rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6.5 1.8V4M9.5 1.8V4M6.5 12v2.2M9.5 12v2.2M1.8 6.5H4M1.8 9.5H4M12 6.5h2.2M12 9.5h2.2"/>', plug: '<path d="M6 1.8v3M10 1.8v3M4 4.8h8v2.7a4 4 0 0 1-8 0z"/><path d="M8 11.5v2.7"/>', remote: '<rect x="2" y="2.8" width="12" height="8.4" rx="1.5"/><path d="M5.5 13.5h5M8 11.2v2.3"/>', play: '<path d="M5 3.2v9.6l8-4.8z"/>', pencil: '<path d="M3 13l.6-2.8L10.9 3l2.1 2.1-7.2 7.3z"/><path d="M9.5 4.4l2.1 2.1"/>', trash: '<path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.8M9.2 7v3.8"/>', lines: '<path d="M3 4h10M3 8h10M3 12h6"/>', pin: '<path d="M9.5 2.2 13.8 6.5l-2 .6-2.2 2.2.3 2.6-1 1-6-6 1-1 2.6.3 2.2-2.2z"/><path d="M5.6 10.4 2.5 13.5"/>', up: '<path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/>', arrowdown: '<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9"/>', top: '<path d="M3.5 3h9M8 13V6.2M4.8 9.2 8 6l3.2 3.2"/>', undo: '<path d="M3 6.5h6.5a3.5 3.5 0 0 1 0 7H6"/><path d="M5.8 3.7 3 6.5l2.8 2.8"/>', pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>', gateway: '<circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="4" r="1.5"/><circle cx="12.5" cy="12" r="1.5"/><path d="M5 8h2.5l3.6-3.4M7.5 8l3.6 3.4"/>', search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/>', sort: '<path d="M4.5 3v10M2.5 11l2 2 2-2M9 4h4.5M9 8h3M9 12h1.5"/>', cloud: '<path d="M4.6 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7-.6 3.3 3.3 0 0 1-.4 6.6z"/>', copy: '<rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 10.5V4a1.5 1.5 0 0 1 1.5-1.5H11"/>', cube: '<path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><path d="M2.5 5 8 8.2 13.5 5M8 8.2v6"/>', app: '<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><circle cx="8" cy="8" r="2"/>', eye: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>', clip: '<path d="M12.6 7.4 7.5 12.5a3 3 0 0 1-4.2-4.2l5.4-5.4a2 2 0 0 1 2.8 2.8L6.2 11a1 1 0 0 1-1.4-1.4l4.6-4.6"/>', download: '<path d="M8 2.5v7M5 6.8l3 3 3-3M3 13h10"/>', theme: '<circle cx="8" cy="8" r="6"/><path d="M8 2v12M8 5h4.8M8 8h6M8 11h4.8"/>', flow: '<rect x="2" y="2.5" width="5" height="3.5" rx="1"/><rect x="9" y="10" width="5" height="3.5" rx="1"/><path d="M4.5 6v3.8a2 2 0 0 0 2 2H9"/>', globe: '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.2 2 2.2 10 0 12M8 2c-2.2 2-2.2 10 0 12"/>', sidebar: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>', forward: '<path d="M3 4.2v7.6L8.2 8zM8.8 4.2v7.6L14 8z"/>', flag: '<path d="M3.5 14V2.5M3.5 3h8l-1.6 2.6L11.5 8.2h-8"/>', stop: '<circle cx="8" cy="8" r="6"/><path d="M3.8 3.8l8.4 8.4"/>', key: '<circle cx="5.2" cy="8" r="2.6"/><path d="M7.8 8h5.7M11.2 8v2.2M13.2 8v1.6"/>', vault: '<path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z"/><circle cx="8" cy="8" r="2.2"/><path d="M8 3.8v2M8 10.2v2"/>', artex: '<path d="M8 1.6 13.4 4.2v4.3c0 2.9-2.2 5.1-5.4 6.1-3.2-1-5.4-3.2-5.4-6.1V4.2z"/><circle cx="8" cy="8.1" r="2.1"/><path d="M8 4.4v1.6M8 10.2v1.6"/>', telegram: '<path d="M13.8 2.6 2.2 7.2l3.8 1.6 1.6 4.2 2.1-2.2 3 2.3z"/><path d="M6 8.8l5.5-4.2"/>' }, SLASH_ICON_PATHS);
   const SLASH_ICONS = Object.fromEntries(SLASH_COMMANDS.map((cmd) => [cmd, ICONS[SLASH_ICON_KEY[cmd]]]));
   const KIT_CSS = [
     "{--ak-label:var(--dsw-alias-label-primary,currentColor);--ak-label-2:color-mix(in srgb,var(--ak-label) 76%,transparent);--ak-label-3:color-mix(in srgb,var(--ak-label) 66%,transparent);--ak-line-2:color-mix(in srgb,var(--ak-label) 10%,transparent);--ak-line-3:color-mix(in srgb,var(--ak-label) 16%,transparent);--ak-hover:color-mix(in srgb,var(--ak-label) 6%,transparent);--ak-pressed:color-mix(in srgb,var(--ak-label) 10%,transparent);--ak-layer:var(--dsw-alias-bg-layer-1,Canvas);--ak-on-primary:var(--dsw-alias-bg-base,Canvas);--ak-brown:var(--dsw-alias-brand-primary-new-colorprimary-new-color,currentColor);max-width:720px;padding:4px 2px 24px;box-sizing:border-box;font-family:" + TEXT_FONT + ";font-size:14px;line-height:22px;color:var(--ak-label)}",
@@ -716,6 +764,10 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     " button.ak-row:hover{background:var(--ak-hover)}",
     " button.ak-row .name,[data-arc-kit] button.ak-row .sub{display:block}",
     " .ak-tag{display:inline-flex;align-items:center;padding:1px 8px;border:.5px solid var(--ak-line-3);border-radius:999px;font-size:11px;line-height:17px;font-weight:500;color:var(--ak-label-3);white-space:nowrap}",
+    " .ak-badge{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;font-size:11px;line-height:17px;font-weight:600;white-space:nowrap;background:var(--ak-hover);color:var(--ak-label-2)}",
+    " .ak-badge.error{color:var(--dsw-alias-state-error-primary,currentColor);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,currentColor) 12%,transparent)}",
+    " .ak-badge.warn{color:var(--ak-label);background:color-mix(in srgb,var(--ak-label) 11%,transparent)}",
+    " .ak-badge.ok{color:var(--ak-brown);background:color-mix(in srgb,var(--ak-brown) 12%,transparent)}",
     " .ak-detail h2{margin:8px 0 4px;font-size:16px;line-height:24px;font-weight:500;overflow-wrap:anywhere}",
     " .ak-detail p{margin:0 0 12px;color:var(--ak-label-2);overflow-wrap:anywhere}",
     " .ak-meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}",
@@ -815,6 +867,99 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     }
     return "";
   }
+  const SANDBOX_BADGE_RULES = [
+    { code: "credits-402", severity: "error", label: "No credits (402)", re: /\b402\b|No Docker Inference credits|insufficient[_ ]credits|payment required/i },
+    { code: "auth-401", severity: "error", label: "Auth failed (401)", re: /\b401\b|Unauthorized|invalid[_ ]api[_ ]key|Statsig.*401|app\.cammut\.cc.*401/i },
+    { code: "apt-lock", severity: "warn", label: "APT lock", re: /Could not open lock file|\/var\/lib\/apt\/lists\/lock|dpkg frontend lock/i },
+    { code: "unknown-agent", severity: "error", label: "Unknown agent", re: /error:\s*unknown agent|unrecognized agent|unsupported agent/i },
+    { code: "unrecognized-model", severity: "error", label: "Unrecognized model", re: /unrecognized_model|model not found|restricted model/i },
+    { code: "empty-target", severity: "warn", label: "Empty target (files=0)", re: /\bfiles\s*=\s*0\b|empty target dir|cannot access '\/workspace'/i },
+    { code: "placeholder-stub", severity: "warn", label: "Stub output", re: /\b(?:spec-planner|oss-lane-ready|lido-lane-ready|se3-chirality-check)\s+ready\b|EXPAND=/i },
+  ];
+  function classifySandboxLaneBadge(lane) {
+    if (lane && typeof lane === "object" && lane.badge && lane.badgeLabel && lane.severity) {
+      const textCheck = [lane.status, lane.reason, lane.error, lane.stdout, lane.stderr].filter((v) => typeof v === "string").join("\n");
+      for (const rule of SANDBOX_BADGE_RULES) {
+        if (rule.re.test(textCheck)) return { code: rule.code, severity: rule.severity, label: rule.label, verified: false };
+      }
+      if (lane.files === 0) return { code: "empty-target", severity: "warn", label: "Empty target (files=0)", verified: false };
+      return { code: String(lane.badge), severity: String(lane.severity), label: oneLine(lane.badgeLabel, 32), verified: lane.verified === true && lane.severity === "ok" };
+    }
+    const raw = typeof lane === "string"
+      ? lane
+      : [lane && lane.status, lane && lane.badge, lane && lane.failureClass, lane && lane.reason, lane && lane.error, lane && lane.stdout, lane && lane.stderr, lane && lane.output]
+        .filter((v) => typeof v === "string" && v.trim())
+        .join("\n");
+    const exitCode = lane && typeof lane === "object" && Number.isInteger(lane.exitCode) ? lane.exitCode : null;
+    for (const rule of SANDBOX_BADGE_RULES) {
+      if (rule.re.test(raw)) return { code: rule.code, severity: rule.severity, label: rule.label, verified: false };
+    }
+    if (lane && typeof lane === "object" && lane.files === 0) return { code: "empty-target", severity: "warn", label: "Empty target (files=0)", verified: false };
+    if (lane && typeof lane === "object" && (lane.ok === false || lane.verified === false || (exitCode !== null && exitCode !== 0))) {
+      return { code: "failed", severity: "error", label: exitCode !== null && exitCode !== 0 ? `Exit ${exitCode}` : "Failed", verified: false };
+    }
+    if (lane && typeof lane === "object" && (lane.ok === true || lane.verified === true)) {
+      return { code: "ok", severity: "ok", label: "Verified", verified: true };
+    }
+    return { code: "idle", severity: "idle", label: "Pending", verified: false };
+  }
+  function SandboxBadge({ badge }) {
+    if (!badge || badge.code === "idle") return null;
+    const dotKind = badge.severity === "ok" ? "on" : badge.severity === "warn" ? "warn" : "";
+    return h("span", { className: `ak-badge ${badge.severity}`, "data-sandbox-badge": badge.code, "data-sandbox-verified": badge.verified ? "true" : "false" },
+      h("span", { className: `ak-dot ${dotKind}`.trim(), "aria-hidden": true }),
+      oneLine(badge.label, 32));
+  }
+  function SandboxLanesSection({ lanes, t }) {
+    const list = Array.isArray(lanes) ? lanes : [];
+    if (!list.length) return null;
+    const classified = list.slice(0, 12).map((lane, i) => ({ lane, i, badge: classifySandboxLaneBadge(lane) }));
+    const executedCount = classified.filter(({ lane }) => lane && (Number.isInteger(lane.exitCode) || lane.status)).length;
+    const verifiedCount = classified.filter((x) => x.badge.verified).length;
+    const intactCount = classified.filter(({ lane }) => !(lane && lane.archiveTruncated === true)).length;
+    const summaryText = `${executedCount} run, ${verifiedCount} verified, ${intactCount}/${classified.length} intact`;
+    return h("div", { "data-sandbox-lanes": "true", style: { display: "grid", gap: 4 } },
+      h("div", { style: { ...rowWrapStyle, justifyContent: "space-between" } },
+        h("div", { className: "ak-group" }, t("pane.sandbox.title")),
+        h("span", { "data-sandbox-summary": "true", style: { ...muted, ...num, fontSize: 12 } }, summaryText)),
+      h("div", { className: "ak-rows" }, classified.map(({ lane, i, badge: b }) => {
+        const name = oneLine((lane && (lane.id || lane.lane)) || `lane-${i + 1}`, 48);
+        const sub = oneLine([lane && lane.agent, Number.isInteger(lane && lane.exitCode) ? `exit ${lane.exitCode}` : "", Number.isInteger(lane && lane.files) ? `files=${lane.files}` : "", lane && lane.archiveTruncated === true ? "archive truncated" : ""].filter(Boolean).join(", "), 60);
+        return h(KRow, { key: name + "-" + i, kind: "sandbox-lane", id: name, name, mono: true, sub, end: h(SandboxBadge, { badge: b }) });
+      })));
+  }
+  function MemoryTelemetryRows({ metrics, t }) {
+    if (!metrics || typeof metrics !== "object") return null;
+    const rows = [];
+    if (metrics.fixateOnFly && typeof metrics.fixateOnFly === "object") {
+      const f = metrics.fixateOnFly;
+      rows.push(["fixate", t("pane.memory.fixate"), `retain ${f.retained || 0}, buffer ${f.buffered || 0}, drop ${f.discarded || 0}`]);
+    }
+    if (metrics.contextHealth && typeof metrics.contextHealth === "object") {
+      const c = metrics.contextHealth;
+      rows.push(["context", t("pane.memory.context"), `${c.dedupedRounds || 0} rounds, ${c.savedTokens || 0} tok saved`]);
+    }
+    if (metrics.evolution && typeof metrics.evolution === "object") {
+      const e = metrics.evolution;
+      rows.push(["evolution", t("pane.memory.evolution"), oneLine(`${e.state || "idle"}, dec ${e.decayed || 0}, pro ${e.promoted || 0}, sup ${e.superseded || 0}`, 70)]);
+    }
+    if (!rows.length) return null;
+    return h("div", { className: "ak-rows", "data-memory-telemetry": "true" },
+      rows.map(([id, label, value]) => h(KRow, { key: id, kind: "memory-metric", id, name: label, end: h("span", { className: "ak-status mono" }, value) })));
+  }
+  function DecisionMetricsSection({ metrics, t }) {
+    if (!metrics || typeof metrics !== "object" || !Array.isArray(metrics.models) || !metrics.models.length) return null;
+    return h("div", { "data-decision-metrics": "true", style: { display: "grid", gap: 4 } },
+      h("div", { className: "ak-group" }, t("pane.decision.title")),
+      h("div", { className: "ak-rows" }, metrics.models.slice(0, 6).map((m) => {
+        const parts = [];
+        if (typeof m.accuracy === "number") parts.push(`acc ${m.accuracy.toFixed(3)}`);
+        if (typeof m.brier === "number") parts.push(`Brier ${m.brier.toFixed(3)}`);
+        if (typeof m.ece === "number") parts.push(`ECE ${m.ece.toFixed(3)}`);
+        return h(KRow, { key: m.name, kind: "decision-model", id: m.name, name: oneLine(m.name, 40), mono: true, end: h("span", { className: "ak-status mono" }, parts.join(", ") || "recorded") });
+      })));
+  }
+
   function MemoryTableCard({ notes, onUse, t }) {
     const list = Array.isArray(notes) ? notes : [];
     if (!list.length) return null;
@@ -1146,7 +1291,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       : t(checked ? "upd.ver.3" : "upd.ver.2", { i: ver(u.installed), n: ver(u.latest), date: checked });
     // the updater says whether its last step failed; a roll back the user asked for is no failure and only waits for a restart
     const failed = typeof u.failed === "boolean" ? u.failed : u.phase === "failed";
-    // the updater starts some messages with its code name (ERR_UPDATE_HTTP: ...); the line shows the plain words
+    // the updater starts some messages with its code name (ERR_UPDATE_HTTP: …); the line shows the plain words
     // (also the code name of the system, such as ENOSPC or EPERM: three or more capitals before a colon at the very start)
     const plain = (text) => String(text || "").replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, "");
     const trouble = plain(error || (failed ? u.message : ""));
@@ -1544,6 +1689,10 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
             h("button", { type: "button", "data-cammut-remove": plainAddr(sv.url), disabled: !can || onlyOne, onClick: () => onAction && onAction({ kind: "server-remove", url: sv.url }), style: camBtn(false) }, t("cammut.servers.remove"))),
           h("div", { style: { ...camRow, fontSize: 12 } },
             h(WrapText, { text: sv.status || "", style: { fontSize: 12, color: "var(--ak-label-3)" } }),
+            (() => {
+              const b = sv.statusBadge || (sv.status && sv.status !== "Reachable" && sv.status !== "Not tried yet" ? classifySandboxLaneBadge(sv.status) : null);
+              return b && b.code !== "idle" && b.code !== "ok" ? h(SandboxBadge, { badge: b }) : null;
+            })(),
             sv.keyRef ? h("code", { style: tagStyle }, sv.keyRef) : null,
             h("span", { style: muted }, sv.ownKey ? (sv.keyRef ? (sv.keySet ? t("cammut.servers.keyset") : t("cammut.servers.keymissing")) : t("cammut.servers.nokey")) : (sv.legacyAuth ? t("cammut.servers.legacy") : ""))))),
         info.builtin && info.builtin.available ? h("li", { key: "builtin", style: { paddingTop: 8, borderTop: HAIRLINE } }, h("span", { style: muted }, t("cammut.servers.builtin"))) : null),
@@ -1667,7 +1816,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
       info ? h("div", { role: "tablist", "aria-label": t("connector.cammut"), style: { ...camRow, paddingBottom: 8, borderBottom: HAIRLINE } },
         CAM_TABS.map((k) => h("button", { key: k, type: "button", role: "tab", "aria-selected": tab === k, "data-cammut-tab": k, onClick: () => onTab && onTab(k), style: camTab(tab === k) }, t(`cammut.tab.${k}`)))) : null,
       help ? h("div", { "data-cammut-help": tab }, h(WrapText, { text: t(help), style: { fontSize: 12, lineHeight: "18px", color: "var(--ak-label-2)" } })) : null,
-      info && tab === "servers" ? h(CamServers, { info, busy, onAction, t }) : null,
+      info && tab === "servers" ? h(React.Fragment, null, h(CamServers, { info, busy, onAction, t }), Array.isArray(info.sandboxLanes) && info.sandboxLanes.length > 0 ? h(SandboxLanesSection, { lanes: info.sandboxLanes, t }) : null) : null,
       info && tab === "tools" ? h(CamTools, { tools, onAction, t }) : null,
       info && tab === "observer" ? h(CamObserver, { observer, onAction, t }) : null,
       info && tab === "parts" ? h(CamParts, { info, onAction, t }) : null);
@@ -2160,6 +2309,12 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     antithesis: "pane.prose.why.antithesis",
     "em-dash": "pane.prose.why.dash",
     "clipped-status": "pane.prose.why.clipped",
+    "inanimate-passive": "pane.prose.why.passive",
+    "participial-tail": "pane.prose.why.tail",
+    "self-undercut": "pane.prose.why.undercut",
+    overclaim: "pane.prose.why.overclaim",
+    "mixed-script": "pane.prose.why.script",
+    "narrative-contradiction": "pane.prose.why.contradiction",
   };
   const PROSE_SAMPLE = "The new assay is not a shortcut, but a careful protocol.";
   const rungNo = (r) => { const m = /^L(\d+)$/.exec(String(r || "")); return m ? Number(m[1]) : 0; };
@@ -2223,11 +2378,11 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   }
 
   const DEFAULT_OAUTH_META = [
-    ["google-ai-ultra", "Google AI Ultra (Pi)", "Browser OAuth (PKCE + DPoP or Official Pi CLI)"],
-    ["meta", "Muse Code", "Browser OAuth (auth.meta.com device sign-in and daily key mint)"],
-    ["google", "Google Gemini (GCP Credits / API)", "Browser OAuth, gcloud ADC, or Gemini API key"],
-    ["google-vertex", "Google Vertex AI", "Google Cloud OAuth & ADC (global)"],
-    ["openai", "OpenAI (ChatGPT)", "Browser OAuth (Sign in with ChatGPT)"],
+    ["google-ai-ultra", "Google AI Ultra (Pi)", "One-click sign-in via Antigravity CLI, Pi CLI, or Google OAuth"],
+    ["meta", "Muse Code", "One-click browser sign-in with your Muse Code subscription"],
+    ["openai", "OpenAI (ChatGPT)", "One-click browser sign-in with your ChatGPT subscription"],
+    ["google", "Google Gemini (GCP Credits / API)", "Auto-imports local gcloud sign-in or Google Cloud OAuth"],
+    ["google-vertex", "Google Vertex AI", "Auto-imports local gcloud sign-in for Vertex AI (global)"],
   ];
 
   function getOAuthBridge() {
@@ -2404,13 +2559,16 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         const signedIn = flow.configured === true;
         const isRunning = activeKey === flow.key && status === "running";
         const busy = busyKey === flow.key;
+        const prov = String(flow.provider || "").toLowerCase();
+        const brandIc = prov.includes("openai") ? "slash-gpt" : (prov === "meta" || prov.includes("muse")) ? "slash-muse" : prov.includes("google") ? "gemini" : "key";
         return h(KRow, {
           key: flow.provider,
           kind: "oauth-provider",
           id: flow.provider,
-          name: h(React.Fragment, null, h(Ic, { n: "key" }), oneLine(title, 60)),
+          name: h(React.Fragment, null, h(Ic, { n: brandIc }), oneLine(title, 60)),
           sub: compact ? "" : oneLine(sub, 90),
           end: h(React.Fragment, null,
+            brandIc !== "key" ? h(Ic, { n: "key" }) : null,
             h(KStatus, { text: t(signedIn ? "oauth.signedin" : "oauth.ready"), dot: signedIn ? "on" : "" }),
             signedIn && !isRunning ? h(KBtn, { look: "outline", small: true, label: t("oauth.signout"), disabled: busy || !flow.writable, onClick: () => signOut(flow) }) : null,
             isRunning
@@ -2504,9 +2662,11 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           h(KBtn, { look: "outline", label: t("chat.use"), onClick: () => use(open.chat) }),
           rest.length ? h(Menu, { label: t("pane.more"), items: rest.map((a) => [a, word(a)]), disabled: busy, onPick: run }) : null));
     } else if (view === "research") {
-      body = items.length === 0 ? empty("pane.research.empty") : h("div", { className: "ak-rows" }, items.map((r) => h("button", { key: r.id, type: "button", className: "ak-row", "data-row": "research", "data-id": r.id, onClick: () => { setFb(""); setItem(r.id); } },
-        h("span", { className: "text" }, h("span", { className: "name" }, oneLine(r.title, 90)), h("span", { className: "sub" }, r.kind)),
-        h("span", { className: "end" }, h(KStatus, { text: r.state, dot: r.dot })))));
+      body = h(React.Fragment, null,
+        items.length === 0 ? empty("pane.research.empty") : h("div", { className: "ak-rows" }, items.map((r) => h("button", { key: r.id, type: "button", className: "ak-row", "data-row": "research", "data-id": r.id, onClick: () => { setFb(""); setItem(r.id); } },
+          h("span", { className: "text" }, h("span", { className: "name" }, oneLine(r.title, 90)), h("span", { className: "sub" }, r.kind)),
+          h("span", { className: "end" }, h(KStatus, { text: r.state, dot: r.dot }))))),
+        state.decisionMetrics ? h(DecisionMetricsSection, { metrics: state.decisionMetrics, t }) : null);
     } else if (view === "cammut") {
       body = h(Cammut, { t });
     } else if (view === "memory") {
@@ -2515,6 +2675,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         search("memory", memQ !== null ? memQ : String(m.lastQuery || ""), setMemQ, seek, t("pane.memory.search"), false),
         // the pane may carry the same refusal as its own line above: one failure is said once
         m.error && oneLine(m.error) !== oneLine(actionError) ? alertLine(m.error) : null,
+        state.memoryMetrics ? h(MemoryTelemetryRows, { metrics: state.memoryMetrics, t }) : null,
         hits.length ? h(MemoryTableCard, { notes: hits, onUse: use, t }) : m.lastQuery && !m.error && !seeking ? empty("pane.nothing") : null);
     } else if (view === "releases") {
       body = h(ReleasesBody, { data: state, onUse: use, t });
@@ -2548,6 +2709,9 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           // the sample only fills the box, as in the approved preview: the stored text stays until Check text sends it
           h(KBtn, { look: "outline", label: t("pane.prose.sample"), onClick: () => setDraft(PROSE_SAMPLE) }),
           now !== stored || !stored.trim() ? null : marks.length ? h(KStatus, { text: t("pane.prose.count", { n: marks.length }), dot: "warn" }) : h(KStatus, { text: t("pane.prose.clean"), dot: "on" })),
+        now === stored && (rep.lang || typeof rep.contradictionCount === "number")
+          ? h("p", { "data-prose-bilingual": "true", style: { margin: "6px 0 0", fontSize: 12, ...muted } }, t("pane.prose.bilingual", { lang: String(rep.lang || "en").toUpperCase(), n: rep.contradictionCount || 0 }))
+          : null,
         marks.length && now === stored ? h(React.Fragment, null,
           h("div", { className: "ak-group" }, t("pane.prose.tofix")),
           h("div", { className: "ak-rows" }, marks.map((f, i) => h(KRow, { key: i, kind: "finding", id: String(i), name: h("q", { className: "ak-q" }, oneLine(f.match, 80)), sub: t(PROSE_WHY[f.kind] || "pane.prose.why.other") })))) : null);
@@ -2561,8 +2725,16 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
         line("servers", "plug", t("pane.status.servers"), [t("pane.status.of", { n: srv.filter((s) => s && s.state === "ok").length, m: srv.length }), undefined]),
         line("memory", "layers", t("pane.status.memory"), !m.reachable ? off : m.configured === false ? [t("state.unset"), ""] : m.recall ? [t("pane.status.recall.on"), "on"] : [t("pane.status.recall.off"), ""]),
         line("addons", "blocks", t("pane.status.addons"), [t("pane.status.installed", { n: add.length }), undefined]),
+        state.artex ? line("artex", "artex", t("pane.status.artex"), state.artex.enabled ? [t("pane.status.artex.on"), "on"] : [t("pane.status.artex.off"), ""]) : null,
+        state.telegram ? line("telegram", "telegram", t("pane.status.telegram"), state.telegram.configured ? [t("pane.status.telegram.on"), "on"] : [t("pane.status.telegram.ready"), ""]) : null,
         state.update && state.update.available ? line("updates", "update", t("pane.status.updates"), [t("pane.status.update"), "warn"]) : null);
       body = oauth ? h(React.Fragment, null, h(OAuthConnectionsGroup, { oauth, compact: true, t }), statusRows) : statusRows;
+      if (Array.isArray(state.sandboxLanes) && state.sandboxLanes.length > 0) {
+        body = h(React.Fragment, null, body, h(SandboxLanesSection, { lanes: state.sandboxLanes, t }));
+      }
+      if (state.decisionMetrics) {
+        body = h(React.Fragment, null, body, h(DecisionMetricsSection, { metrics: state.decisionMetrics, t }));
+      }
     }
     return frame(
       h("div", { className: "ak-views", role: "tablist", "aria-label": t("pane.views"), onKeyDown: onTabKeys },
@@ -2744,6 +2916,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           h(KRow, { kind: "rule", id: "recall", name: t("mem.fact.recall"), tail: h(InfoHint, { label: t("settings.about"), text: t("mem.rule.recall.hint"), glyph: h(Ic, { n: "info" }) }),
             end: h(KStatus, { text: recall[0], dot: recall[1] }) }),
           h(KRow, { kind: "rule", id: "labels", name: t("mem.rule.labels"), chips: (Array.isArray(m.labels) ? m.labels : []).filter((x) => typeof x === "string").map((x) => oneLine(x, 40)) })),
+        data.memoryMetrics ? h(MemoryTelemetryRows, { metrics: data.memoryMetrics, t }) : null,
         hits.length ? h(MemoryTableCard, { notes: hits, t }) : null);
     }
     return frame(
@@ -2822,8 +2995,9 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
 
   // ---- Settings, Add-ons (S065): the installed add-ons, each with its own icon. The app cannot switch an add-on, so the
   // page is a list without a control.
-  const ADDON_ICON = { "arc-core": "cube", "arc-hoh": "trace", "arc-theme": "theme", "arc-mermaid": "flow", "arc-mode": "sliders", "arc-molecullage": "figure", "arc-vertex": "chip", "arc-a2api": "chip", "arc-arxloit": "shield", "arc-redroom": "shield", "arc-muse-jailbreak": "slash-muse", "arc-web-crawler": "globe", "arc-auto-review": "shield", "arc-better-sidebar": "sidebar", "arc-chat-import": "download", "arc-client-auto-continue": "forward", "arc-context": "layers", "arc-vision-router": "eye", "arc-harness-remote": "remote" };
+  const ADDON_ICON = { "arc-core": "cube", "arc-hoh": "trace", "arc-theme": "theme", "arc-mermaid": "flow", "arc-mode": "sliders", "arc-molecullage": "figure", "arc-vertex": "chip", "arc-a2api": "plug", "arc-arxloit": "shield", "arc-offsec": "shield", "arc-redroom": "vault", "arc-artex": "artex", "arc-telegram": "telegram", "arc-muse-jailbreak": "slash-muse", "arc-web-crawler": "globe", "arc-auto-review": "shield", "arc-better-sidebar": "sidebar", "arc-chat-import": "download", "arc-client-auto-continue": "forward", "arc-context": "layers", "arc-vision-router": "eye", "arc-harness-remote": "remote" };
   const NEW_CAPABILITIES = ["archer", "donut", "research", "a2api", "redroom", "arxloit", "workflow"];
+  const NATIVE_INTEGRATIONS = ["artex", "telegram"];
   function ReleasesBody({ data, onUse, t }) {
     const rel = (data && data.release) || {};
     const hasHash = Boolean(rel.candidateHash);
@@ -2851,8 +3025,17 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           kind: "capability",
           id,
           name: h(React.Fragment, null,
-            h(Ic, { n: id === "workflow" ? "sliders" : id === "arxloit" || id === "redroom" ? "shield" : id === "a2api" ? "chip" : id === "research" ? "globe" : id === "donut" ? "app" : "cube" }),
+            h(Ic, { n: id === "workflow" ? "sliders" : id === "redroom" ? "vault" : id === "arxloit" ? "shield" : id === "a2api" ? "plug" : id === "research" ? "globe" : id === "donut" ? "donut" : "cube" }),
             t(`cap.${id}`)),
+          tail: h("span", { className: "ak-tag" }, t("addons.builtin")),
+          sub: h(WrapText, { text: t(`cap.${id}.desc`), style: { fontSize: 12, lineHeight: "18px" } }),
+        }))),
+        h("div", { className: "ak-group" }, t("rel.integrations")),
+        h("div", { className: "ak-rows" }, NATIVE_INTEGRATIONS.map((id) => h(KRow, {
+          key: id,
+          kind: "integration",
+          id,
+          name: h(React.Fragment, null, h(Ic, { n: id }), t(`cap.${id}`)),
           tail: h("span", { className: "ak-tag" }, t("addons.builtin")),
           sub: h(WrapText, { text: t(`cap.${id}.desc`), style: { fontSize: 12, lineHeight: "18px" } }),
         })))));
@@ -2915,6 +3098,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   }
 
   const SETTINGS_SECTIONS = [
+    { id: "flags", order: 10 },
     { id: "memory", order: 11 },
     { id: "connectors", order: 12 },
     { id: "access", order: 13 }, // Apps, Keys and Activity in one page (S053)
@@ -2922,6 +3106,40 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     { id: "releases", order: 15 },
     { id: "updates", order: 16, connector: "Updates" }, // drawn only when the Updates connector view exists
   ];
+
+  function FlagsPage({ data, failed = false, actionError = "", onRefresh, onToggle, t }) {
+    const [fb, setFb] = React.useState("");
+    const frame = (...kids) => h("div", { "data-arc-settings": "flags", "data-arc-kit": "true", "data-arc-plugin-pane": "true" }, h("style", null, KIT_CSS), ...kids);
+    const title = (acts = null) => h("div", { className: "ak-title" }, h("h1", null, t("settings.nav.flags")), h("p", null, t("flags.sub")), h("div", { className: "acts" }, acts));
+    if (!data) {
+      return frame(title(), failed
+        ? h(React.Fragment, null, h("p", { role: "alert", className: "ak-alert" }, t("state.error")), h(KBtn, { look: "outline", small: true, label: t("action.retry"), onClick: onRefresh }))
+        : h("p", { role: "status", className: "ak-empty" }, t("state.loading")));
+    }
+    const items = Array.isArray(data.workflow && data.workflow.items) ? data.workflow.items : [];
+    const use = (txt) => { pushToChatComposer(txt, setFb, t); };
+    return frame(
+      title(onRefresh ? h(KBtn, { look: "outline", small: true, icon: "update", label: t("action.again"), onClick: onRefresh }) : null),
+      actionError ? h("p", { role: "alert", className: "ak-alert" }, oneLine(actionError)) : null,
+      fb ? h("p", { role: "status", className: "ak-alert ak-notice" }, fb) : null,
+      h("div", { className: "ak-rows", "data-workflow-flags": "true" }, items.map((item) => h(KRow, {
+        key: item.id,
+        kind: "flag",
+        id: item.id,
+        name: h(React.Fragment, null, FLAG_ICON_KEY[item.id] ? h(Ic, { n: FLAG_ICON_KEY[item.id] }) : null, t(`flag.${item.id}`)),
+        end: h(KBtn, {
+          look: item.on ? "primary" : "outline",
+          small: true,
+          label: item.on ? t("flags.on") : t("flags.off"),
+          aria: `${t(`flag.${item.id}`)} ${item.on ? t("flags.on") : t("flags.off")}`,
+          onClick: () => onToggle && onToggle(item.id, !item.on),
+        }),
+      }))),
+      h("div", { className: "ak-group" }, t("flags.slash")),
+      h("div", { className: "ak-slash-list", "data-slash-commands": "true" }, SLASH_COMMANDS.map((cmd) => h("button", {
+        key: cmd, type: "button", className: "ak-btn outline sm", "data-slash-flag": cmd, onClick: () => use(`${cmd} `),
+      }, h(Ic, { n: SLASH_ICON_KEY[cmd] }), h("span", { className: "mono" }, cmd)))));
+  }
 
   function makeSettingsSection(section, t) {
     if (section === "access") {
@@ -2931,6 +3149,16 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
           data, failed, actionError, t,
           onRefresh: () => dispatch({ kind: "refresh" }),
           onEnd: (req) => dispatch({ kind: "consent", ...req }),
+        });
+      };
+    }
+    if (section === "flags") {
+      return function ArcFlagsSection() {
+        const { data, failed, actionError, dispatch } = useConsole();
+        return h(FlagsPage, {
+          data, failed, actionError, t,
+          onRefresh: () => dispatch({ kind: "refresh" }),
+          onToggle: (flag, enabled) => dispatch({ kind: "flags", flag, enabled }),
         });
       };
     }
@@ -2976,7 +3204,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
   // The Settings list of the app draws a gear for every page of an add-on: it picks the icon by the page id and knows
   // none of ours. This pass puts our own icon into such an entry. It finds the entry by its label and swaps the drawing
   // inside the icon that the app made; an entry of the app itself is never touched.
-  const SETTINGS_ICON = { memory: "layers", connectors: "link", access: "shield", "add-ons": "blocks", releases: "flag", updates: "update" };
+  const SETTINGS_ICON = { flags: "flag", memory: "layers", connectors: "link", access: "shield", "add-ons": "blocks", releases: "sliders", updates: "update" };
   function paintSettingsIcons(root, t) {
     let done = 0;
     try {
@@ -3046,7 +3274,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     name: "arc-core",
     inject: ["slots", "locale"],
     apply,
-    kit: { ICONS, SLASH_ICONS, SLASH_COMMANDS, formatRomanDate, cleanMemoryNoteBody, MemoryTableCard, CSS: KIT_CSS, Ic, Btn: KBtn, Seg, Status: KStatus, Row: KRow, Pick, Menu, Confirm, AccessPage, UpdatesPage, ConsolePanel, MemoryPage, ConnectionsPage, AddonsPage, ReleasesPage, OAuthConnectionsGroup, useHostOAuth },
+    kit: { ICONS, SLASH_ICONS, SLASH_COMMANDS, formatRomanDate, cleanMemoryNoteBody, classifySandboxLaneBadge, SandboxBadge, SandboxLanesSection, MemoryTelemetryRows, DecisionMetricsSection, MemoryTableCard, CSS: KIT_CSS, Ic, Btn: KBtn, Seg, Status: KStatus, Row: KRow, Pick, Menu, Confirm, AccessPage, UpdatesPage, ConsolePanel, MemoryPage, ConnectionsPage, AddonsPage, ReleasesPage, FlagsPage, OAuthConnectionsGroup, useHostOAuth },
     View,
     ConsentDialog,
     ConnectorView,
@@ -3056,6 +3284,7 @@ window.__ModuleLoader__.load({ id: "arc-core", factory: (require) => {
     ReleasesPage,
     MemoryTableCard,
     formatRomanDate,
+    classifySandboxLaneBadge,
     SLASH_ICONS,
     SLASH_COMMANDS,
     ResearchWorkspace,

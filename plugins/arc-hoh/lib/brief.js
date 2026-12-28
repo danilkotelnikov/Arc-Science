@@ -1,5 +1,8 @@
 // arc-hoh 0.2.0 (2026-10-31): a short brief from Cammut for the system prompt, and one retain call.
 // Fail open: any error gives an empty brief. Notes are untrusted data.
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
@@ -44,10 +47,30 @@ export function parseMcpBody(text) {
   return JSON.parse(data[data.length - 1]);
 }
 
-async function rpc(base, id, method, params, session, signal) {
-  const res = await fetch(base, {
+/** Local gateway token. Tests pass readToken; production reads ~/.arc/.gateway-token. The token never enters the JSON body. */
+export function gatewayToken({ readToken, arcHome = process.env.ARC_HOME || path.join(os.homedir(), '.arc') } = {}) {
+  if (typeof readToken === 'function') {
+    const t = readToken();
+    return typeof t === 'string' && t.trim() ? t.trim() : null;
+  }
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  try {
+    const t = readFileSync(path.join(arcHome, '.gateway-token'), 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+async function rpc(base, id, method, params, session, signal, { fetchImpl = fetch, token = null } = {}) {
+  const res = await fetchImpl(base, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(session ? { 'mcp-session-id': session } : {}) },
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...(session ? { 'mcp-session-id': session } : {}),
+      ...(token ? { 'X-Arc-Gateway-Token': token } : {}),
+    },
     body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
     signal,
   });
@@ -57,12 +80,14 @@ async function rpc(base, id, method, params, session, signal) {
 }
 
 /** Ask Cammut for notes through the local gateway. Returns formatted lines, or '' on any problem. */
-export async function fetchBrief({ base = 'http://127.0.0.1:7424/cammut/mcp', query, tags, timeoutMs = 8000, max = 6 } = {}) {
+export async function fetchBrief({ base = 'http://127.0.0.1:7424/cammut/mcp', query, tags, timeoutMs = 8000, max = 6, fetch: fetchImpl, readToken, arcHome } = {}) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
+  const token = gatewayToken({ readToken, arcHome });
+  const rpcOpts = { fetchImpl: fetchImpl || fetch, token };
   try {
-    const init = await rpc(base, 1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'arc-hoh', version: '0.1.0' } }, null, ac.signal);
-    const call = await rpc(base, 2, 'tools/call', { name: 'cammut_call', arguments: { tool: 'hindsight/recall', arguments: { query, tags, budget: 'low' } } }, init.session, ac.signal);
+    const init = await rpc(base, 1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'arc-hoh', version: '0.1.0' } }, null, ac.signal, rpcOpts);
+    const call = await rpc(base, 2, 'tools/call', { name: 'cammut_call', arguments: { tool: 'hindsight/recall', arguments: { query, tags, budget: 'low' } } }, init.session, ac.signal, rpcOpts);
     const content = call.body && call.body.result && call.body.result.content;
     const first = Array.isArray(content) ? content.find((c) => c && typeof c.text === 'string') : null;
     if (!first) return '';
@@ -76,12 +101,14 @@ export async function fetchBrief({ base = 'http://127.0.0.1:7424/cammut/mcp', qu
 }
 
 /** Write one note to Cammut through the local gateway. Returns true or false; never throws. */
-export async function retainNote({ content, context, tags, base = 'http://127.0.0.1:7424/cammut/mcp', timeoutMs = 8000 }) {
+export async function retainNote({ content, context, tags, base = 'http://127.0.0.1:7424/cammut/mcp', timeoutMs = 8000, fetch: fetchImpl, readToken, arcHome } = {}) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
+  const token = gatewayToken({ readToken, arcHome });
+  const rpcOpts = { fetchImpl: fetchImpl || fetch, token };
   try {
-    const init = await rpc(base, 1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'arc-hoh', version: '0.2.0' } }, null, ac.signal);
-    const call = await rpc(base, 2, 'tools/call', { name: 'cammut_call', arguments: { tool: 'hindsight/retain', arguments: { content: redact(content), context, tags } } }, init.session, ac.signal);
+    const init = await rpc(base, 1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'arc-hoh', version: '0.2.0' } }, null, ac.signal, rpcOpts);
+    const call = await rpc(base, 2, 'tools/call', { name: 'cammut_call', arguments: { tool: 'hindsight/retain', arguments: { content: redact(content), context, tags } } }, init.session, ac.signal, rpcOpts);
     return !(call.body && call.body.error) && !(call.body && call.body.result && call.body.result.isError);
   } catch {
     return false;

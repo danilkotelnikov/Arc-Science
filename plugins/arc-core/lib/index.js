@@ -9,9 +9,30 @@ import path from 'node:path';
 import { check as proseGateCheck, repair as proseGateRepair, verifyRewrite as proseGateVerify } from './prose-gate.js';
 import { evaluateHookify, extractLatestUserPrompt, extractStopText, hookifyPolicyText, loadHookifyRules } from './hookify.js';
 import { redactSecrets } from './memory-policy.js';
+import {
+  analyzeScientificGates,
+  appraiseScientificSource,
+  buildScienceToolDefinitions,
+  clopperPearsonInterval,
+  conformalRiskQuantile,
+  deliverScientificRecords,
+  pairedBootstrapComparison,
+} from './science-stack.js';
+import { ARC_DIRECT_ROUTING_POLICY, POLICY_TOOL_ROUTES } from './policy-routing.js';
+import { getModelFamilyProfile, renderModelFamilyProfileSection, resolveModelFamily } from './model-profiles.js';
+import {
+  ARC_LAYER0_IDENTITY,
+  ARC_LAYER1_OPERATING_POLICY,
+  ARC_LAYER2_TOOL_DISPATCH,
+  PROTECTED_POLICY_SECTION_IDS,
+  applyPolicySearchPrefix,
+  buildPolicyToolDefinitions,
+  composeArcMainSystemPrompt,
+  inspectSessionPolicyState,
+} from './session-policy.js';
 
 export const name = 'arc-core';
-export const version = '0.8.0';
+export const version = '1.0.0';
 export const inject = ['tools'];
 
 export const DEFAULT_SHELF = Object.freeze([
@@ -71,6 +92,13 @@ export const DEFAULT_SHELF = Object.freeze([
     license: 'MIT',
     status: 'verified',
   }),
+  Object.freeze({
+    id: 'docker-sandboxes-swarm',
+    name: 'Docker Sandboxes Multi-Quota Swarm Orchestrator',
+    domain: 'sandboxes',
+    license: 'MIT',
+    status: 'verified',
+  }),
 ]);
 
 export const TOOLPACKS = Object.freeze({
@@ -101,6 +129,64 @@ export const TOOLPACKS = Object.freeze({
     domain: 'memory',
     requiresScope: false,
     tools: Object.freeze(['deploy.preflight', 'deploy.service', 'deploy.verify']),
+  }),
+  science: Object.freeze({
+    id: 'science',
+    name: 'Primary Literature Delivery, Source Appraisal, and Statistical Gates Pack',
+    domain: 'science',
+    requiresScope: false,
+    tools: Object.freeze(['science_deliver', 'science_appraise_source', 'science_analyze_gates']),
+  }),
+  skydive: Object.freeze({
+    id: 'skydive',
+    name: 'Archer Skydive Computer Use and Arc Donut CDP Browser Pack',
+    domain: 'desktop',
+    requiresScope: false,
+    tools: Object.freeze([
+      'archer_status',
+      'archer_stop',
+      'archer_windows',
+      'archer_observe',
+      'archer_act',
+      'archer_run',
+      'skydive_windows',
+      'skydive_observe',
+      'skydive_act',
+      'donut_profiles',
+      'donut_observe',
+      'donut_act',
+      'donut_run',
+      'donut_close',
+      'donut_storage_state',
+    ]),
+  }),
+  redteam: Object.freeze({
+    id: 'redteam',
+    name: 'OFFSITE.DARK 22-Tool Reference, Dark Web Informer IOC Feed, and Trust-Boundary Pack',
+    domain: 'security',
+    requiresScope: false,
+    tools: Object.freeze([
+      'redroom_status',
+      'redroom_classify_shield',
+      'redteam_catalog',
+      'redteam_ioc_feed',
+      'redteam_trust_boundary_gate',
+      'redteam_blue_triage',
+      'redteam_evidence_verify',
+    ]),
+  }),
+  sandboxes: Object.freeze({
+    id: 'sandboxes',
+    name: 'Docker Sandboxes Multi-Quota MicroVM Swarms via Cammut MCP',
+    domain: 'sandboxes',
+    requiresScope: false,
+    tools: Object.freeze([
+      'sandboxes/sandboxes_accounts',
+      'sandboxes/sandboxes_stacks',
+      'sandboxes/sandboxes_swarm_launch',
+      'sandboxes/sandboxes_swarm_status',
+      'sandboxes/sandboxes_exec',
+    ]),
   }),
 });
 
@@ -512,6 +598,16 @@ export function createArcCoreServer(opts = {}) {
     prose: { check: proseCheck },
     toolpack: { load: toolpackLoad },
     memory: { retain: memoryRetain, recall: memoryRecall, list: () => [...memoryStore] },
+    science: {
+      deliver: (args) => deliverScientificRecords(args, { fetchImpl: opts.scienceFetch || opts.fetch }),
+      appraise: appraiseScientificSource,
+      analyzeGates: analyzeScientificGates,
+    },
+    policy: {
+      compose: (args = {}) => composeArcMainSystemPrompt({ arcHome: opts.arcHome, ...args }),
+      inspect: (args = {}) => inspectSessionPolicyState({ arcHome: opts.arcHome, ...args }),
+      applySearchPrefix: (query) => applyPolicySearchPrefix(query, { arcHome: opts.arcHome }),
+    },
     tools,
     callTool(toolName, args = {}) {
       const fn = tools[toolName];
@@ -714,6 +810,15 @@ export function buildHostToolDefinitions(server, providerSafeNames = false, opts
   });
 }
 
+function registerHostTool(toolsSvc, definition) {
+  try {
+    toolsSvc.register(definition);
+  } catch (err) {
+    const message = String(err && err.message || err);
+    if (!/already registered/i.test(message)) throw err;
+  }
+}
+
 export function apply(ctx, opts = {}) {
   const server = createArcCoreServer(opts);
   const consoleStore = createResearchSessionStore(opts.console || {});
@@ -738,6 +843,10 @@ export function apply(ctx, opts = {}) {
     },
   });
   server.components = components;
+  // Console routes must mount even when a later tool registration fails, or Settings pages cannot read state.
+  if (ctx && typeof ctx.inject === 'function') {
+    registerConsoleRoutes(ctx, consoleStore, { updater, cammut: (req) => serveCammutRoute(req, components) });
+  }
   const readOptionalCtxProp = (target, key) => {
     if (!target || typeof target !== 'object') return undefined;
     try {
@@ -759,7 +868,17 @@ export function apply(ctx, opts = {}) {
       ? Boolean(opts.providerSafeNames)
       : (typeof toolsSvc.schemas === 'function' || typeof toolsSvc.restrict === 'function' || (toolsSvc.layers !== null && typeof toolsSvc.layers === 'object'));
     for (const definition of buildHostToolDefinitions(server, providerSafeNames, { ...opts, enableCammutBridge: opts.cammut !== false })) {
-      toolsSvc.register(definition);
+      registerHostTool(toolsSvc, definition);
+    }
+    if (opts.includeScienceTools !== false) {
+      for (const sciDef of buildScienceToolDefinitions(opts)) {
+        registerHostTool(toolsSvc, sciDef);
+      }
+    }
+    if (opts.includePolicyTools !== false) {
+      for (const polDef of buildPolicyToolDefinitions(opts)) {
+        registerHostTool(toolsSvc, polDef);
+      }
     }
   }
   server.hookifyWarnings = [];
@@ -817,10 +936,26 @@ export function apply(ctx, opts = {}) {
     });
   }
   if (ctx && typeof ctx.inject === 'function') {
-    registerConsoleRoutes(ctx, consoleStore, { updater, cammut: (req) => serveCammutRoute(req, components) });
     const workflowStateFile = opts.workflowStateFile || defaultWorkflowStateFile();
     ctx.inject(['systemPrompt'], (c) => {
-      if (!c?.systemPrompt || typeof c.systemPrompt.variable !== 'function' || typeof c.systemPrompt.section !== 'function') return;
+      if (!c?.systemPrompt || typeof c.systemPrompt.variable !== 'function' || typeof c.systemPrompt.section !== 'function') {
+        console.warn('[arc-core] systemPrompt surface lacks variable/section methods; direct tool-routing policy was not attached.');
+        return;
+      }
+      c.systemPrompt.section({
+        name: 'arc-core:main-system-prompt',
+        order: 9470,
+        text: `${ARC_LAYER0_IDENTITY}\n\n${ARC_LAYER1_OPERATING_POLICY}`,
+        interpolate: false,
+      });
+      c.systemPrompt.section({ name: 'arc-core:tool-routing-policy', order: 9460, text: ARC_LAYER2_TOOL_DISPATCH, interpolate: false });
+      c.systemPrompt.variable('arc_model_family_profile', () => {
+        const modelInfo = readOptionalCtxProp(c, 'model') || readOptionalCtxProp(ctx, 'model') || readOptionalCtxProp(c, 'activeModel') || '';
+        const modelId = typeof modelInfo === 'string' ? modelInfo : (modelInfo?.id || modelInfo?.model || '');
+        const effort = typeof modelInfo === 'object' && modelInfo ? (modelInfo.effort || modelInfo.reasoningEffort || '') : '';
+        return renderModelFamilyProfileSection(modelId, effort);
+      });
+      c.systemPrompt.section({ name: 'arc-core:model-family-profile', order: 9455, text: '{{arc_model_family_profile}}' });
       c.systemPrompt.variable('arc_workflow_rules', () => activeWorkflowPrompt(workflowStateFile));
       c.systemPrompt.section({ name: 'arc-workflow:policy', order: 9450, text: '{{arc_workflow_rules}}' });
       c.systemPrompt.variable('arc_hookify_rules', () => hookifyPolicyText(resolveRules()));
@@ -841,5 +976,10 @@ export * from './workshop.js';
 export * from './console.js';
 export * from './updater.js';
 export * from './components.js';
+export * from './science-stack.js';
+export * from './session-policy.js';
+export * from './model-profiles.js';
+export * from './roam-stack.js';
+export { ARC_DIRECT_ROUTING_POLICY, POLICY_TOOL_ROUTES };
 
 

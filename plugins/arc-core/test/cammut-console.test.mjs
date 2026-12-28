@@ -13,6 +13,7 @@ import {
   createResearchSessionStore,
 } from '../lib/console.js';
 import {
+  classifySandboxStatusBadge,
   classifyTool,
   normalizeServerUrl,
   createCammutConsole,
@@ -545,4 +546,38 @@ test('33. memory-search reports HTTP 502 and MCP toolError as errors with zero i
     AbortSignal.timeout = origTimeout;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('34. classifySandboxStatusBadge and state() downgrade exit-0 sandbox failures without false green', async () => {
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, stdout: 'API Error: 402 No Docker Inference credits' }).code, 'credits-402');
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, stderr: '401 Unauthorized' }).code, 'auth-401');
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, stderr: 'E: Could not open lock file /var/lib/apt/lists/lock' }).code, 'apt-lock');
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, stderr: 'error: unknown agent antigravity' }).code, 'unknown-agent');
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, files: 0 }).code, 'empty-target');
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, stdout: 'spec-planner ready' }).code, 'placeholder-stub');
+  assert.equal(classifySandboxStatusBadge({ exitCode: 0, ok: true, files: 3 }).verified, true);
+
+  const cam = createCammutConsole({
+    readToken: () => TOKEN,
+    fetch: async (url) => {
+      if (url.endsWith('/health')) {
+        return json({
+          status: 'ok',
+          version: '1.0.0',
+          cammutUpstreams: { 'https://auth.example.org': '401 Unauthorized' },
+          sandboxLanes: [
+            { id: 's1', agent: 'claude', exitCode: 0, stdout: 'API Error: 402 No Docker Inference credits' },
+            { id: 's2', agent: 'codex', exitCode: 0, files: 0 },
+          ],
+        });
+      }
+      return json({ cammut: { upstreams: ['https://auth.example.org'], auth: {}, keyPresent: {}, authFile: false } });
+    },
+  });
+  const st = await cam.state();
+  assert.equal(st.servers[0].statusBadge?.code, 'auth-401');
+  assert.equal(st.servers[0].statusBadge?.verified, false);
+  assert.equal(st.sandboxLanes.length, 2);
+  assert.deepEqual(st.sandboxLanes.map((l) => l.badge), ['credits-402', 'empty-target']);
+  assert.ok(st.sandboxLanes.every((l) => l.verified === false));
 });

@@ -30,6 +30,8 @@ export const NON_REVIEW_DIFF_PATHS = new Set([
   'yarn.lock',
   'bun.lockb',
   'tools/bench-prose.data.json',
+  'plugins/arc-hoh/lib/trained-gate-weights.json',
+  'test/fixtures/ergo-campaign-user-inputs.json',
 ]);
 
 const PR_RE = /^\d+$/;
@@ -39,7 +41,15 @@ const REF_RE = /^[A-Za-z0-9_./@^~-]+$/;
 function unquoteGitPath(raw) {
   let s = String(raw || '').trim();
   if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
-    s = s.slice(1, -1).replace(/\\([\\"])/g, '$1').replace(/\\t/g, '\t').replace(/\\n/g, '\n');
+    s = s
+      .slice(1, -1)
+      .replace(/(?:\\[0-7]{3})+/g, (seq) => {
+        const bytes = seq.slice(1).split('\\').map((o) => parseInt(o, 8));
+        return Buffer.from(bytes).toString('utf8');
+      })
+      .replace(/\\([\\"])/g, '$1')
+      .replace(/\\t/g, '\t')
+      .replace(/\\n/g, '\n');
   }
   return s.replace(/\\/g, '/').replace(/^[ab]\//, '').trim();
 }
@@ -250,6 +260,10 @@ export function selfTest() {
     '--- "a/packages/web app/bun.lockb"',
     '+++ "b/packages/web app/bun.lockb"',
     '+binary',
+    'diff --git "a/\\320\\277\\320\\260\\320\\277\\320\\272\\320\\260/Cargo.lock" "b/\\320\\277\\320\\260\\320\\277\\320\\272\\320\\260/Cargo.lock"',
+    '--- "a/\\320\\277\\320\\260\\320\\277\\320\\272\\320\\260/Cargo.lock"',
+    '+++ "b/\\320\\277\\320\\260\\320\\277\\320\\272\\320\\260/Cargo.lock"',
+    '+' + 'b'.repeat(50_000),
     'diff --git a/src/lib.js b/src/lib.js',
     '--- a/src/lib.js',
     '+++ b/src/lib.js',

@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" data-arc-icon="1" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
   <style>svg[data-arc-icon]{color-scheme:light dark;color:CanvasText}</style>
-  <rect x="3.5" y="7.5" width="17" height="9" rx="4.5"/>
-  <circle cx="16" cy="12" r="2.5" fill="currentColor" stroke="none"/>
+  <path d="M12 2.5 20 7v10l-8 4.5L4 17V7Z"/>
+  <circle cx="12" cy="12" r="3.2"/>
+  <path d="M12 5.5v3.3M12 15.2v3.3"/>
 </svg>

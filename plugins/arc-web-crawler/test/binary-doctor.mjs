@@ -23,12 +23,15 @@ assert.equal(repaired, materialized);
 assert.equal(hash(repaired), hash(ENGINE_BINARY), 'cache corruption is detected and repaired');
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'arc-native-index-'));
+let indexed;
 try {
-  const indexed = await runCrawlerCommand('index', { action: 'stats' }, {
+  indexed = await runCrawlerCommand('index', { action: 'stats' }, {
     engine: 'binary', timeoutMs: 120_000,
     env: { ARC_CRAWLER_INDEX: path.join(directory, 'index.sqlite3') },
   });
-  assert.equal(indexed.stats.sources, 17);
+  assert.equal(indexed.stats.sources, 42);
+  const tor = await runCrawlerCommand('tor', {}, { engine: 'binary', timeoutMs: 30_000 });
+  assert.equal(typeof tor.reachable, 'boolean');
   assert.equal(indexed.stats.documents, 0);
 } finally {
   fs.rmSync(directory, { recursive: true, force: true });
@@ -41,4 +44,4 @@ const stealth = await runCrawlerCommand('analyze', {
 assert.equal(stealth.ok, true);
 assert.equal(stealth.tier, 'stealth_browser');
 assert.equal(stealth.status_code, 200);
-console.log(JSON.stringify({ ok: true, packaged: doctor.packaged, dependencies: doctor.dependencies, sources: 17, cacheIntegrity: 'repaired', stealthStatus: stealth.status_code }));
+console.log(JSON.stringify({ ok: true, packaged: doctor.packaged, dependencies: doctor.dependencies, sources: indexed.stats.sources, cacheIntegrity: 'repaired', stealthStatus: stealth.status_code }));

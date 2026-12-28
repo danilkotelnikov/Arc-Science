@@ -1,6 +1,16 @@
 {
   "meta": {
     "title": "Arc core",
-    "description": "Exposes shared Arc Kit tools for shelf search, claim recording, gate checks, toolpack loading and memory."
+    "description": "Unified Arc Harness 0.8.0 console, locked Goal and Boost workflow slash commands, default-on ARTEX V0.6.5 OffSec platform status, Mobile Telegram Mini App sync, and five-layer session policy tools."
+  },
+  "capabilities": {
+    "artex": {
+      "title": "ARTEX V0.6.5 OffSec platform",
+      "description": "Autonomous red-team execution coordinator for the V0.6.5 Linux/Docker platform: bundle inventory, capability routing, scope-gated campaign plans, deployment plans, and the loopback RedRoom LLM bridge (--artex and --no-artex)."
+    },
+    "telegram": {
+      "title": "Mobile Telegram sync",
+      "description": "Telegram Mini App and Bot command bridge with WebAppData HMAC-SHA256 verification, live loopback gateway execution, compressed desktop session transcripts, and Goal or Boost sync."
+    }
   }
 }

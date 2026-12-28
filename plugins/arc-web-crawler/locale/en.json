@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Arc Web Crawler",
-    "description": "Open-source keyless web search, stealth TLS/browser fetcher with Cloudflare Turnstile and CAPTCHA verification, and structured HTML/PDF content analyzer."
+    "description": "Managed research crawler and clean-room loopback RustXNG metasearch connector (127.0.0.1:29483) with 42 indexed scientific, threat-intel, forum, archive, chat-preview, and onion sources."
   }
 }

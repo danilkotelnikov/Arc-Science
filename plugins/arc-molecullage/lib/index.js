@@ -8,9 +8,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { buildScienceToolDefinitions } from "../../arc-core/lib/science-stack.js";
 
 export const name = "arc-molecullage";
-export const version = "0.8.0";
+export const version = "1.0.0";
 
 export const ATLAS_DOMAINS = Object.freeze([
   Object.freeze({ id: "structure", label: "Structure", tools: Object.freeze(["ChimeraX", "PDB", "AlphaFold"]) }),
@@ -303,8 +304,25 @@ export async function serve(request, opts = {}) {
   };
 }
 
-export function apply(ctx) {
-  if (!ctx || typeof ctx.inject !== "function") return;
+export function apply(ctx, opts = {}) {
+  if (!ctx) return;
+  if (typeof ctx.inject !== "function") {
+    if (ctx.tools && typeof ctx.tools.register === "function") {
+      const known = typeof ctx.tools.schemas === "function" ? new Set((ctx.tools.schemas() || []).map((d) => d && d.name)) : new Set();
+      for (const def of buildScienceToolDefinitions(opts)) {
+        if (!known.has(def.name)) ctx.tools.register(def);
+      }
+    }
+    return;
+  }
+  ctx.inject(["tools"], (c) => {
+    const candidate = c?.tools || c?.get?.("tools", true);
+    if (!candidate || typeof candidate.register !== "function" || candidate.fetch) return;
+    const known = typeof candidate.schemas === "function" ? new Set((candidate.schemas() || []).map((d) => d && d.name)) : new Set();
+    for (const def of buildScienceToolDefinitions(opts)) {
+      if (!known.has(def.name)) candidate.register(def);
+    }
+  });
   ctx.inject(["connection"], (c) => {
     const register = c.get("connection")?.fetch?.register;
     if (typeof register !== "function") return;

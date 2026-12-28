@@ -91,7 +91,7 @@ mod tests {
 
         assert_eq!(payload["ok"], json!(true));
         assert_eq!(payload["status"], json!("ok"));
-        assert_eq!(payload["version"], json!("0.8.0"));
+        assert_eq!(payload["version"], json!(env!("CARGO_PKG_VERSION")));
         assert_eq!(payload["routes"], json!(["/redroom/v1", "/gc/v1"]));
         assert_eq!(payload["routeCount"], json!(2));
         assert_eq!(payload["cammut"], json!(true));

@@ -32,6 +32,7 @@ const JSON_MANIFESTS = [
   { file: 'plugins/arc-mermaid/package.json' },
   { file: 'plugins/arc-mode/package.json' },
   { file: 'plugins/arc-molecullage/package.json' },
+  { file: 'plugins/arc-offsec/package.json' },
   { file: 'plugins/arc-redroom/package.json' },
   { file: 'plugins/arc-theme/package.json' },
   { file: 'plugins/arc-web-crawler/package.json' },
@@ -70,6 +71,11 @@ const PATTERN_TARGETS = [
   },
   {
     file: 'plugins/arc-molecullage/lib/index.js',
+    re: /(export const version = ['"])([^'"]+)(['"];?)/,
+    replace: (v) => `$1${v}$3`,
+  },
+  {
+    file: 'plugins/arc-offsec/lib/index.js',
     re: /(export const version = ['"])([^'"]+)(['"];?)/,
     replace: (v) => `$1${v}$3`,
   },

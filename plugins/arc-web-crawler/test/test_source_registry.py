@@ -41,22 +41,57 @@ class SourceRegistryTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_seed_has_exactly_17_specified_sources(self) -> None:
+    def test_seed_upserts_changed_source_notes_on_existing_rows(self) -> None:
+        connection = sqlite3.connect(self.db_path)
+        try:
+            connection.execute(
+                "UPDATE sources SET notes = ? WHERE id = ?",
+                ("stale ahmia notes", "ahmia"),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.registry.close()
+        self.registry = SourceRegistry()
+        notes = next(row["notes"] for row in self.registry.list_sources() if row["id"] == "ahmia")
+        self.assertNotEqual(notes, "stale ahmia notes")
+        self.assertIn("nonce", notes.lower())
+
+    def test_seed_has_exactly_42_specified_sources_with_primary_science_and_threat_intel_stack(self) -> None:
         sources = self.registry.list_sources()
-        self.assertEqual(17, len(sources))
+        self.assertEqual(42, len(sources))
         self.assertEqual(
             {
                 "sec", "bloomberg", "lseg", "pitchbook", "crossref",
                 "unpaywall", "europe-pmc", "epo-ops", "eu-ted", "sam-gov",
                 "usaspending", "ofac", "doj-fcpa-2026",
                 "world-bank-debarment", "fatf", "oecd", "companies-house",
+                "arxiv", "pubmed", "biorxiv", "medrxiv", "rcsb-pdb",
+                "alphafold-db", "uniprot", "pubchem", "chembl",
+                "clinicaltrials-gov", "opentargets", "nih-bioart",
+                "offsitedark-tools", "darkwebinformer-rss",
+                "darkwebinformer-ioc", "cisa-kev",
+                "ahmia", "hn-algolia", "reddit-search", "github-search",
+                "github-issues", "stackexchange-search",
+                "archive-org", "telegram-public", "tor-project-onion",
             },
             {source["id"] for source in sources},
         )
         by_id = {source["id"]: source for source in sources}
         self.assertTrue(by_id["sec"]["enabled"])
         self.assertEqual("public", by_id["sec"]["access_class"])
-        for source_id in ("bloomberg", "lseg", "pitchbook"):
+        self.assertFalse(by_id["crossref"]["enabled"])
+        self.assertIn("nonce", by_id["ahmia"]["notes"].lower())
+        self.assertIn("403", by_id["reddit-search"]["notes"])
+        for sci_id in (
+            "europe-pmc", "arxiv", "pubmed", "biorxiv", "medrxiv", "rcsb-pdb",
+            "alphafold-db", "uniprot", "pubchem", "chembl",
+            "clinicaltrials-gov", "opentargets", "nih-bioart",
+            "offsitedark-tools", "darkwebinformer-rss", "cisa-kev",
+        ):
+            self.assertTrue(by_id[sci_id]["enabled"], sci_id)
+            self.assertEqual("public", by_id[sci_id]["access_class"], sci_id)
+        for source_id in ("bloomberg", "lseg", "pitchbook", "darkwebinformer-ioc"):
             self.assertFalse(by_id[source_id]["enabled"])
             self.assertEqual("subscription", by_id[source_id]["access_class"])
         for source_id in ("unpaywall", "epo-ops", "sam-gov", "companies-house"):
@@ -64,17 +99,17 @@ class SourceRegistryTests(unittest.TestCase):
             self.assertEqual("account", by_id[source_id]["access_class"])
         self.assertNotIn("/v2/search", by_id["unpaywall"]["query_template"])
         self.assertTrue(by_id["doj-fcpa-2026"]["url"].endswith("/2026"))
-        self.assertTrue(all(source["url"].startswith("https://") for source in sources))
+        self.assertTrue(all(source["url"].startswith(("https://", "http://")) for source in sources))
         self.assertTrue(all(source["refresh_days"] > 0 for source in sources))
 
     def test_seed_is_idempotent_across_reopen(self) -> None:
         self.registry.close()
         self.registry = SourceRegistry(str(self.db_path))
-        self.assertEqual(17, len(self.registry.list_sources()))
+        self.assertEqual(42, len(self.registry.list_sources()))
         connection = sqlite3.connect(self.db_path)
         try:
-            self.assertEqual(17, connection.execute("SELECT COUNT(*) FROM sources").fetchone()[0])
-            self.assertEqual(17, connection.execute("SELECT COUNT(*) FROM refresh_state").fetchone()[0])
+            self.assertEqual(42, connection.execute("SELECT COUNT(*) FROM sources").fetchone()[0])
+            self.assertEqual(42, connection.execute("SELECT COUNT(*) FROM refresh_state").fetchone()[0])
         finally:
             connection.close()
 
@@ -97,6 +132,7 @@ class SourceRegistryTests(unittest.TestCase):
             return []
 
         self.registry.refresh_due(fetcher)
+        self.assertNotIn("crossref", fetched)
         self.assertNotIn("bloomberg", fetched)
         self.assertNotIn("lseg", fetched)
         self.assertNotIn("pitchbook", fetched)
@@ -245,6 +281,25 @@ class SourceRegistryTests(unittest.TestCase):
         self.assertEqual([], self.registry.search_documents("marker", limit=0))
         self.assertLessEqual(len(self.registry.search_documents("marker", limit=10000)), 100)
         self.assertEqual([], self.registry.search_documents(""))
+
+    def test_document_title_and_content_scrub_r007_secrets_and_luhn_pans_before_sqlite_write(self) -> None:
+        secret = "sk-" + "proj-1234567890abcdefghijklmnop"
+        pan = "4111" + "11111111" + "1111"
+        documents = [{
+            "url": "https://example.test/scrubbed-doc",
+            "title": f"Filing header {secret}",
+            "content": f"Body leak {secret} and card {pan} recorded",
+            "metadata": {"note": f"inline {secret}"},
+        }]
+        res = self.registry.refresh_due(lambda source: documents, source_id="sec")
+        self.assertEqual(1, res["inserted"])
+        rows = self.registry.search_documents("Body leak")
+        self.assertEqual(1, len(rows))
+        self.assertNotIn(secret, rows[0]["title"])
+        self.assertNotIn(secret, rows[0]["content"])
+        self.assertNotIn(secret, rows[0]["metadata_json"])
+        self.assertNotIn(pan, rows[0]["content"])
+        self.assertIn("411111******1111", rows[0]["content"])
 
 
 if __name__ == "__main__":

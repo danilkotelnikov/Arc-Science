@@ -4,6 +4,8 @@ mod config;
 mod guard;
 mod health;
 mod retry;
+#[allow(dead_code)]
+mod roam_relay;
 mod server;
 mod settings;
 mod sigs;
@@ -76,7 +78,7 @@ fn main() {
 
     match cmd.as_str() {
         "version" | "--version" => {
-            println!("arc-gateway-rs 0.8.0");
+            println!("arc-gateway-rs 1.0.0");
         }
         "run" => {
             run_keeper();

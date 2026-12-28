@@ -1,0 +1,39 @@
+{
+  "name": "arc-offsec",
+  "version": "1.0.0",
+  "description": "Integrated OffSec stack for Arc Harness: routes RedRoom, ArXloit Core, Strix, ARTEX V0.6.5 and Decepticon under arc-mode, scope preflight, bundle inventory, campaign planning, skills, policies and intel library governance.",
+  "icon": "icon.svg",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./stack": "./lib/offsec-stack.js",
+    "./artex-stack": "./lib/artex-stack.js",
+    "./scope": "./lib/offsec-scope.js",
+    "./strix-redroom": "./bin/strix-redroom.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "bin",
+    "cordis.patch.yml",
+    "README.md",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test test/offsec.test.mjs test/artex.test.mjs",
+    "strix": "node bin/strix-redroom.mjs"
+  },
+  "arc": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22.19",
+    "arc": ">=0.2.1-rc.2 <0.3.0"
+  }
+}

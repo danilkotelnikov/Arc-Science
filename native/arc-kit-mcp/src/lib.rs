@@ -6,6 +6,7 @@ pub mod deploy;
 pub mod gate;
 pub mod library;
 pub mod memory;
+pub mod roam_search;
 pub mod shelf;
 
 use std::collections::HashMap;
@@ -21,7 +22,7 @@ use serde_json::{json, Map, Value};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "arc-kit-mcp";
-pub const SERVER_VERSION: &str = "0.8.0";
+pub const SERVER_VERSION: &str = "1.0.0";
 pub const MAX_RPC_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 const DEFAULT_TTL_DAYS: f64 = 30.0;
@@ -65,6 +66,8 @@ struct ServerState {
     consent_seq: u64,
     memory: memory::MemoryStore,
     library: library::LibraryStore,
+    roam_index: roam_search::DerivedSessionIndex,
+    roam_docs: roam_search::HarnessDocsCatalog,
 }
 
 #[derive(Debug)]
@@ -339,9 +342,100 @@ impl ArcKitServer {
             "deploy.plan" => self.tool_deploy_plan(args)?,
             "deploy.run" => self.tool_deploy_run(args)?,
             "deploy.rollback" => self.tool_deploy_rollback(args)?,
+            "roam.search" => self.tool_roam_search(args)?,
+            "roam.handoff" => self.tool_roam_handoff(args)?,
+            "roam.docs_list" => self.tool_roam_docs_list(args)?,
+            "roam.docs_read" => self.tool_roam_docs_read(args)?,
             other => return Err(RpcError::invalid_params(format!("Unknown tool: {other}"))),
         };
         tool_text_content(outcome)
+    }
+
+    fn tool_roam_search(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
+        validate_keys(args, &["query", "session_id", "limit", "index_records"])?;
+        let mut state = self.lock_state();
+        if let Some(records) = args.get("index_records").and_then(Value::as_array) {
+            for rec in records {
+                let Some(obj) = rec.as_object() else { continue };
+                let sid = obj.get("session_id").and_then(Value::as_str).unwrap_or("default");
+                let rid = obj.get("record_id").and_then(Value::as_str).unwrap_or("rec");
+                let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("message");
+                let text = obj.get("text").and_then(Value::as_str).unwrap_or("");
+                state.roam_index.index_record(sid, rid, kind, text);
+            }
+        }
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let session_id = args.get("session_id").and_then(Value::as_str);
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10).clamp(1, 50) as usize;
+        let hits: Vec<Value> = state
+            .roam_index
+            .search_scoped(query, session_id, limit)
+            .into_iter()
+            .map(|h| json!({
+                "session_id": h.session_id,
+                "record_id": h.record_id,
+                "kind": h.kind,
+                "snippet": h.snippet,
+                "score_millis": h.score_millis
+            }))
+            .collect();
+        Ok(ToolOutcome {
+            payload: json!({ "ok": true, "hits": hits }),
+            is_error: false,
+        })
+    }
+
+    fn tool_roam_handoff(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
+        validate_keys(args, &["source_session", "revision", "goal", "open_claims", "artifacts", "pending_reviews", "constraints"])?;
+        let source_session = args.get("source_session").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("source_session is required"))?;
+        let revision = args.get("revision").and_then(Value::as_u64).unwrap_or(0);
+        let goal = args.get("goal").and_then(Value::as_str).unwrap_or("");
+        let list_of = |key: &str| -> Vec<String> {
+            args.get(key)
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default()
+        };
+        let handoff = roam_search::build_sanitized_handoff(
+            source_session,
+            revision,
+            goal,
+            list_of("open_claims"),
+            list_of("artifacts"),
+            list_of("pending_reviews"),
+            list_of("constraints"),
+        );
+        Ok(ToolOutcome {
+            payload: json!({ "ok": true, "handoff": handoff }),
+            is_error: false,
+        })
+    }
+
+    fn tool_roam_docs_list(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
+        validate_keys(args, &[])?;
+        let mut state = self.lock_state();
+        if state.roam_docs.list_docs().is_empty() {
+            state.roam_docs = roam_search::HarnessDocsCatalog::with_builtin_docs();
+        }
+        Ok(ToolOutcome {
+            payload: json!({ "ok": true, "docs": state.roam_docs.list_docs() }),
+            is_error: false,
+        })
+    }
+
+    fn tool_roam_docs_read(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
+        validate_keys(args, &["doc", "outline", "section"])?;
+        let doc = args.get("doc").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("doc is required"))?;
+        let outline = args.get("outline").and_then(Value::as_bool).unwrap_or(false);
+        let section = args.get("section").and_then(Value::as_str);
+        let mut state = self.lock_state();
+        if state.roam_docs.list_docs().is_empty() {
+            state.roam_docs = roam_search::HarnessDocsCatalog::with_builtin_docs();
+        }
+        match state.roam_docs.read_doc(doc, outline, section) {
+            Some(content) => Ok(ToolOutcome { payload: json!({ "ok": true, "doc": content }), is_error: false }),
+            None => Ok(ToolOutcome { payload: json!({ "ok": false, "error": "doc or section not found" }), is_error: true }),
+        }
     }
 
     fn tool_library_index(&self, args: &Map<String, Value>) -> Result<ToolOutcome, RpcError> {
@@ -1456,6 +1550,62 @@ fn handle_tools_list() -> Value {
                         "state": { "type": "object" }
                     }
                 }
+            },
+            {
+                "name": "roam.search",
+                "description": "Search redacted derived session records with BM25 ranking.",
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "minLength": 1, "maxLength": 2048 },
+                        "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+                        "index_records": { "type": "array" }
+                    }
+                }
+            },
+            {
+                "name": "roam.handoff",
+                "description": "Build a sanitized session handoff record with zero credential transfer.",
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["source_session"],
+                    "properties": {
+                        "source_session": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "revision": { "type": "integer", "minimum": 0 },
+                        "goal": { "type": "string", "maxLength": 4096 },
+                        "open_claims": { "type": "array" },
+                        "artifacts": { "type": "array" },
+                        "pending_reviews": { "type": "array" },
+                        "constraints": { "type": "array" }
+                    }
+                }
+            },
+            {
+                "name": "roam.docs_list",
+                "description": "List built-in harness documentation entries.",
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {}
+                }
+            },
+            {
+                "name": "roam.docs_read",
+                "description": "Read a harness documentation outline or a single section.",
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["doc"],
+                    "properties": {
+                        "doc": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "outline": { "type": "boolean" },
+                        "section": { "type": "string", "maxLength": 128 }
+                    }
+                }
             }
         ]
     })
@@ -1738,7 +1888,11 @@ mod tests {
                 "credential.delete",
                 "deploy.plan",
                 "deploy.run",
-                "deploy.rollback"
+                "deploy.rollback",
+                "roam.search",
+                "roam.handoff",
+                "roam.docs_list",
+                "roam.docs_read"
             ]
         );
         for tool in tools {

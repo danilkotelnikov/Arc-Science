@@ -5,6 +5,35 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Official built-in Cordis plugins shipped with Arc Harness (parity with tools/doctor.mjs and updater.js).
+pub const BUILTIN_PLUGINS: [&str; 11] = [
+    "arc-a2api",
+    "arc-arxloit",
+    "arc-core",
+    "arc-hoh",
+    "arc-mermaid",
+    "arc-mode",
+    "arc-molecullage",
+    "arc-offsec",
+    "arc-redroom",
+    "arc-theme",
+    "arc-web-crawler",
+];
+
+/// Staged updater binary stems (9 workspace binaries plus arc-gateway keeper alias).
+pub const UPDATER_BINARIES: [&str; 10] = [
+    "arc",
+    "arc-validators",
+    "arc-runtime",
+    "arc-ui",
+    "arc-gateway-rs",
+    "arc-gateway",
+    "arc-kit-mcp",
+    "archer",
+    "donut-browser-daemon",
+    "donutbrowser",
+];
+
 fn parse_semver(raw: &str) -> ([u64; 3], u8, u64) {
     let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
     let (core, pre_str) = match trimmed.split_once('-') {
@@ -290,5 +319,18 @@ mod tests {
         assert!(journal.begin_update("0.8.0").is_err());
         assert!(journal.begin_update("0.8.1").is_ok());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn builtin_plugins_and_updater_binaries_match_release_inventory() {
+        assert_eq!(BUILTIN_PLUGINS.len(), 11);
+        assert!(BUILTIN_PLUGINS.contains(&"arc-offsec"));
+        assert!(BUILTIN_PLUGINS.contains(&"arc-core"));
+        assert!(BUILTIN_PLUGINS.contains(&"arc-hoh"));
+        assert_eq!(UPDATER_BINARIES.len(), 10);
+        assert!(UPDATER_BINARIES.contains(&"arc-gateway-rs"));
+        assert!(UPDATER_BINARIES.contains(&"arc-gateway"));
+        assert!(UPDATER_BINARIES.contains(&"arc"));
+        assert!(UPDATER_BINARIES.contains(&"archer"));
     }
 }
