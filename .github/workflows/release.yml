@@ -89,7 +89,7 @@ jobs:
           Copy-Item (Join-Path $stageDir "arc-gateway-rs.exe") (Join-Path $stageDir "arc-gateway.exe") -Force
           Compress-Archive -Path $stageDir -DestinationPath "dist/$stage.zip" -Force
           Remove-Item -Recurse -Force $stageDir
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-${{ matrix.target }}
           path: dist/arc-rust-*
@@ -141,7 +141,7 @@ jobs:
           Set-Content -Path "build/release/SHA256SUMS.txt" -Value ($lines -join "`n") -NoNewline
           Add-Content -Path "build/release/SHA256SUMS.txt" -Value ""
           Get-Content "build/release/SHA256SUMS.txt"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: arc-harness-release-assets
           path: |
